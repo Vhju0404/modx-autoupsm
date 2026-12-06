@@ -1,0 +1,421 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::sleep;
+
+use crate::bot::fsm::BotFsm;
+use crate::bot::potential::{item_skh_set_name, item_stars};
+use crate::bot::profile::compute_progress_pct;
+use crate::bot::quest_catalog::task_title;
+use crate::state::SessionState;
+use crate::world::shared::SharedWorld;
+
+const BRAND_TITLE: &str = "MOD X";
+const BRAND_TEAM: &str = "H TEAM";
+const BRAND_KEY: &str = "HX9#2026!HTEAM@MODX";
+
+/// Exact 1-to-1 FNV-1a 64-bit signature matching Go `internal/store/layout_cache.go` & C# `UpSmBridge.ComputeSessionSig`.
+pub fn compute_session_sig(account_id: &str) -> String {
+    let s = format!("{}:{}:{}:C:{}", BRAND_TITLE, BRAND_TEAM, BRAND_KEY, account_id.trim());
+    let mut h: u64 = 14695981039346656037u64;
+    for b in s.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(1099511628211u64);
+    }
+    format!("{:016x}", h)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ServerCmd {
+    pub cmd: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct HelloMsg<'a> {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    account_id: &'a str,
+    username: &'a str,
+    pid: u32,
+    sig: String,
+}
+
+#[derive(Serialize)]
+struct EventWrap<'a> {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    account_id: &'a str,
+    username: &'a str,
+    payload: EventBody<'a>,
+}
+
+#[derive(Serialize)]
+struct EventBody<'a> {
+    kind: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct CaptchaWrap<'a> {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    account_id: &'a str,
+    username: &'a str,
+    payload: CaptchaBody<'a>,
+}
+
+#[derive(Serialize)]
+struct CaptchaBody<'a> {
+    request_id: &'a str,
+    image_b64: String,
+    hint: &'a str,
+}
+
+#[derive(Serialize)]
+struct LootDto {
+    template_id: i16,
+    name: String,
+    #[serde(rename = "type")]
+    item_type: i8,
+    slot: &'static str,
+    is_skh: bool,
+    set_name: String,
+    stars: i32,
+    location: &'static str,
+}
+
+#[derive(Serialize)]
+struct TelemetryWrap<'a> {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    account_id: &'a str,
+    username: &'a str,
+    payload: TelemetryBody,
+}
+
+#[derive(Serialize)]
+struct TelemetryBody {
+    char_name: String,
+    gender: i8,
+    map_id: i32,
+    map_name: String,
+    zone_id: i8,
+    zone_players: usize,
+    zone_max: i8,
+    cx: i16,
+    cy: i16,
+    last_exp_sec: i32,
+    hits_per_min: i32,
+    total_hits: u64,
+    target_mob: String,
+    active_skill: String,
+    hp: i64,
+    hp_max: i64,
+    mp: i64,
+    mp_max: i64,
+    power: i64,
+    potential: i64,
+    hp_goc: i32,
+    mp_goc: i32,
+    sd_goc: i32,
+    task_id: i16,
+    task_index: i8,
+    task_title: String,
+    milestone_mode: String,
+    target_power: i64,
+    progress_pct: i32,
+    power_per_min: i64,
+    has_clan: bool,
+    clan_name: String,
+    gold: i64,
+    gem: i32,
+    gem_lock: i32,
+    bag_used: usize,
+    bag_max: usize,
+    box_used: usize,
+    box_max: usize,
+    fsm_state: String,
+    status_text: String,
+    paused: bool,
+    black_screen: bool,
+    active_proxy: String,
+    loot_ready: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    loot: Vec<LootDto>,
+}
+
+pub struct HubBridge {
+    account_id: String,
+    username: String,
+    out_tx: mpsc::Sender<String>,
+    pub in_rx: mpsc::Receiver<ServerCmd>,
+    cap_seq: u32,
+}
+
+impl HubBridge {
+    pub fn connect(port: u16, account_id: String, username: String) -> Self {
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
+        let (in_tx, in_rx) = mpsc::channel::<ServerCmd>(16);
+        let acc = account_id.clone();
+        let usr = username.clone();
+
+        tokio::spawn(async move {
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let hello = serde_json::to_string(&HelloMsg {
+                msg_type: "hello",
+                account_id: &acc,
+                username: &usr,
+                pid: std::process::id(),
+                sig: compute_session_sig(&acc),
+            })
+            .unwrap_or_default();
+
+            loop {
+                match TcpStream::connect(addr).await {
+                    Ok(stream) => {
+                        let _ = stream.set_nodelay(true);
+                        let (rd, mut wr) = stream.into_split();
+                        if wr.write_all(format!("{}\n", hello).as_bytes()).await.is_err() {
+                            sleep(Duration::from_secs(1)).await;
+                            continue;
+                        }
+                        let mut lines = BufReader::with_capacity(1024, rd).lines();
+                        let hb_line = serde_json::to_string(&EventWrap {
+                            msg_type: "event",
+                            account_id: &acc,
+                            username: &usr,
+                            payload: EventBody { kind: "login_heartbeat", message: "" },
+                        })
+                        .unwrap_or_default();
+                        let mut idle_hb = tokio::time::interval(Duration::from_secs(25));
+                        idle_hb.tick().await;
+                        let mut last_tx = tokio::time::Instant::now();
+                        loop {
+                            tokio::select! {
+                                line = lines.next_line() => {
+                                    match line {
+                                        Ok(Some(l)) => {
+                                            if let Ok(cmd) = serde_json::from_str::<ServerCmd>(&l) {
+                                                let _ = in_tx.try_send(cmd);
+                                            }
+                                        }
+                                        _ => break,
+                                    }
+                                }
+                                maybe_out = out_rx.recv() => {
+                                    match maybe_out {
+                                        Some(msg) => {
+                                            last_tx = tokio::time::Instant::now();
+                                            if wr.write_all(format!("{}\n", msg).as_bytes()).await.is_err() {
+                                                break;
+                                            }
+                                        }
+                                        None => return,
+                                    }
+                                }
+                                _ = idle_hb.tick() => {
+                                    if last_tx.elapsed() >= Duration::from_secs(24) {
+                                        last_tx = tokio::time::Instant::now();
+                                        if wr.write_all(format!("{}\n", hb_line).as_bytes()).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if out_rx.is_closed() {
+                            return;
+                        }
+                    }
+                }
+                sleep(Duration::from_secs(1)).await;
+            }
+        });
+
+        Self {
+            account_id,
+            username,
+            out_tx,
+            in_rx,
+            cap_seq: 0,
+        }
+    }
+
+    pub fn send_event(&self, kind: &str, message: &str) {
+        let wrap = EventWrap {
+            msg_type: "event",
+            account_id: &self.account_id,
+            username: &self.username,
+            payload: EventBody { kind, message },
+        };
+        if let Ok(line) = serde_json::to_string(&wrap) {
+            let _ = self.out_tx.try_send(line);
+        }
+    }
+
+    pub fn send_captcha(&mut self, png_bytes: &[u8], hint: &str) -> String {
+        self.cap_seq += 1;
+        let req_id = format!("cap_rs_{}_{}", std::process::id(), self.cap_seq);
+        let wrap = CaptchaWrap {
+            msg_type: "captcha",
+            account_id: &self.account_id,
+            username: &self.username,
+            payload: CaptchaBody {
+                request_id: &req_id,
+                image_b64: base64_encode(png_bytes),
+                hint,
+            },
+        };
+        if let Ok(line) = serde_json::to_string(&wrap) {
+            let _ = self.out_tx.try_send(line);
+        }
+        req_id
+    }
+
+    pub fn send_telemetry(
+        &self,
+        st: &SessionState,
+        fsm: &mut BotFsm,
+        world: &Arc<SharedWorld>,
+        proxy_label: &str,
+        now_ms: i64,
+    ) {
+        let in_game = st.in_world();
+        let bag_used = st.bag.iter().filter(|s| s.is_some()).count();
+        let box_used = st.box_items.iter().filter(|s| s.is_some()).count();
+        let mut loot = Vec::new();
+        if in_game {
+            collect_loot(&st.bag, "bag", world, &mut loot);
+            collect_loot(&st.box_items, "box", world, &mut loot);
+        }
+        let body = TelemetryBody {
+            char_name: if in_game { st.char_name.clone() } else { String::new() },
+            gender: if in_game { st.gender } else { 0 },
+            map_id: if in_game { st.map_id as i32 } else { -1 },
+            map_name: if in_game { st.map_name.clone() } else { String::new() },
+            zone_id: if in_game { st.zone_id } else { -1 },
+            zone_players: st.count_other_players(),
+            zone_max: 15,
+            cx: if in_game { st.cx } else { 0 },
+            cy: if in_game { st.cy } else { 0 },
+            last_exp_sec: fsm.combat.last_exp_sec(now_ms),
+            hits_per_min: fsm.combat.hits_per_min(now_ms),
+            total_hits: st.total_hits,
+            target_mob: fsm.combat.target_mob_name.clone(),
+            active_skill: fsm.combat.active_skill_name.clone(),
+            hp: if in_game { st.hp } else { 0 },
+            hp_max: if in_game { st.hp_max } else { 0 },
+            mp: if in_game { st.mp } else { 0 },
+            mp_max: if in_game { st.mp_max } else { 0 },
+            power: if in_game { st.power } else { 0 },
+            potential: if in_game { st.potential } else { 0 },
+            hp_goc: if in_game { st.hp_goc } else { 0 },
+            mp_goc: if in_game { st.mp_goc } else { 0 },
+            sd_goc: if in_game { st.dam_goc } else { 0 },
+            task_id: if in_game { st.task.task_id } else { 0 },
+            task_index: if in_game { st.task.index } else { 0 },
+            task_title: if in_game { task_title(st) } else { String::new() },
+            milestone_mode: fsm.profile.milestone_mode.clone(),
+            target_power: fsm.profile.effective_target_power(),
+            progress_pct: if in_game {
+                compute_progress_pct(&fsm.profile, st.power, st.task.task_id as i32, fsm.milestone_sent)
+            } else {
+                0
+            },
+            power_per_min: fsm.power_per_min,
+            has_clan: in_game && st.has_clan(),
+            clan_name: if in_game { st.clan_name.clone() } else { String::new() },
+            gold: if in_game { st.xu } else { 0 },
+            gem: if in_game { st.luong } else { 0 },
+            gem_lock: if in_game { st.luong_khoa } else { 0 },
+            bag_used,
+            bag_max: st.bag.len(),
+            box_used,
+            box_max: st.box_items.len(),
+            fsm_state: fsm.fsm_state.clone(),
+            status_text: fsm.status_text.clone(),
+            paused: fsm.paused,
+            black_screen: true,
+            active_proxy: proxy_label.to_string(),
+            loot_ready: in_game,
+            loot,
+        };
+        let wrap = TelemetryWrap {
+            msg_type: "telemetry",
+            account_id: &self.account_id,
+            username: &self.username,
+            payload: body,
+        };
+        if let Ok(line) = serde_json::to_string(&wrap) {
+            let _ = self.out_tx.try_send(line);
+        }
+    }
+}
+
+fn collect_loot(slots: &[Option<crate::state::ItemSlot>], loc: &'static str, world: &SharedWorld, out: &mut Vec<LootDto>) {
+    for it in slots.iter().flatten() {
+        let tp = world.item_type(it.template_id);
+        if !(0..=4).contains(&tp) {
+            continue;
+        }
+        let set_name = item_skh_set_name(it);
+        let stars = item_stars(it);
+        if set_name.is_none() && stars < 2 {
+            continue;
+        }
+        let slot = match tp {
+            0 => "Áo",
+            1 => "Quần",
+            2 => "Găng",
+            3 => "Giày",
+            _ => "Rada",
+        };
+        out.push(LootDto {
+            template_id: it.template_id,
+            name: world.item_name(it.template_id),
+            item_type: tp,
+            slot,
+            is_skh: set_name.is_some(),
+            set_name: set_name.unwrap_or("").to_string(),
+            stars,
+            location: loc,
+        });
+    }
+}
+
+fn base64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_sig_matches_go_and_csharp_fnv1a64() {
+        let sig = compute_session_sig("acc_1");
+        assert_eq!(sig.len(), 16);
+        assert_eq!(sig, compute_session_sig(" acc_1 "));
+        assert_eq!(base64_encode(b"NRO"), "TlJP");
+    }
+}

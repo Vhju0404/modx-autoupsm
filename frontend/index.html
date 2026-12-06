@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar Trái: Thương Hiệu + Điều Hướng 5 Tab -->
+    <aside class="sidebar">
+      <div class="brand" id="app-hdr-slot">
+        <div class="brand-logo-wrap" id="hdr-glyph"></div>
+        <div class="brand-text">
+          <div class="brand-title" id="hdr-t1"></div>
+          <div class="brand-sub" id="hdr-t2"></div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-tab="accounts">
+          <span class="nav-icon">📋</span>
+          <span>Dàn Clone</span>
+          <span class="nav-badge" id="badge-accounts">0</span>
+        </button>
+        <button class="nav-item" data-tab="profiles">
+          <span class="nav-icon">🎯</span>
+          <span>Profile Theo Mốc</span>
+          <span class="nav-badge" id="badge-profiles">0</span>
+        </button>
+        <button class="nav-item" data-tab="loot">
+          <span class="nav-icon">📊</span>
+          <span>Tiến Độ Dàn Clone</span>
+          <span class="nav-badge badge-gold" id="badge-skh">0</span>
+        </button>
+        <button class="nav-item" data-tab="proxy">
+          <span class="nav-icon">🌐</span>
+          <span>Proxy Manager</span>
+          <span class="nav-badge" id="badge-proxy">0</span>
+        </button>
+        <button class="nav-item" data-tab="settings">
+          <span class="nav-icon">🛠️</span>
+          <span>VPS · SV · Telegram</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="engine-pill" id="engine-pill">
+          <span class="dot dot-idle" id="engine-dot"></span>
+          <span id="engine-label">Đang nghỉ</span>
+        </div>
+        <div class="side-actions">
+          <button class="btn btn-primary btn-full" id="btn-toggle-autorun">▶ Bật Auto Xoay Vòng</button>
+          <button class="btn btn-danger-ghost btn-full" id="btn-stop-all">⏹ Dừng Toàn Bộ Tab</button>
+          <button class="btn btn-secondary btn-xs btn-full" id="btn-quit-app" title="Tắt hẳn tool khỏi khay hệ thống (đóng cửa sổ trình duyệt bình thường thì tool vẫn chạy ngầm 24/7)">⏻ Thoát Hoàn Toàn</button>
+        </div>
+        <div class="ver-note" id="hdr-foot">Win 2012R2–11 · Tray 24/7</div>
+      </div>
+    </aside>
+
+    <!-- Vùng Nội Dung Chính -->
+    <main class="main-area">
+      <div class="lock-banner hidden" id="sync-lock-bar"></div>
+      <!-- Thanh KPI Tổng Quan -->
+      <header class="topbar">
+        <div class="kpi-strip">
+          <div class="kpi-card">
+            <div class="kpi-label">Tab Đang Chạy</div>
+            <div class="kpi-val" id="kpi-running">0 / 5</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Đạt Mốc (Xong)</div>
+            <div class="kpi-val text-green" id="kpi-done">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Tốc Độ Toàn Dàn</div>
+            <div class="kpi-val text-sky" id="kpi-rate">+0/p</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Proxy · Cảnh Báo</div>
+            <div class="kpi-val" id="kpi-proxy-warn"><span class="text-sky" id="kpi-proxy">0/0</span> · <span class="text-red" id="kpi-warn">0</span></div>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <div style="display:inline-flex;align-items:center;gap:4px;background:var(--bg-elev);border:1px solid var(--border);border-radius:6px;padding:0 7px;height:31px;" title="Số luồng (số tab game tối đa chạy song song khi bấm Chạy nhiều acc hoặc Auto Xoay Vòng)">
+            <span style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;">🚀 Luồng:</span>
+            <input type="number" id="topbar-max-tabs" value="5" min="1" max="2000" style="width:52px;background:transparent;border:none;color:var(--text);font-weight:700;font-size:12.5px;text-align:center;outline:none;padding:0;" />
+          </div>
+          <select id="topbar-win-size" class="btn btn-secondary" style="padding:5px 8px;height:31px;font-size:12px;cursor:pointer;" title="Chọn kích thước cửa sổ tab game (áp dụng ngay cho tab đang mở &amp; tab mở mới)">
+            <option value="180x120">📐 180×120 (Cực nhỏ)</option>
+            <option value="220x150">📐 220×150 (Rất nhỏ)</option>
+            <option value="260x175">📐 260×175 (Siêu nhỏ)</option>
+            <option value="300x200">📐 300×200 (Nhỏ)</option>
+            <option value="380x240" selected>📐 380×240 (Vừa)</option>
+            <option value="480x300">📐 480×300 (Trung)</option>
+            <option value="640x400">📐 640×400 (Lớn)</option>
+            <option value="800x480">📐 800×480 (To HD)</option>
+          </select>
+          <button class="btn btn-secondary" id="btn-toggle-privacy" title="Che sạch tài khoản, nhân vật, proxy, token &amp; tiêu đề cửa sổ game khi quay demo / chụp màn hình">👁 Che TK</button>
+          <button class="btn btn-secondary" id="btn-arrange-grid" title="Sắp xếp lưới tất cả cửa sổ game">⊞ Xếp Cửa Sổ</button>
+          <button class="btn btn-secondary" id="btn-toggle-logs" title="Bật/tắt bảng Log sự kiện">📜 Log</button>
+        </div>
+      </header>
+
+      <!-- Tab Content -->
+      <section class="tab-container">
+        <div class="tab-pane active" id="tab-accounts"></div>
+        <div class="tab-pane" id="tab-profiles"></div>
+        <div class="tab-pane" id="tab-loot"></div>
+        <div class="tab-pane" id="tab-proxy"></div>
+        <div class="tab-pane" id="tab-settings"></div>
+      </section>
+
+      <!-- Khay Log Sự Kiện Thu Gọn -->
+      <div class="log-drawer collapsed" id="log-drawer">
+        <div class="log-drawer-head">
+          <span>📜 Nhật Ký Sự Kiện (Nhiệm Vụ · Mốc SM · Chống Kẹt)</span>
+          <div class="log-drawer-btns">
+            <button class="btn btn-xs btn-secondary" id="btn-clear-logs">Xóa Log</button>
+            <button class="btn btn-xs btn-secondary" id="btn-close-logs">Thu Gọn ▾</button>
+          </div>
+        </div>
+        <div class="log-list" id="log-list"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Context Menu Chuột Phải cho Bảng Tài Khoản -->
+  <div class="ctx-menu hidden" id="ctx-menu"></div>
+
+  <!-- Modal Dùng Chung -->
+  <div class="modal-backdrop hidden" id="modal-backdrop">
+    <div class="modal-box" id="modal-box">
+      <div class="modal-head">
+        <h3 id="modal-title">Tiêu đề</h3>
+        <button class="modal-close" id="modal-close">✕</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-foot" id="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- Toast Thông Báo Nhanh -->
+  <div class="toast-stack" id="toast-stack"></div>
+
+  <script src="js/api.js"></script>
+  <script src="js/tab_accounts.js"></script>
+  <script src="js/tab_profiles.js"></script>
+  <script src="js/tab_loot.js"></script>
+  <script src="js/tab_proxy.js"></script>
+  <script src="js/tab_settings.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

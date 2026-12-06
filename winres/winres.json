@@ -1,0 +1,46 @@
+{
+  "RT_GROUP_ICON": {
+    "APP": {
+      "0000": [
+        "../build/appicon.png"
+      ]
+    }
+  },
+  "RT_MANIFEST": {
+    "#1": {
+      "0409": {
+        "identity": {
+          "name": "ModXHTeamAutoUpSM",
+          "version": "1.0.0.0"
+        },
+        "description": "MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc (NRO Chính)",
+        "minimum-os": "win7",
+        "execution-level": "as invoker",
+        "dpi-awareness": "system",
+        "use-common-controls-v6": true
+      }
+    }
+  },
+  "RT_VERSION": {
+    "#1": {
+      "0000": {
+        "fixed": {
+          "file_version": "1.0.0.0",
+          "product_version": "1.0.0.0"
+        },
+        "info": {
+          "0409": {
+            "CompanyName": "H TEAM",
+            "FileDescription": "MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc (NRO Chính)",
+            "FileVersion": "1.0.0.0",
+            "InternalName": "ModX_HTeam_AutoUpSM",
+            "LegalCopyright": "Copyright © 2026 H TEAM (MOD X)",
+            "OriginalFilename": "ModX_HTeam_AutoUpSM.exe",
+            "ProductName": "MOD X · H TEAM Auto Up SM",
+            "ProductVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  }
+}

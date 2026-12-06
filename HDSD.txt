@@ -1,0 +1,14 @@
+﻿MOD X · H TEAM — AUTO UP SUC MANH THEO MOC (NRO CHINH)
+======================================================
+1. Chay ModX_HTeam_AutoUpSM.exe de mo bang dieu khien QLTK (http://127.0.0.1:20279).
+2. Vao tab Proxy Manager dan proxy (chua biet mua proxy o dau nhan tin thang Zalo Admin H TEAM: 0961.916.167 - https://zalo.me/84961916167).
+3. Bam "+ Them Dan Clone", dan danh sach user|pass (ho tro acc trang chua tao nhan vat).
+   * Khuyen nghi toi uu: 100 - 150 acc / 1 server (chia deu 3 hanh tinh TD / NM / XD).
+4. Chon 1 trong 3 Moc co san:
+   - Moc 1: 340.000 SM & Danh Than Meo Karin (Mo Giao Dich)
+   - Moc 2: Toi Nhiem Vu Vao Bang (Xin Dau / Doanh Trai)
+   - Moc 3: Up Suc Manh 1.500.000 SM (1tr5 SM)
+5. Chinh o "Luong" (400-500 luong cho 1 goi proxy xoay), bam "Bat Auto Xoay Vong" -> chon:
+   - [1] Chay hien tab (mo cua so game co hinh)
+   - [2] Chay an tab (Rust IOCP 0 cua so, ~50KB RAM/acc, 500 acc ~26MB RAM)
+6. Bam "Xuat Acc" de lay danh sach acc da dat moc!

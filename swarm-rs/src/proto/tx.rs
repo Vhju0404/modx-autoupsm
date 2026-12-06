@@ -1,0 +1,314 @@
+use super::codec::{Packet, Writer};
+
+pub const CLIENT_VERSION: &str = "2.5.0";
+pub const CLIENT_PLATFORM: &str = "Pc platform xxx";
+pub const CLIENT_TYPE_PC: i8 = 4;
+
+fn pkt(cmd: i8, w: Writer) -> Packet {
+    Packet { cmd, data: w.into_bytes() }
+}
+
+pub fn get_session_key() -> Packet {
+    Packet { cmd: -27, data: Vec::new() }
+}
+
+/// `Service.setClientType()` -> `cmd=-29, sub=2`.
+pub fn set_client_type(info_blob: &[u8]) -> Packet {
+    let mut w = Writer::with_capacity(64 + info_blob.len());
+    w.write_i8(2); // messageNotLogin(2)
+    w.write_i8(CLIENT_TYPE_PC);
+    w.write_i8(1); // zoomLevel = 1
+    w.write_bool(false); // isGPRS
+    w.write_i32(380); // GameCanvas.w
+    w.write_i32(240); // GameCanvas.h
+    w.write_bool(true); // isQwerty
+    w.write_bool(false); // isTouch
+    w.write_utf(&format!("{}|{}", CLIENT_PLATFORM, CLIENT_VERSION));
+    if !info_blob.is_empty() {
+        w.write_i16(info_blob.len() as i16);
+        w.write_raw(info_blob);
+    }
+    pkt(-29, w)
+}
+
+/// `Service.login(user, pass, "2.5.0", 0)` -> `cmd=-29, sub=0`.
+pub fn login(username: &str, password: &str) -> Packet {
+    let mut w = Writer::with_capacity(64);
+    w.write_i8(0);
+    w.write_utf(username);
+    w.write_utf(password);
+    w.write_utf(CLIENT_VERSION);
+    w.write_i8(0);
+    pkt(-29, w)
+}
+
+/// `Service.createChar(name, gender, hair)` -> `cmd=-28, sub=2`.
+pub fn create_char(name: &str, gender: i8, hair: i8) -> Packet {
+    let mut w = Writer::with_capacity(24);
+    w.write_i8(2);
+    w.write_utf(name);
+    w.write_i8(gender);
+    w.write_i8(hair);
+    pkt(-28, w)
+}
+
+/// `Service.charInfo(...)` KYC 18+ -> `cmd=42`.
+pub fn kyc_char_info() -> Packet {
+    let mut w = Writer::with_capacity(128);
+    w.write_utf("01");
+    w.write_utf("01");
+    w.write_utf("2000");
+    w.write_utf("abc");
+    w.write_utf("010101010101");
+    w.write_utf("01/01/2020");
+    w.write_utf("abc");
+    w.write_utf("0123456789");
+    w.write_utf("nguyen van a");
+    pkt(42, w)
+}
+
+pub fn update_data() -> Packet {
+    Packet { cmd: -87, data: Vec::new() }
+}
+
+pub fn update_map() -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(6);
+    pkt(-28, w)
+}
+
+pub fn update_skill() -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(7);
+    pkt(-28, w)
+}
+
+pub fn update_item() -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(8);
+    pkt(-28, w)
+}
+
+/// `Service.clientOk()` -> `cmd=-28, sub=13`.
+pub fn client_ok() -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(13);
+    pkt(-28, w)
+}
+
+/// `Service.finishUpdate()` -> `cmd=-38` (empty payload — triggers server to send CreateChar/KYC/ChooseChar/World).
+pub fn finish_update() -> Packet {
+    Packet { cmd: -38, data: Vec::new() }
+}
+
+/// `Service.finishUpdate(playerID)` -> `cmd=-38, writeInt(playerID)` (ChooseCharScr confirm).
+pub fn finish_update_char(player_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i32(player_id);
+    pkt(-38, w)
+}
+
+/// `Service.searchClan(text)` -> `cmd=-47`.
+pub fn search_clan(text: &str) -> Packet {
+    let mut w = Writer::with_capacity(text.len() + 4);
+    w.write_utf(text);
+    pkt(-47, w)
+}
+
+/// `Service.requestMaptemplate(mapId)` -> `cmd=-28, sub=10`.
+pub fn request_map_template(map_id: u16) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i8(10);
+    w.write_u8(map_id as u8);
+    pkt(-28, w)
+}
+
+/// `Service.updateCaption(gender)` -> `cmd=-41`.
+pub fn update_caption(gender: i8) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(gender);
+    pkt(-41, w)
+}
+
+/// `Service.finishLoadMap()` -> `cmd=-39`.
+pub fn finish_load_map() -> Packet {
+    Packet { cmd: -39, data: Vec::new() }
+}
+
+/// `Service.charMove()` -> `cmd=-7`.
+pub fn char_move(on_air: bool, x: i16, y: Option<i16>) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(if on_air { 1 } else { 0 });
+    w.write_i16(x);
+    if let Some(yv) = y {
+        w.write_i16(yv);
+    }
+    pkt(-7, w)
+}
+
+pub fn request_change_map() -> Packet {
+    Packet { cmd: -23, data: Vec::new() }
+}
+
+pub fn get_map_offline() -> Packet {
+    Packet { cmd: -33, data: Vec::new() }
+}
+
+pub fn open_ui_zone() -> Packet {
+    Packet { cmd: 29, data: Vec::new() }
+}
+
+pub fn request_change_zone(zone_id: i8) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(zone_id);
+    pkt(21, w)
+}
+
+pub fn select_skill(skill_template_id: i16) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i16(skill_template_id);
+    pkt(34, w)
+}
+
+/// `Service.sendPlayerAttack(vMob, empty)` -> `cmd=54`.
+pub fn attack_mob(mob_id: u8, cdir: i8) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_u8(mob_id);
+    w.write_i8(cdir);
+    pkt(54, w)
+}
+
+/// `Service.sendPlayerAttack(empty, vChar)` -> `cmd=-60`.
+pub fn attack_char(char_id: i32, cdir: i8) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i32(char_id);
+    w.write_i8(cdir);
+    pkt(-60, w)
+}
+
+pub fn pick_item(item_map_id: i16) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i16(item_map_id);
+    pkt(-20, w)
+}
+
+pub fn open_menu(npc_id: i16) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i16(npc_id);
+    pkt(33, w)
+}
+
+pub fn confirm_menu(npc_id: i16, select: i8) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i16(npc_id);
+    w.write_i8(select);
+    pkt(32, w)
+}
+
+/// `Service.menu(npcId, menuId, optionId)` -> `cmd=22` (used by MagicTree action `888392`).
+pub fn menu(npc_id: i8, menu_id: i8, option_id: i8) -> Packet {
+    let mut w = Writer::with_capacity(3);
+    w.write_i8(npc_id);
+    w.write_i8(menu_id);
+    w.write_i8(option_id);
+    pkt(22, w)
+}
+
+/// `Service.getItem(type, index)` -> `cmd=-40` (`type`: 4=bag->body, 5=body->bag, 1=bag->box, 0=box->bag).
+pub fn get_item(action_type: i8, index: i8) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(action_type);
+    w.write_i8(index);
+    pkt(-40, w)
+}
+
+/// `Service.useItem(type, where, index, template)` -> `cmd=-43` (e.g. eat bean: `(0, 1, -1, 13)`).
+pub fn use_item(use_type: i8, where_loc: i8, index: i8, template_id: i16) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(use_type);
+    w.write_i8(where_loc);
+    w.write_i8(index);
+    if index == -1 {
+        w.write_i16(template_id);
+    }
+    pkt(-43, w)
+}
+
+/// `Service.upPotential(typePotential, num)` -> `cmd=-30, sub=16` (`0=HP, 1=MP, 2=SD, 3=Def, 4=Crit`).
+pub fn up_potential(pot_type: i8, num: i16) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i8(16);
+    w.write_i8(pot_type);
+    w.write_i16(num);
+    pkt(-30, w)
+}
+
+pub fn magic_tree(action: i8) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(action);
+    pkt(-34, w)
+}
+
+pub fn send_client_input(fields: &[&str]) -> Packet {
+    let mut w = Writer::with_capacity(32);
+    w.write_u8(fields.len() as u8);
+    for f in fields {
+        w.write_utf(f);
+    }
+    pkt(-125, w)
+}
+
+pub fn mob_captcha_char(ch: char) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_char_be(ch);
+    pkt(-85, w)
+}
+
+pub fn sale_item(action: i8, item_type: i8, index: i16) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i8(action);
+    w.write_i8(item_type);
+    w.write_i16(index);
+    pkt(7, w)
+}
+
+pub fn return_town_from_dead() -> Packet {
+    Packet { cmd: -15, data: Vec::new() }
+}
+
+pub fn send_server_data_empty(id: i32) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(1);
+    w.write_i32(id);
+    pkt(-110, w)
+}
+
+/// `Service.imageSource(empty)` dummy ack for headless mode -> `cmd=-111, writeShort(0)`.
+pub fn image_source_ack() -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i16(0);
+    pkt(-111, w)
+}
+
+/// `Service.friend(action, playerId)` -> `cmd=-80` (`action=1` add friend).
+pub fn friend(action: i8, player_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(action);
+    if player_id != -1 {
+        w.write_i32(player_id);
+    }
+    pkt(-80, w)
+}
+
+/// `Service.clanMessage(type, text, clanID)` -> `cmd=-51` (`type=2` request join clan).
+pub fn clan_message(msg_type: i8, text: Option<&str>, clan_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(16);
+    w.write_i8(msg_type);
+    if msg_type == 0 {
+        w.write_utf(text.unwrap_or(""));
+    }
+    if msg_type == 2 {
+        w.write_i32(clan_id);
+    }
+    pkt(-51, w)
+}
