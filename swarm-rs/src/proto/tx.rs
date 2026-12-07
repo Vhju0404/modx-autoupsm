@@ -31,15 +31,28 @@ pub fn set_client_type(info_blob: &[u8]) -> Packet {
     pkt(-29, w)
 }
 
-/// `Service.login(user, pass, "2.5.0", 0)` -> `cmd=-29, sub=0`.
-pub fn login(username: &str, password: &str) -> Packet {
+/// `Service.login(user, pass, "2.5.0", type)` -> `cmd=-29, sub=0`.
+pub fn login_with_type(username: &str, password: &str, login_type: i8) -> Packet {
     let mut w = Writer::with_capacity(64);
     w.write_i8(0);
     w.write_utf(username);
     w.write_utf(password);
     w.write_utf(CLIENT_VERSION);
-    w.write_i8(0);
+    w.write_i8(login_type);
     pkt(-29, w)
+}
+
+/// `Service.login(user, pass, "2.5.0", 0)` -> `cmd=-29, sub=0`.
+pub fn login(username: &str, password: &str) -> Packet {
+    login_with_type(username, password, 0)
+}
+
+/// `Service.login2(user)` -> `cmd=-101, writeUTF(user), writeByte(1)`.
+pub fn login2(username: &str) -> Packet {
+    let mut w = Writer::with_capacity(username.len() + 8);
+    w.write_utf(username);
+    w.write_i8(1);
+    pkt(-101, w)
 }
 
 /// `Service.createChar(name, gender, hair)` -> `cmd=-28, sub=2`.
@@ -311,4 +324,12 @@ pub fn clan_message(msg_type: i8, text: Option<&str>, clan_id: i32) -> Packet {
         w.write_i32(clan_id);
     }
     pkt(-51, w)
+}
+
+/// `Service.joinClan(id, action)` -> `cmd=-49` (`action=0` ACCEPT, `action=1` REJECT).
+pub fn join_clan(msg_id: i32, action: i8) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i32(msg_id);
+    w.write_i8(action);
+    pkt(-49, w)
 }

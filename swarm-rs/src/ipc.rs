@@ -9,7 +9,7 @@ use tokio::time::sleep;
 
 use crate::bot::fsm::BotFsm;
 use crate::bot::potential::{item_skh_set_name, item_stars};
-use crate::bot::profile::compute_progress_pct;
+use crate::bot::profile::compute_progress_pct_with_overrides;
 use crate::bot::quest_catalog::task_title;
 use crate::state::SessionState;
 use crate::world::shared::SharedWorld;
@@ -152,7 +152,7 @@ struct TelemetryBody {
 
 pub struct HubBridge {
     account_id: String,
-    username: String,
+    username: Arc<std::sync::RwLock<String>>,
     out_tx: mpsc::Sender<String>,
     pub in_rx: mpsc::Receiver<ServerCmd>,
     cap_seq: u32,
@@ -163,36 +163,31 @@ impl HubBridge {
         let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
         let (in_tx, in_rx) = mpsc::channel::<ServerCmd>(16);
         let acc = account_id.clone();
-        let usr = username.clone();
+        let usr_lock = Arc::new(std::sync::RwLock::new(username));
+        let usr_bg = usr_lock.clone();
 
         tokio::spawn(async move {
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-            let hello = serde_json::to_string(&HelloMsg {
-                msg_type: "hello",
-                account_id: &acc,
-                username: &usr,
-                pid: std::process::id(),
-                sig: compute_session_sig(&acc),
-            })
-            .unwrap_or_default();
 
             loop {
                 match TcpStream::connect(addr).await {
                     Ok(stream) => {
                         let _ = stream.set_nodelay(true);
                         let (rd, mut wr) = stream.into_split();
+                        let cur_usr = usr_bg.read().map(|u| u.clone()).unwrap_or_default();
+                        let hello = serde_json::to_string(&HelloMsg {
+                            msg_type: "hello",
+                            account_id: &acc,
+                            username: &cur_usr,
+                            pid: std::process::id(),
+                            sig: compute_session_sig(&acc),
+                        })
+                        .unwrap_or_default();
                         if wr.write_all(format!("{}\n", hello).as_bytes()).await.is_err() {
                             sleep(Duration::from_secs(1)).await;
                             continue;
                         }
                         let mut lines = BufReader::with_capacity(1024, rd).lines();
-                        let hb_line = serde_json::to_string(&EventWrap {
-                            msg_type: "event",
-                            account_id: &acc,
-                            username: &usr,
-                            payload: EventBody { kind: "login_heartbeat", message: "" },
-                        })
-                        .unwrap_or_default();
                         let mut idle_hb = tokio::time::interval(Duration::from_secs(25));
                         idle_hb.tick().await;
                         let mut last_tx = tokio::time::Instant::now();
@@ -222,6 +217,14 @@ impl HubBridge {
                                 _ = idle_hb.tick() => {
                                     if last_tx.elapsed() >= Duration::from_secs(24) {
                                         last_tx = tokio::time::Instant::now();
+                                        let hb_usr = usr_bg.read().map(|u| u.clone()).unwrap_or_default();
+                                        let hb_line = serde_json::to_string(&EventWrap {
+                                            msg_type: "event",
+                                            account_id: &acc,
+                                            username: &hb_usr,
+                                            payload: EventBody { kind: "login_heartbeat", message: "" },
+                                        })
+                                        .unwrap_or_default();
                                         if wr.write_all(format!("{}\n", hb_line).as_bytes()).await.is_err() {
                                             break;
                                         }
@@ -242,18 +245,29 @@ impl HubBridge {
 
         Self {
             account_id,
-            username,
+            username: usr_lock,
             out_tx,
             in_rx,
             cap_seq: 0,
         }
     }
 
+    pub fn set_username(&self, new_user: &str) {
+        if let Ok(mut u) = self.username.write() {
+            *u = new_user.to_string();
+        }
+    }
+
+    fn current_username(&self) -> String {
+        self.username.read().map(|u| u.clone()).unwrap_or_default()
+    }
+
     pub fn send_event(&self, kind: &str, message: &str) {
+        let uname = self.current_username();
         let wrap = EventWrap {
             msg_type: "event",
             account_id: &self.account_id,
-            username: &self.username,
+            username: &uname,
             payload: EventBody { kind, message },
         };
         if let Ok(line) = serde_json::to_string(&wrap) {
@@ -264,10 +278,11 @@ impl HubBridge {
     pub fn send_captcha(&mut self, png_bytes: &[u8], hint: &str) -> String {
         self.cap_seq += 1;
         let req_id = format!("cap_rs_{}_{}", std::process::id(), self.cap_seq);
+        let uname = self.current_username();
         let wrap = CaptchaWrap {
             msg_type: "captcha",
             account_id: &self.account_id,
-            username: &self.username,
+            username: &uname,
             payload: CaptchaBody {
                 request_id: &req_id,
                 image_b64: base64_encode(png_bytes),
@@ -324,9 +339,16 @@ impl HubBridge {
             task_index: if in_game { st.task.index } else { 0 },
             task_title: if in_game { task_title(st) } else { String::new() },
             milestone_mode: fsm.profile.milestone_mode.clone(),
-            target_power: fsm.profile.effective_target_power(),
+            target_power: fsm.effective_target_power(),
             progress_pct: if in_game {
-                compute_progress_pct(&fsm.profile, st.power, st.task.task_id as i32, fsm.milestone_sent)
+                compute_progress_pct_with_overrides(
+                    &fsm.profile,
+                    fsm.target_task_override,
+                    fsm.target_power_override,
+                    st.power,
+                    st.task.task_id as i32,
+                    fsm.milestone_sent,
+                )
             } else {
                 0
             },
@@ -348,10 +370,11 @@ impl HubBridge {
             loot_ready: in_game,
             loot,
         };
+        let uname = self.current_username();
         let wrap = TelemetryWrap {
             msg_type: "telemetry",
             account_id: &self.account_id,
-            username: &self.username,
+            username: &uname,
             payload: body,
         };
         if let Ok(line) = serde_json::to_string(&wrap) {

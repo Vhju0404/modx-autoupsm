@@ -64,7 +64,7 @@ namespace Mod.UpSm
         private Thread worker;
         private int port;
         private string accountId = "";
-        private string username = "";
+        private volatile string username = "";
         private int captchaSeq;
 
         public bool IsConnected => connected;
@@ -98,6 +98,12 @@ namespace Mod.UpSm
             running = true;
             worker = new Thread(WorkerLoop) { IsBackground = true, Name = "UpSmBridge" };
             worker.Start();
+        }
+
+        public void UpdateUsername(string newUser)
+        {
+            if (!string.IsNullOrWhiteSpace(newUser))
+                username = newUser.Trim();
         }
 
         public void Stop()

@@ -15,6 +15,8 @@ namespace Mod.UpSm
         public static readonly UpSmPlugin Instance = new UpSmPlugin();
 
         private readonly UpSmBridge bridge = new UpSmBridge();
+        private readonly UpSmAutoReg autoReg = new UpSmAutoReg();
+        private readonly UpSmClanCoordinator clanCoord = new UpSmClanCoordinator();
         private readonly UpSmCreateChar createChar = new UpSmCreateChar();
         private readonly UpSmSurvival survival = new UpSmSurvival();
         private readonly UpSmQuest quest = new UpSmQuest();
@@ -27,6 +29,8 @@ namespace Mod.UpSm
         private string overrideZoneMode = "empty";
         private int overrideZoneId;
         private int overrideGender = -1;
+        private int targetTaskOverride;
+        private long targetPowerOverride;
 
         private string fsmState = "LOGIN";
         private string statusText = "Khởi động v250...";
@@ -52,6 +56,9 @@ namespace Mod.UpSm
         public static bool EvaluateMilestoneReached(UpSmProfile prof, long power, int curTask, bool hasClan, string subLow, string mainLow)
             => UpSmTelemetry.EvaluateMilestoneReached(prof, power, curTask, hasClan, subLow, mainLow);
 
+        public static void OnAutoUserRegistered(string realUser)
+            => Instance.autoReg.OnReceived(realUser, Instance.bridge);
+
         public override void OnInit(Win32Host host)
         {
             hostRef = host;
@@ -63,6 +70,13 @@ namespace Mod.UpSm
             overrideZoneMode = ModConfig.GetExtra("zoneMode", profile.ZoneStrategy);
             overrideZoneId = ModConfig.GetExtraInt("zoneId", profile.FixedZoneID);
             overrideGender = ModConfig.GetExtraInt("gender", -1);
+            targetTaskOverride = System.Math.Max(0, ModConfig.GetExtraInt("targetTaskOverride", 0));
+            targetPowerOverride = long.TryParse(ModConfig.GetExtra("targetPowerOverride", "0"), out long tpOv) && tpOv > 0 ? tpOv : 0L;
+            clanCoord.Configure(
+                ModConfig.GetExtra("accountRole", ""),
+                ModConfig.GetExtraInt("assignedClanId", 0),
+                ModConfig.GetExtra("assignedClanName", ""),
+                ModConfig.GetExtra("clanJoinMode", ""));
 
             ApplyProfileSettings();
             if (ModConfig.IpcPort > 0)
@@ -74,7 +88,9 @@ namespace Mod.UpSm
 
         public override void OnDialog(string text)
         {
-            if (active) createChar.HandleDialog(text, Environment.TickCount64, bridge, SetState);
+            if (!active) return;
+            if (GameOps.InGame) clanCoord.OnServerFeedback(text);
+            else createChar.HandleDialog(text, Environment.TickCount64, bridge, SetState);
         }
 
         public override void OnServerInfo(string text)
@@ -105,6 +121,7 @@ namespace Mod.UpSm
                     survival.MarkMapLocked(MapRouter.Instance.TargetMapId, UpSmQuest.GetCurrentTaskId(GameOps.Me) + 1);
             }
             quest.OnServerInfo(text, GameOps.Me, msg => bridge.SendEvent("quest_info", msg));
+            clanCoord.OnServerFeedback(text);
         }
 
         public override void OnDisconnected(bool isMainSession)
@@ -161,6 +178,7 @@ namespace Mod.UpSm
         {
             if (!active) return;
             bridge.PumpInbound(cmd => HandleServerCmd(cmd, nowMs));
+            autoReg.TickAckRetry(nowMs, bridge);
 
             if (GameCanvas.currentDialog == GameCanvas.inputDlg && GameCanvas.inputDlg != null
                 && quest.TryConsumePendingGiftcode(nowMs, out string code))
@@ -202,11 +220,33 @@ namespace Mod.UpSm
             Char me = GameOps.Me;
             fatalForwarded = false;
             createChar.OnEnteredWorld();
+
+            // Leader Isolation Invariant: clan_leader accounts NEVER farm/quest/move/spend
+            if (clanCoord.IsClanLeader)
+            {
+                clanCoord.TickLeader(me, nowMs, bridge, SetState);
+                MaybeSendTelemetry(nowMs);
+                return;
+            }
+
             SamplePowerRate(me, nowMs);
             combat.TrackExpProgress(me, nowMs);
             survival.TrackDeathAndPenalty(me, nowMs, quest.WasFightingQuestBoss, msg => bridge.SendEvent("quest_info", msg));
 
             if (GameOps.IsDead) { SetState("DEAD", "Đang hồi sinh về nhà..."); MaybeSendTelemetry(nowMs); return; }
+            if (clanCoord.IsClonePipelineActive)
+            {
+                string subLow = UpSmQuestCatalog.GetCurrentSubNameLower(me);
+                string mainLow = UpSmQuestCatalog.GetCurrentMainNameLower(me);
+                if (UpSmTelemetry.IsClanQuestReached(UpSmQuest.GetCurrentTaskId(me), 12, subLow, mainLow))
+                {
+                    if (clanCoord.TickClone(me, nowMs, bridge, SetState))
+                    {
+                        MaybeSendTelemetry(nowMs);
+                        return;
+                    }
+                }
+            }
             if (HandleMilestoneCompletion(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
 
             survival.TrySilentHarvestHomePea(me, profile, nowMs);
@@ -257,7 +297,7 @@ namespace Mod.UpSm
             }
             if (combat.HandleStoreAndSell(me, profile, nowMs, SetState, bridge)) { MaybeSendTelemetry(nowMs); return; }
 
-            if (quest.ShouldRunQuestNow(me, profile))
+            if (quest.ShouldRunQuestNow(me, profile, targetTaskOverride))
             {
                 if (quest.RunQuestStep(me, profile, survival, nowMs, mapEnteredAtMs, SetState,
                     msg => bridge.SendEvent("quest_info", msg), () => combat.RequestZoneSwitch(-1), out bool wantCombat))
@@ -312,7 +352,27 @@ namespace Mod.UpSm
                         overrideZoneMode = ReadStringField(cmd.RawDataJson, "zone_mode", overrideZoneMode);
                         overrideZoneId = ReadIntField(cmd.RawDataJson, "zone_id", overrideZoneId);
                         overrideGender = ReadIntField(cmd.RawDataJson, "preferred_gender", overrideGender);
+                        int newTaskOv = ReadIntField(cmd.RawDataJson, "target_task_override", -1);
+                        if (newTaskOv >= 0) { targetTaskOverride = newTaskOv; milestoneSent = false; pendingExitAtMs = 0; }
+                        long newPowOv = ReadLongField(cmd.RawDataJson, "target_power_override", -1L);
+                        if (newPowOv >= 0) { targetPowerOverride = newPowOv; milestoneSent = false; pendingExitAtMs = 0; }
                     }
+                    break;
+                case "user_registered_ack":
+                    autoReg.OnAck(ReadStringField(cmd.RawDataJson, "username"));
+                    break;
+                case "clan_assign":
+                    clanCoord.ApplyAssign(
+                        ReadIntField(cmd.RawDataJson, "clan_id", 0),
+                        ReadStringField(cmd.RawDataJson, "clan_name"),
+                        ReadStringField(cmd.RawDataJson, "mode"));
+                    milestoneSent = false;
+                    pendingExitAtMs = 0;
+                    break;
+                case "clan_leader_config":
+                    clanCoord.ApplyLeaderConfig(
+                        ReadBoolField(cmd.RawDataJson, "accept_all", false),
+                        ReadStringArrayField(cmd.RawDataJson, "allowed_chars"));
                     break;
                 case "pause": ModHost.SetPaused(true); break;
                 case "resume": ModHost.SetPaused(false); break;
@@ -404,9 +464,12 @@ namespace Mod.UpSm
 
         private bool HandleMilestoneCompletion(Char me, long nowMs)
         {
+            if (clanCoord.IsClonePipelineActive && !clanCoord.IsClonePipelineDone(me))
+                return false;
             string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
             string main = UpSmQuestCatalog.GetCurrentMainNameLower(me);
-            if (!UpSmTelemetry.EvaluateMilestoneReached(profile, me.cPower, UpSmQuest.GetCurrentTaskId(me), me.clan != null, sub, main))
+            if (!UpSmTelemetry.EvaluateMilestoneWithOverrides(profile, targetTaskOverride, targetPowerOverride,
+                me.cPower, UpSmQuest.GetCurrentTaskId(me), me.clan != null, sub, main))
                 return false;
 
             if (!milestoneSent)
@@ -450,7 +513,7 @@ namespace Mod.UpSm
         {
             lastTelemetryAtMs = nowMs;
             UpSmTelemetry.Push(bridge, profile, combat, nowMs, cachedPowerPerMin, milestoneSent, blackScreenActive, fsmState, statusText,
-                knownSkhCounts, skhTrackerInit, init => skhTrackerInit = init);
+                knownSkhCounts, skhTrackerInit, init => skhTrackerInit = init, targetTaskOverride, targetPowerOverride);
         }
 
         private void SetState(string state, string text)
@@ -474,6 +537,31 @@ namespace Mod.UpSm
             try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)) return n; }
             catch { }
             return def;
+        }
+
+        private static long ReadLongField(string json, string key, long def)
+        {
+            if (string.IsNullOrWhiteSpace(json)) return def;
+            try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long n)) return n; }
+            catch { }
+            return def;
+        }
+
+        private static List<string> ReadStringArrayField(string json, string key)
+        {
+            var list = new List<string>();
+            if (string.IsNullOrWhiteSpace(json)) return list;
+            try
+            {
+                using JsonDocument d = JsonDocument.Parse(json);
+                if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (JsonElement it in v.EnumerateArray())
+                        if (it.ValueKind == JsonValueKind.String) list.Add(it.GetString() ?? "");
+                }
+            }
+            catch { }
+            return list;
         }
 
         private static string ReadStringField(string json, string key, string def = "")

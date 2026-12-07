@@ -165,6 +165,13 @@ pub struct CaptchaState {
     pub challenge: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ClanJoinRequest {
+    pub id: i32,
+    pub player_id: i32,
+    pub player_name: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MagicTreeState {
     pub level: i8,
@@ -219,6 +226,13 @@ pub struct SessionState {
     pub luong_khoa: i32,
     pub clan_id: i32,
     pub clan_name: String,
+    pub clan_info_received: bool,
+    pub clan_leader_name: String,
+    pub clan_curr_member: i32,
+    pub clan_max_member: i32,
+    pub clan_role: i8,
+    pub clan_join_requests: Vec<ClanJoinRequest>,
+    pub registered_user: Option<String>,
     pub hp_potion: i32,
 
     // Equipment, bag, box, skills
@@ -312,6 +326,13 @@ impl Default for SessionState {
             luong_khoa: 0,
             clan_id: -1,
             clan_name: String::new(),
+            clan_info_received: false,
+            clan_leader_name: String::new(),
+            clan_curr_member: 0,
+            clan_max_member: 0,
+            clan_role: -1,
+            clan_join_requests: Vec::new(),
+            registered_user: None,
             hp_potion: 0,
             skill_ids: Vec::new(),
             selected_skill_tpl: -1,

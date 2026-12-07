@@ -120,6 +120,14 @@ pub struct SessionConfig {
     pub override_zone_mode: String,
     pub override_zone_id: i8,
     pub farm_max_secs: u64,
+    pub auto_reg: bool,
+    pub is_guest_user: bool,
+    pub target_task_override: i32,
+    pub target_power_override: i64,
+    pub account_role: String,
+    pub assigned_clan_id: i32,
+    pub assigned_clan_name: String,
+    pub clan_join_mode: String,
 }
 
 #[allow(dead_code)]
@@ -232,7 +240,13 @@ impl LiveConn {
     }
 }
 
-pub async fn apply_server_cmd(cmd: ServerCmd, fsm: &mut BotFsm, conn: &mut LiveConn, now_ms: i64) -> bool {
+pub async fn apply_server_cmd(
+    cmd: ServerCmd,
+    fsm: &mut BotFsm,
+    conn: &mut LiveConn,
+    now_ms: i64,
+    pending_reg_ack_user: &mut Option<String>,
+) -> bool {
     match cmd.cmd.as_str() {
         "pause" => fsm.paused = true,
         "resume" => fsm.paused = false,
@@ -252,6 +266,38 @@ pub async fn apply_server_cmd(cmd: ServerCmd, fsm: &mut BotFsm, conn: &mut LiveC
             if let Some(zi) = cmd.data.get("zone_id").and_then(|v| v.as_i64()) {
                 fsm.override_zone_id = zi as i8;
             }
+            if let Some(tt) = cmd.data.get("target_task_override").and_then(|v| v.as_i64()) {
+                fsm.target_task_override = tt.max(0) as i32;
+                fsm.milestone_sent = false;
+            }
+            if let Some(tp) = cmd.data.get("target_power_override").and_then(|v| v.as_i64()) {
+                fsm.target_power_override = tp.max(0);
+                fsm.milestone_sent = false;
+            }
+        }
+        "user_registered_ack" => {
+            *pending_reg_ack_user = None;
+        }
+        "clan_assign" => {
+            let cid = cmd.data.get("clan_id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let cname = cmd.data.get("clan_name").and_then(|v| v.as_str()).unwrap_or("");
+            let mode = cmd.data.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            fsm.clan.apply_assign(cid, cname, mode);
+            fsm.milestone_sent = false;
+        }
+        "clan_leader_config" => {
+            let accept_all = cmd.data.get("accept_all").and_then(|v| v.as_bool()).unwrap_or(false);
+            let allowed: Vec<String> = cmd
+                .data
+                .get("allowed_chars")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            fsm.clan.apply_leader_config(accept_all, allowed);
         }
         "switch_zone" => {
             let z = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;

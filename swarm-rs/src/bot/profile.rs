@@ -214,6 +214,76 @@ pub fn compute_progress_pct(prof: &FarmProfile, power: i64, cur_task: i32, miles
     0
 }
 
+pub fn evaluate_milestone_with_overrides(
+    prof: &FarmProfile,
+    task_ov: i32,
+    power_ov: i64,
+    power: i64,
+    cur_task: i32,
+    has_clan: bool,
+    sub_low: &str,
+    main_low: &str,
+) -> bool {
+    if task_ov <= 0 && power_ov <= 0 {
+        return evaluate_milestone_reached(prof, power, cur_task, has_clan, sub_low, main_low);
+    }
+    let need_task = if task_ov > 0 { task_ov } else { prof.effective_target_task_id() };
+    let need_pow = if power_ov > 0 {
+        power_ov
+    } else if task_ov > 0 {
+        0
+    } else {
+        prof.effective_target_power()
+    };
+    let task_ok = if need_task == 10 {
+        is_karin_quest_reached(cur_task, 10, sub_low, main_low)
+    } else if need_task == 12 {
+        is_clan_quest_reached(cur_task, 12, sub_low, main_low)
+    } else if need_task > 0 {
+        cur_task >= need_task
+    } else {
+        true
+    };
+    let pow_ok = need_pow <= 0 || power >= need_pow;
+    task_ok && pow_ok && (need_task > 0 || need_pow > 0)
+}
+
+pub fn compute_progress_pct_with_overrides(
+    prof: &FarmProfile,
+    task_ov: i32,
+    power_ov: i64,
+    power: i64,
+    cur_task: i32,
+    milestone_sent: bool,
+) -> i32 {
+    if task_ov <= 0 && power_ov <= 0 {
+        return compute_progress_pct(prof, power, cur_task, milestone_sent);
+    }
+    if milestone_sent {
+        return 100;
+    }
+    let tt = if task_ov > 0 { task_ov } else { prof.effective_target_task_id() };
+    let tp = if power_ov > 0 {
+        power_ov
+    } else if task_ov > 0 {
+        0
+    } else {
+        prof.effective_target_power()
+    };
+    if tt > 0 && tp > 0 {
+        let t_pct = ((cur_task * 100) / tt.max(1)).clamp(0, 99);
+        let p_pct = ((power * 100) / tp).clamp(0, 100) as i32;
+        return ((t_pct * 60 + p_pct * 40) / 100).min(99);
+    }
+    if tt > 0 {
+        return ((cur_task * 100) / tt.max(1)).clamp(0, 99);
+    }
+    if tp > 0 {
+        return ((power * 100) / tp).clamp(0, 99) as i32;
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -102,6 +102,7 @@ type LaunchSpec struct {
 	PrivacyMode   bool
 	DisplayAlias  string
 	TitlePrefix   string
+	ClanJoinMode  string
 	OnWindowReady func(pid int, hwnd uintptr)
 }
 
@@ -237,15 +238,24 @@ func BuildLaunchPayload(spec LaunchSpec, profilePath, winTitle string) ([]byte, 
 		"maskCred":    spec.PrivacyMode,
 		"autoRelog":   true,
 		"extra": map[string]string{
-			"upsmProtocol": "1",
-			"profileFile":  profilePath,
-			"mapId":        strconv.Itoa(spec.Account.MapID),
-			"zoneMode":     zoneMode,
-			"zoneId":       strconv.Itoa(zoneID),
-			"cx":           strconv.Itoa(spec.Account.CoordX),
-			"cy":           strconv.Itoa(spec.Account.CoordY),
-			"gender":       strconv.Itoa(spec.Account.PreferredGender),
-			"titleExpiry":  strconv.FormatInt(spec.Account.TitleExpiryMs, 10),
+			"upsmProtocol":        "1",
+			"profileFile":         profilePath,
+			"serverId":            spec.Server.ID,
+			"mapId":               strconv.Itoa(spec.Account.MapID),
+			"zoneMode":            zoneMode,
+			"zoneId":              strconv.Itoa(zoneID),
+			"cx":                  strconv.Itoa(spec.Account.CoordX),
+			"cy":                  strconv.Itoa(spec.Account.CoordY),
+			"gender":              strconv.Itoa(spec.Account.PreferredGender),
+			"titleExpiry":         strconv.FormatInt(spec.Account.TitleExpiryMs, 10),
+			"autoRegUser":         boolFlagStr(spec.Account.PendingReg),
+			"isGuestUser":         boolFlagStr(spec.Account.IsGuestUser),
+			"targetTaskOverride":  strconv.Itoa(spec.Account.TargetTaskOverride),
+			"targetPowerOverride": strconv.FormatInt(spec.Account.TargetPowerOverride, 10),
+			"accountRole":         spec.Account.AccountRole,
+			"assignedClanId":      strconv.Itoa(spec.Account.AssignedClanID),
+			"assignedClanName":    spec.Account.AssignedClanName,
+			"clanJoinMode":        spec.ClanJoinMode,
 		},
 	}
 	return json.Marshal(payload)
@@ -722,6 +732,13 @@ func CloseCrashDialogs() {
 	enumWinMu.Lock()
 	defer enumWinMu.Unlock()
 	_, _, _ = procEnumWindows.Call(crashDlgCallback, 0)
+}
+
+func boolFlagStr(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
 }
 
 func sanitizeFile(s string) string {

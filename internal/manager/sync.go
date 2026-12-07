@@ -110,8 +110,13 @@ func (m *Manager) runningCountLocked() int {
 
 func (m *Manager) validateHello(accountID, username string, pid int, sig string) bool {
 	acc, exists := m.store.GetAccountByID(accountID)
-	if !exists || (username != "" && !strings.EqualFold(acc.Username, username)) {
+	if !exists {
 		return false
+	}
+	if username != "" && !strings.EqualFold(acc.Username, username) {
+		if !(acc.PendingReg && strings.HasPrefix(strings.ToLower(strings.TrimSpace(username)), "user")) {
+			return false
+		}
 	}
 	if !store.RuntimeIntegrityOK() || !strings.EqualFold(strings.TrimSpace(sig), store.ComputeSessionSig(accountID)) {
 		reason := "Phát hiện file client bị chỉnh sửa chữ ký — dừng auto"
@@ -162,14 +167,17 @@ func (m *Manager) pushAccountConfigToClient(acc model.Account) {
 	_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
 		Cmd: "account_update",
 		Data: map[string]interface{}{
-			"map_id":           acc.MapID,
-			"zone_mode":        zoneMode,
-			"zone_id":          zoneID,
-			"coord_x":          acc.CoordX,
-			"coord_y":          acc.CoordY,
-			"preferred_gender": acc.PreferredGender,
-			"proxy":            proxyStr,
-			"proxy_type":       proxyType,
+			"map_id":                acc.MapID,
+			"zone_mode":             zoneMode,
+			"zone_id":               zoneID,
+			"coord_x":               acc.CoordX,
+			"coord_y":               acc.CoordY,
+			"preferred_gender":      acc.PreferredGender,
+			"is_guest_user":         acc.IsGuestUser,
+			"target_task_override":  acc.TargetTaskOverride,
+			"target_power_override": acc.TargetPowerOverride,
+			"proxy":                 proxyStr,
+			"proxy_type":            proxyType,
 		},
 	})
 }

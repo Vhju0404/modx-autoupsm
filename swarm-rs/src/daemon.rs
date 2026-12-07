@@ -35,6 +35,24 @@ enum DaemonOp {
         #[serde(default = "neg_one_i8")]
         preferred_gender: i8,
         #[serde(default)]
+        server_id: String,
+        #[serde(default)]
+        auto_reg: bool,
+        #[serde(default)]
+        is_guest_user: bool,
+        #[serde(default)]
+        target_task_override: i32,
+        #[serde(default)]
+        target_power_override: i64,
+        #[serde(default)]
+        account_role: String,
+        #[serde(default)]
+        assigned_clan_id: i32,
+        #[serde(default)]
+        assigned_clan_name: String,
+        #[serde(default)]
+        clan_join_mode: String,
+        #[serde(default)]
         profile: FarmProfile,
     },
     #[serde(rename = "stop")]
@@ -119,6 +137,15 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 zone_mode,
                 zone_id,
                 preferred_gender,
+                server_id,
+                auto_reg,
+                is_guest_user,
+                target_task_override,
+                target_power_override,
+                account_role,
+                assigned_clan_id,
+                assigned_clan_name,
+                clan_join_mode,
                 profile,
             } => {
                 // Cancel any prior task for the same account_id
@@ -126,10 +153,11 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                     let _ = prev.send(());
                 }
                 let base_proxy = ProxyConfig::parse(&proxy).unwrap_or_else(|_| ProxyConfig::direct());
+                let ep_id = if server_id.trim().is_empty() { host.clone() } else { server_id };
                 let cfg = SessionConfig {
                     account_id: account_id.clone(),
                     cred: AccountCred { username, password },
-                    server: ServerEndpoint { id: host.clone(), host, port },
+                    server: ServerEndpoint { id: ep_id, host, port },
                     base_proxy,
                     preferred_gender: if preferred_gender >= 0 { preferred_gender } else { profile.preferred_gender },
                     char_name_prefix: profile.char_name_prefix.clone(),
@@ -140,6 +168,14 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                     override_zone_mode: if zone_mode.is_empty() { profile.zone_strategy.clone() } else { zone_mode },
                     override_zone_id: zone_id as i8,
                     farm_max_secs: 0, // run 24/7 until milestone or stop
+                    auto_reg,
+                    is_guest_user,
+                    target_task_override,
+                    target_power_override,
+                    account_role,
+                    assigned_clan_id,
+                    assigned_clan_name,
+                    clan_join_mode,
                 };
                 let (stop_tx, stop_rx) = oneshot::channel();
                 active.lock().await.insert(account_id.clone(), stop_tx);

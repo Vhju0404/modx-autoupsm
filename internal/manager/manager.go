@@ -74,6 +74,9 @@ type Manager struct {
 	nextLaunchAt       time.Time
 	logs               []model.LogEntry
 	onStateChanged     func()
+	clanCoordMu        sync.Mutex
+	clanReadyPool      map[string]int64
+	leaderCloseGen     map[string]uint64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -103,6 +106,8 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 		stickySessions:      make(map[string]string),
 		lastLaunchByIP:      make(map[string]time.Time),
 		zoneSpreadAt:        make(map[string]time.Time),
+		clanReadyPool:       make(map[string]int64),
+		leaderCloseGen:      make(map[string]uint64),
 		logs:                make([]model.LogEntry, 0, maxLogEntries),
 		onStateChanged: onStateChanged,
 		ctx:            ctx,
@@ -251,6 +256,7 @@ func (m *Manager) handleSwarmAccountExit(accountID, reason string) {
 		}
 	}
 	m.mu.Unlock()
+	m.onClanClientDisconnect(accountID)
 	m.notifyUI()
 }
 
@@ -771,6 +777,9 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	sv, _ := m.store.GetServerByID(acc.ServerID)
 	prof, _ := m.store.GetProfileByID(acc.ProfileID)
 	headless := prof.HeadlessMode
+	if acc.AccountRole == "clan_leader" && modeOverride == "" {
+		headless = m.store.GetClanConfig().LeaderHeadless
+	}
 	if modeOverride == "headless" {
 		headless = true
 	} else if modeOverride == "visible" {
@@ -828,6 +837,7 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 		PrivacyMode:  cfg.PrivacyMode,
 		DisplayAlias: m.accountDisplayAlias(acc.ID),
 		TitlePrefix:  store.WindowTitlePrefix(),
+		ClanJoinMode: m.resolveClanJoinMode(acc),
 		OnWindowReady: func(readyPID int, readyHWND uintptr) {
 			m.mu.Lock()
 			if rtW, okW := m.runtimes[accountID]; okW && rtW != nil && rtW.PID == readyPID {
@@ -1183,6 +1193,7 @@ func (m *Manager) PurgeAccounts(ids []string) {
 		delete(m.launchModeOverride, id)
 		delete(m.blackScreenCmdAt, id)
 		delete(m.launching, id)
+		delete(m.clanReadyPool, id)
 	}
 	m.mu.Unlock()
 	m.notifyUI()
@@ -1791,6 +1802,7 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 		}
 	}
 
+	cloneTotal := 0
 	running := 0
 	swarmActive := 0
 	swarmRamKB := 0
@@ -1802,6 +1814,10 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 	var totalRate int64
 	pctSum := 0
 	for _, r := range rows {
+		if r.Account.AccountRole == "clan_leader" {
+			continue
+		}
+		cloneTotal++
 		if r.Runtime.Running {
 			running++
 			totalRate += r.Runtime.PowerPerMin
@@ -1844,8 +1860,8 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 		}
 	}
 	avgPct := 0
-	if len(rows) > 0 {
-		avgPct = pctSum / len(rows)
+	if cloneTotal > 0 {
+		avgPct = pctSum / cloneTotal
 	}
 
 	m.mu.RLock()
@@ -1865,7 +1881,7 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 		UIPort:          cfg.UIPort,
 		SyncLocked:      !store.RuntimeIntegrityOK(),
 		PrivacyMode:     cfg.PrivacyMode,
-		TotalAccounts:   len(rows),
+		TotalAccounts:   cloneTotal,
 		RunningTabs:     running,
 		SwarmActive:     swarmActive,
 		SwarmRamKB:      swarmRamKB,
@@ -1916,6 +1932,9 @@ func (m *Manager) TestTelegram() error {
 
 func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 	acc, exists := m.store.GetAccountByID(accountID)
+	if exists && m.tryCommitPendingRegOnHello(accountID, username) {
+		acc, exists = m.store.GetAccountByID(accountID)
+	}
 	if !exists || (username != "" && !strings.EqualFold(acc.Username, username)) {
 		_ = m.hub.SendTo(accountID, protocol.ServerCmd{Cmd: "exit"})
 		m.hub.Disconnect(accountID)
@@ -2016,6 +2035,7 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 			launcher.HideWindow(hwnd)
 		}
 	}
+	m.onClanClientHello(acc)
 	m.addLog("INFO", acc.Username, "Client đã kết nối Socket NDJSON")
 	m.notifyUI()
 }
@@ -2237,6 +2257,9 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 				_ = m.store.MarkAccountMilestoneDone(accountID, true, t.StatusText, t.Power, t.TaskID)
 			}
 		}
+	}
+	if t.CharName != "" {
+		_ = m.store.UpdateAccountCharMeta(accountID, t.CharName, planet)
 	}
 	if t.TitleExpiryMs > 0 {
 		_ = m.store.UpdateAccountTitleInfo(accountID, t.TitleName, t.TitleExpiryMs)
@@ -2561,7 +2584,13 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 				m.addLog("INFO", uname, "👁 Hiện lại tab game (B)")
 			}
 		}
+	case "user_registered":
+		m.handleUserRegisteredEvent(accountID, e.Message)
 	default:
+		if m.handleClanEvent(acc, e) {
+			m.notifyUI()
+			return
+		}
 		if e.Message != "" {
 			m.addLog("INFO", uname, e.Message)
 		}
@@ -2599,6 +2628,7 @@ func (m *Manager) handleDisconnect(accountID string) {
 		}
 	}
 	m.mu.Unlock()
+	m.onClanClientDisconnect(accountID)
 	m.notifyUI()
 	if stoppedVisible {
 		m.triggerAutoArrange(250 * time.Millisecond)
@@ -3201,6 +3231,7 @@ func (m *Manager) tickSupervisor() {
 		}
 	}
 
+	m.tickClanCoordinator()
 	// 3. Nếu đang bật AutoRunning -> tự xoay vòng giữ đủ MaxTabs (mở song song các slot trống cho dàn luồng cao!)
 	if !m.IsAutoRunning() {
 		return
@@ -3229,7 +3260,7 @@ func (m *Manager) tickSupervisor() {
 		if len(toLaunch) >= freeSlots {
 			break
 		}
-		if acc.Done {
+		if acc.Done || acc.AccountRole == "clan_leader" {
 			continue
 		}
 		m.mu.RLock()

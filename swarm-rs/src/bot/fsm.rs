@@ -1,6 +1,7 @@
+use crate::bot::clan::ClanCoordinator;
 use crate::bot::combat::CombatEngine;
 use crate::bot::potential::{choose_next_stat, compute_potential_batch, tick_auto_equip};
-use crate::bot::profile::{evaluate_milestone_reached, FarmProfile};
+use crate::bot::profile::{evaluate_milestone_with_overrides, is_clan_quest_reached, FarmProfile};
 use crate::bot::quest::QuestEngine;
 use crate::bot::quest_catalog::task_title;
 use crate::bot::survival::SurvivalEngine;
@@ -19,6 +20,7 @@ pub enum BotEvent {
     ServerMaintenance(String),
     MilestoneDone(String),
     StuckRestart(String),
+    Custom(String, String),
     RequestExit,
 }
 
@@ -28,8 +30,11 @@ pub struct BotFsm {
     pub override_map_id: Option<u16>,
     pub override_zone_mode: String,
     pub override_zone_id: i8,
+    pub target_task_override: i32,
+    pub target_power_override: i64,
     pub paused: bool,
 
+    pub clan: ClanCoordinator,
     pub survival: SurvivalEngine,
     pub quest: QuestEngine,
     pub combat: CombatEngine,
@@ -56,7 +61,10 @@ impl BotFsm {
             override_map_id: None,
             override_zone_mode: zm,
             override_zone_id: zid,
+            target_task_override: 0,
+            target_power_override: 0,
             paused: false,
+            clan: ClanCoordinator::default(),
             survival: SurvivalEngine::default(),
             quest: QuestEngine::default(),
             combat: CombatEngine::default(),
@@ -78,7 +86,18 @@ impl BotFsm {
         self.nav.on_map_loaded(map_id, now_ms);
     }
 
+    pub fn effective_target_power(&self) -> i64 {
+        if self.target_power_override > 0 {
+            self.target_power_override
+        } else if self.target_task_override > 0 {
+            0
+        } else {
+            self.profile.effective_target_power()
+        }
+    }
+
     pub fn on_reconnect(&mut self) {
+        self.clan.on_reconnect();
         self.nav.cancel();
         self.combat.last_exp_ms = 0;
         self.combat.pending_zone = None;
@@ -128,6 +147,7 @@ impl BotFsm {
         if let Some(qmsg) = self.quest.on_server_info(text, st) {
             events.push(BotEvent::QuestInfo(qmsg));
         }
+        self.clan.on_server_notice(text);
     }
 
     pub fn tick(
@@ -140,8 +160,12 @@ impl BotFsm {
         let mut out = Vec::new();
         let mut events = Vec::new();
 
-        // Drain server notices first
-        let notices: Vec<String> = st.pending_info_queue.drain(..).collect();
+        // Drain server notices first (both info -25/94 and in-world dialogs -26)
+        let notices: Vec<String> = st
+            .pending_info_queue
+            .drain(..)
+            .chain(st.pending_dialog_queue.drain(..))
+            .collect();
         for n in notices {
             self.on_server_notice(&n, st, now_ms, &mut events);
         }
@@ -155,6 +179,13 @@ impl BotFsm {
             return (out, events);
         }
         if !st.in_world() {
+            return (out, events);
+        }
+
+        // Leader Isolation Invariant: clan_leader accounts NEVER farm/quest/move/spend
+        if self.clan.is_clan_leader {
+            let lmsg = self.clan.tick_leader(st, now_ms, &mut out, &mut events);
+            self.set_state("CLAN_LEADER", &lmsg);
             return (out, events);
         }
 
@@ -175,6 +206,18 @@ impl BotFsm {
         if st.captcha.is_some() {
             self.set_state("BUFF", "Đang chờ QLTK giải Captcha...");
             return (out, events);
+        }
+
+        // Clone Clan Pipeline coordination once NV #12 is reached
+        if self.clan.is_clone_pipeline_active() {
+            let sub = st.task.current_sub_name().to_lowercase();
+            let main = st.task.name.to_lowercase();
+            if is_clan_quest_reached(st.task.task_id as i32, 12, &sub, &main) {
+                if let Some(cmsg) = self.clan.tick_clone(st, now_ms, &mut out, &mut events) {
+                    self.set_state("CLAN", &cmsg);
+                    return (out, events);
+                }
+            }
         }
 
         // Milestone completion check
@@ -258,7 +301,7 @@ impl BotFsm {
         }
 
         // Main Quest Engine
-        if self.quest.should_run_quest_now(st, &self.profile) {
+        if self.quest.should_run_quest_now_with_override(st, &self.profile, self.target_task_override) {
             let (handled, want_combat, label, want_sw) =
                 self.quest.run_quest_step(st, &self.profile, world, &mut self.survival, &mut self.nav, now_ms, &mut out);
             if want_sw {
@@ -367,9 +410,21 @@ impl BotFsm {
     }
 
     fn handle_milestone(&mut self, st: &SessionState, events: &mut Vec<BotEvent>) -> bool {
+        if self.clan.is_clone_pipeline_active() && !self.clan.is_clone_pipeline_done(st) {
+            return false;
+        }
         let sub = st.task.current_sub_name().to_lowercase();
         let main = st.task.name.to_lowercase();
-        if !evaluate_milestone_reached(&self.profile, st.power, st.task.task_id as i32, st.has_clan(), &sub, &main) {
+        if !evaluate_milestone_with_overrides(
+            &self.profile,
+            self.target_task_override,
+            self.target_power_override,
+            st.power,
+            st.task.task_id as i32,
+            st.has_clan(),
+            &sub,
+            &main,
+        ) {
             return false;
         }
         if !self.milestone_sent {

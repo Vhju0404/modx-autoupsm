@@ -26,13 +26,14 @@ if not "%SELFRC%"=="0" exit /b %SELFRC%
 echo === [2/5] Build Clean-Room Rust IOCP Swarm (game\nro-swarm.exe) ===
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
 pushd swarm-rs
-set "RUSTFLAGS=--remap-path-prefix=%USERPROFILE%=/u --remap-path-prefix=%CD%=/src"
-cargo test --quiet
+set "UP_ESC=%USERPROFILE:\=\\%"
+set "CD_ESC=%CD:\=\\%"
+cargo test --quiet --config "build.rustflags=[\"--remap-path-prefix=%UP_ESC%=/u\",\"--remap-path-prefix=%CD_ESC%=/src\"]"
 if errorlevel 1 (
     popd
     exit /b 1
 )
-cargo build --release
+cargo build --release --config "build.rustflags=[\"--remap-path-prefix=%UP_ESC%=/u\",\"--remap-path-prefix=%CD_ESC%=/src\"]"
 if errorlevel 1 (
     popd
     exit /b 1

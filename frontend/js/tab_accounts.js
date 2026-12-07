@@ -56,9 +56,11 @@ window.MX.AccountsTab = (function () {
     const q = ui.search.trim().toLowerCase();
     return (st.rows || []).filter((r) => {
       const a = r.account;
+      if (a.account_role === 'clan_leader') return false;
       const rt = r.runtime;
       const pow = effectivePower(r);
       const tid = effectiveTask(r);
+      if (ui.filter === 'guest' && !(a.is_guest_user || a.pending_reg)) return false;
       if (ui.filter === 'running' && !rt.running) return false;
       if (ui.filter === 'pending' && a.done) return false;
       if (ui.filter === 'done' && !a.done) return false;
@@ -91,13 +93,16 @@ window.MX.AccountsTab = (function () {
             <select id="acc-filter-tag"><option value="">Tất cả Nhóm</option></select>
           </div>
           <div class="toolbar-group">
+            <button class="btn btn-sky" id="btn-create-auto-user" title="Tự đăng ký hàng loạt acc User (-101) rồi cày theo Profile Mốc hoặc NV chỉ định">⚡ Tạo Acc User</button>
             <button class="btn btn-primary" id="btn-add-acc-bulk">＋ Thêm Dàn Clone</button>
+            <button class="btn btn-success" id="btn-export-guest" title="Xuất danh sách acc User chuẩn (User||SV hoặc JSON) dùng cho tool khác">⤓ Xuất User Chuẩn</button>
             <button class="btn btn-secondary" id="btn-export-acc">⤓ Xuất Acc</button>
           </div>
         </div>
 
         <div class="chip-bar" id="acc-chips">
           <button class="chip active" data-f="all">Tất cả</button>
+          <button class="chip" data-f="guest">👤 Acc User</button>
           <button class="chip" data-f="running">Đang chạy</button>
           <button class="chip" data-f="pending">Chưa đạt mốc</button>
           <button class="chip" data-f="done">✓ Đã đạt mốc</button>
@@ -296,6 +301,8 @@ window.MX.AccountsTab = (function () {
       }
       openContextMenu(e.clientX, e.clientY, Array.from(ui.selected));
     });
+    document.getElementById('btn-create-auto-user').onclick = () => window.MX.GuestUserModals && window.MX.GuestUserModals.openCreateAutoUserModal();
+    document.getElementById('btn-export-guest').onclick = () => window.MX.GuestUserModals && window.MX.GuestUserModals.openExportGuestUsersModal(Array.from(ui.selected));
     document.getElementById('btn-add-acc-bulk').onclick = openBulkAddModal;
     document.getElementById('btn-export-acc').onclick = openExportModal;
 
@@ -354,6 +361,7 @@ window.MX.AccountsTab = (function () {
     if (rt.paused) return `<span class="badge b-pause">⏸ TẠM DỪNG</span>`;
     switch (rt.fsm_state) {
       case 'QUEST': return `<span class="badge b-quest">🧭 NHIỆM VỤ</span>`;
+      case 'CLAN': return `<span class="badge b-farm">🏰 XIN BANG</span>`;
       case 'FARM': return `<span class="badge b-farm">⚔ UP SM</span>`;
       case 'STORE': return `<span class="badge b-store">🏠 VỀ NHÀ</span>`;
       case 'SELL': return `<span class="badge b-sell">💰 BÁN RÁC</span>`;
@@ -495,6 +503,15 @@ window.MX.AccountsTab = (function () {
         : '';
 
       const inlineTag = dispTag ? `<span class="inline-tag" title="Nhóm: ${esc(dispTag)}">${esc(dispTag)}</span>` : '';
+      const userTypePill = a.pending_reg
+        ? `<span class="badge b-buff" style="font-size:9.5px;padding:1px 4px;" title="Chờ server cấp User (-101)">⚡Reg</span>`
+        : (a.is_guest_user ? `<span class="badge b-sky" style="font-size:9.5px;padding:1px 4px;" title="Acc User (-101 / login type=1)">User</span>` : '');
+      const taskOvPill = a.target_task_override > 0
+        ? ` <span class="badge b-tag" style="font-size:9.5px;padding:1px 4px;" title="Ghi đè dừng ở NV #${a.target_task_override}">🎯NV#${a.target_task_override}</span>`
+        : '';
+      const assignClanPill = a.assigned_clan_name
+        ? ` <span class="badge b-quest" style="font-size:9.5px;padding:1px 4px;" title="Bang đích: ${esc(priv.isOn() ? 'Bang •••' : a.assigned_clan_name)}">🏰${esc(priv.isOn() ? '•••' : a.assigned_clan_name)}</span>`
+        : '';
 
       return `
         <tr class="${checked ? 'selected' : ''}" data-id="${esc(a.id)}">
@@ -502,12 +519,12 @@ window.MX.AccountsTab = (function () {
           <td class="text-dim">${rowNo}</td>
           <td>
             <div style="display:flex;align-items:center;gap:4px;">
-              <b class="cell-trunc cell-user" title="${esc(dispUser)}">${esc(dispUser)}</b>${planetBadge(rt.planet, a.preferred_gender)}${inlineTag}
+              <b class="cell-trunc cell-user" title="${esc(dispUser)}">${esc(dispUser)}</b>${userTypePill}${planetBadge(rt.planet, a.preferred_gender)}${inlineTag}
             </div>
             <span class="small-sub cell-trunc cell-user" title="${esc(dispChar)}">${esc(dispChar)}</span>
           </td>
           <td>
-            <span class="cell-trunc cell-prof" title="${esc(svLabel)}">${esc(svLabel)}</span>
+            <span class="cell-trunc cell-prof" title="${esc(svLabel)}">${esc(svLabel)}${taskOvPill}${assignClanPill}</span>
             <span class="small-sub cell-trunc cell-prof text-gold" title="${esc(profLabel)}">${esc(profLabel)}</span>
           </td>
           <td>${mapText}</td>
@@ -906,6 +923,8 @@ window.MX.AccountsTab = (function () {
           </select>
         </div>
         <div class="field"><label>Số Khu cố định</label><input type="number" id="e-zid" value="${a.zone_id || 0}" min="0" max="99" /></div>
+        <div class="field"><label>🎯 Dừng ở NV # (0 = Theo Profile)</label><input type="number" id="e-task-ov" value="${a.target_task_override || 0}" min="0" max="50" /></div>
+        <div class="field"><label>⚡ Mục tiêu SM riêng (0 = Theo Profile)</label><input type="number" id="e-pow-ov" value="${a.target_power_override || 0}" min="0" step="10000" /></div>
         <div class="field"><label>Ghi chú</label><input type="${privOn ? 'password' : 'text'}" id="e-note" value="${esc(a.note || '')}" /></div>
         <div class="field" style="grid-column:span 2;">
           <label>Proxy</label>
@@ -933,6 +952,8 @@ window.MX.AccountsTab = (function () {
               map_id: parseInt(document.getElementById('e-map').value, 10),
               zone_mode: document.getElementById('e-zmode').value,
               zone_id: Math.max(0, parseInt(document.getElementById('e-zid').value, 10) || 0),
+              target_task_override: Math.max(0, parseInt(document.getElementById('e-task-ov').value, 10) || 0),
+              target_power_override: Math.max(0, parseInt(document.getElementById('e-pow-ov').value, 10) || 0),
               proxy_id: customPrx ? 'custom' : document.getElementById('e-prx').value,
               custom_proxy: customPrx,
               note: document.getElementById('e-note').value.trim(),
@@ -980,6 +1001,14 @@ window.MX.AccountsTab = (function () {
             <input type="number" id="ba-zid" value="0" style="width:70px;" />
           </div>
         </div>
+        <div class="field">
+          <label class="check-row"><input type="checkbox" id="ba-chk-task-ov" /> 🎯 Ghi đè NV dừng (0 = Theo Profile)</label>
+          <input type="number" id="ba-task-ov" value="0" min="0" max="50" />
+        </div>
+        <div class="field">
+          <label class="check-row"><input type="checkbox" id="ba-chk-pow-ov" /> ⚡ Ghi đè SM (0 = Theo Profile)</label>
+          <input type="number" id="ba-pow-ov" value="0" min="0" step="10000" />
+        </div>
         <div class="field" style="grid-column:span 2;">
           <label class="check-row"><input type="checkbox" id="ba-chk-prx" /> Đổi Proxy</label>
           <select id="ba-prx">${proxyOptionsHtml('auto')}</select>
@@ -1013,6 +1042,10 @@ window.MX.AccountsTab = (function () {
               set_proxy: document.getElementById('ba-chk-prx').checked,
               proxy_id: customPrx ? 'custom' : document.getElementById('ba-prx').value,
               custom_proxy: customPrx,
+              set_target_task: document.getElementById('ba-chk-task-ov').checked,
+              target_task_override: Math.max(0, parseInt(document.getElementById('ba-task-ov').value, 10) || 0),
+              set_target_power: document.getElementById('ba-chk-pow-ov').checked,
+              target_power_override: Math.max(0, parseInt(document.getElementById('ba-pow-ov').value, 10) || 0),
             });
             window.MX.modal.close();
             window.MX.toast(`Đã cập nhật ${ids.length} tài khoản!`, 'ok');
@@ -1027,7 +1060,7 @@ window.MX.AccountsTab = (function () {
       const chk = document.getElementById('ba-chk-prx');
       if (chk) chk.checked = true;
     });
-    [['ba-prof', 'ba-chk-prof'], ['ba-gender', 'ba-chk-gender'], ['ba-tag', 'ba-chk-tag'], ['ba-sv', 'ba-chk-sv'], ['ba-map', 'ba-chk-map'], ['ba-zmode', 'ba-chk-zone'], ['ba-zid', 'ba-chk-zone']].forEach(([fId, cId]) => {
+    [['ba-prof', 'ba-chk-prof'], ['ba-gender', 'ba-chk-gender'], ['ba-tag', 'ba-chk-tag'], ['ba-sv', 'ba-chk-sv'], ['ba-map', 'ba-chk-map'], ['ba-zmode', 'ba-chk-zone'], ['ba-zid', 'ba-chk-zone'], ['ba-task-ov', 'ba-chk-task-ov'], ['ba-pow-ov', 'ba-chk-pow-ov']].forEach(([fId, cId]) => {
       const fEl = document.getElementById(fId), cEl = document.getElementById(cId);
       if (fEl && cEl) { const fn = () => { cEl.checked = true; }; fEl.addEventListener('change', fn); fEl.addEventListener('input', fn); }
     });

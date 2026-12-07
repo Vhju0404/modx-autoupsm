@@ -1,0 +1,291 @@
+using System;
+using System.Collections.Generic;
+using ModKit;
+
+namespace Mod.UpSm
+{
+    /// <summary>
+    /// Điều phối Dây Chuyền Bang trên client .NET 10 (song song 1-1 với Rust ClanCoordinator):
+    /// - Chế độ Chủ Bang (accountRole="clan_leader"): chỉ đọc Clan (-53) &amp; duyệt đơn (-51 -> joinClan(-49, action=0)), tuyệt đối không farm/quest/di chuyển.
+    /// - Chế độ Clone Pipeline (pipeline_wait / wait_accept / send_only): tìm bang khớp tên tuyệt đối, báo clan_ready/clan_request_sent/clan_joined/clan_full/clan_not_found.
+    /// </summary>
+    public sealed class UpSmClanCoordinator
+    {
+        public bool IsClanLeader { get; private set; }
+        public int AssignedClanId { get; private set; }
+        public string AssignedClanName { get; private set; } = "";
+        public string ClanJoinMode { get; private set; } = "";
+
+        private bool leaderAcceptAll;
+        private readonly HashSet<string> leaderAllowedChars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<int> leaderAcceptedMsgIds = new HashSet<int>();
+        private long leaderWorldEnteredMs;
+        private bool leaderInfoSent;
+        private long leaderLastInfoMs;
+        private int leaderLastMembers = -1;
+        private bool leaderErrSent;
+        private long leaderLastAcceptMs;
+
+        private long cloneLastReadyMs;
+        private bool cloneReqSent;
+        private long cloneLastReqMs;
+        private long cloneLastSearchMs;
+        private int cloneSearchAttempts;
+        private bool cloneJoinedSent;
+        private bool cloneSendOnlyDone;
+        private bool cloneFeedbackFull;
+        private bool cloneFeedbackSent;
+
+        public bool IsClonePipelineActive => !IsClanLeader
+            && (ClanJoinMode == "pipeline_wait" || ClanJoinMode == "wait_accept" || ClanJoinMode == "send_only");
+
+        public void Configure(string accountRole, int assignedClanId, string assignedClanName, string clanJoinMode)
+        {
+            IsClanLeader = string.Equals(accountRole?.Trim(), "clan_leader", StringComparison.OrdinalIgnoreCase);
+            AssignedClanId = assignedClanId;
+            AssignedClanName = (assignedClanName ?? "").Trim();
+            ClanJoinMode = (clanJoinMode ?? "").Trim();
+        }
+
+        public bool IsClonePipelineDone(Char me)
+        {
+            if (!IsClonePipelineActive) return true;
+            if (me?.clan != null) return true;
+            return ClanJoinMode == "send_only" && cloneSendOnlyDone;
+        }
+
+        public void ApplyAssign(int clanId, string clanName, string mode)
+        {
+            AssignedClanId = clanId;
+            AssignedClanName = (clanName ?? "").Trim();
+            if (!string.IsNullOrWhiteSpace(mode)) ClanJoinMode = mode.Trim();
+            cloneReqSent = false;
+            cloneLastReqMs = 0;
+            cloneLastSearchMs = 0;
+            cloneSearchAttempts = 0;
+            cloneSendOnlyDone = false;
+            cloneFeedbackFull = false;
+            cloneFeedbackSent = false;
+        }
+
+        public void ApplyLeaderConfig(bool acceptAll, IEnumerable<string> allowed)
+        {
+            leaderAcceptAll = acceptAll;
+            leaderAllowedChars.Clear();
+            if (allowed == null) return;
+            foreach (string ch in allowed)
+            {
+                string t = (ch ?? "").Trim();
+                if (t.Length > 0) leaderAllowedChars.Add(t);
+            }
+        }
+
+        public bool IsCharAllowed(string playerName)
+        {
+            if (leaderAcceptAll) return true;
+            string t = (playerName ?? "").Trim();
+            return t.Length > 0 && leaderAllowedChars.Contains(t);
+        }
+
+        public void OnServerFeedback(string text)
+        {
+            if (!IsClonePipelineActive || string.IsNullOrWhiteSpace(text)) return;
+            string f = ModConfig.Fold(text);
+            if (f.Contains("banghoidaday") || f.Contains("dadu") || f.Contains("bangday")
+                || f.Contains("thanhvienday") || (f.Contains("bang") && f.Contains("day")))
+            {
+                cloneFeedbackFull = true;
+            }
+            else if (f.Contains("daguiyeucau") || f.Contains("daxinvao") || f.Contains("chobangchu"))
+            {
+                cloneFeedbackSent = true;
+            }
+            else if (f.Contains("khongtimthaybang") || f.Contains("bangkhongtontai"))
+            {
+                cloneSearchAttempts = 99;
+            }
+        }
+
+        public void TickLeader(Char me, long nowMs, UpSmBridge bridge, Action<string, string> setState)
+        {
+            if (leaderWorldEnteredMs == 0) leaderWorldEnteredMs = nowMs;
+            Clan cl = me?.clan;
+            if (cl == null || cl.ID <= 0 || string.IsNullOrWhiteSpace(cl.name))
+            {
+                if (nowMs - leaderWorldEnteredMs >= 9000L && !leaderErrSent)
+                {
+                    leaderErrSent = true;
+                    bridge?.SendEvent("clan_leader_error", "no_clan");
+                }
+                setState?.Invoke("CLAN_LEADER", "Chủ bang: đang đọc thông tin bang...");
+                return;
+            }
+
+            int curMem = cl.currMember;
+            if (GameCanvas.panel?.myMember != null && GameCanvas.panel.myMember.size() > curMem)
+                curMem = GameCanvas.panel.myMember.size();
+
+            bool changed = curMem != leaderLastMembers;
+            if (!leaderInfoSent || changed || nowMs - leaderLastInfoMs >= 15000L)
+            {
+                leaderInfoSent = true;
+                leaderLastInfoMs = nowMs;
+                leaderLastMembers = curMem;
+                bridge?.SendEvent("clan_leader_info",
+                    $"{cl.ID}|{cl.name.Trim()}|{curMem}|{cl.maxMember}|{(me.cName ?? "").Trim()}|{me.role}");
+            }
+
+            if (me.role != 0)
+            {
+                if (!leaderErrSent)
+                {
+                    leaderErrSent = true;
+                    bridge?.SendEvent("clan_leader_error", $"not_leader:role={me.role}");
+                }
+                setState?.Invoke("CLAN_LEADER", $"Chủ bang [{cl.name}]: không phải Bang chủ (role={me.role})");
+                return;
+            }
+
+            if (nowMs - leaderLastAcceptMs >= 900L && ClanMessage.vMessage != null)
+            {
+                for (int i = 0; i < ClanMessage.vMessage.size(); i++)
+                {
+                    ClanMessage cm = ClanMessage.vMessage.elementAt(i) as ClanMessage;
+                    if (cm == null || cm.type != 2) continue;
+                    if (leaderAcceptedMsgIds.Contains(cm.id)) continue;
+                    if (!IsCharAllowed(cm.playerName)) continue;
+
+                    if (leaderAcceptedMsgIds.Count >= 512) leaderAcceptedMsgIds.Clear();
+                    leaderAcceptedMsgIds.Add(cm.id);
+                    leaderLastAcceptMs = nowMs;
+                    Service.gI().joinClan(cm.id, 0); // cmd=-49, action=0 ACCEPT
+                    bridge?.SendEvent("clan_leader_accepted",
+                        $"{(cm.playerName ?? "").Trim()}|{cm.playerId}|{cl.ID}|{cl.name.Trim()}");
+                    setState?.Invoke("CLAN_LEADER", $"Chủ bang [{cl.name}] ({curMem}/{cl.maxMember}) — Đã duyệt {cm.playerName}");
+                    return;
+                }
+            }
+
+            string scope = leaderAcceptAll ? "ALL" : $"{leaderAllowedChars.Count} clone";
+            setState?.Invoke("CLAN_LEADER", $"Chủ bang [{cl.name}] ({curMem}/{cl.maxMember}) — Trực duyệt ({scope})");
+        }
+
+        public static Clan FindExactClanCandidate(Clan[] clans, string exactName)
+        {
+            if (clans == null || string.IsNullOrWhiteSpace(exactName)) return null;
+            string want = exactName.Trim();
+            for (int i = 0; i < clans.Length; i++)
+            {
+                Clan c = clans[i];
+                if (c != null && string.Equals((c.name ?? "").Trim(), want, StringComparison.OrdinalIgnoreCase))
+                    return c;
+            }
+            return null;
+        }
+
+        public bool TickClone(Char me, long nowMs, UpSmBridge bridge, Action<string, string> setState)
+        {
+            if (!IsClonePipelineActive || me == null) return false;
+            if (me.clan != null)
+            {
+                if (!cloneJoinedSent)
+                {
+                    cloneJoinedSent = true;
+                    bridge?.SendEvent("clan_joined", $"{(me.clan.name ?? "").Trim()}|{me.clan.ID}|{(me.cName ?? "").Trim()}");
+                }
+                return false;
+            }
+
+            if (ClanJoinMode == "pipeline_wait" || (AssignedClanId <= 0 && string.IsNullOrEmpty(AssignedClanName)))
+            {
+                if (cloneLastReadyMs == 0 || nowMs - cloneLastReadyMs >= 10000L)
+                {
+                    cloneLastReadyMs = nowMs;
+                    bridge?.SendEvent("clan_ready", $"{(me.cName ?? "").Trim()}|{UpSmQuest.GetCurrentTaskId(me)}");
+                }
+                setState?.Invoke("CLAN", "Đạt NV Bang -> chờ QLTK phân bổ Bang...");
+                return true;
+            }
+
+            if (cloneFeedbackFull)
+            {
+                string cname = AssignedClanName;
+                int cid = AssignedClanId;
+                bridge?.SendEvent("clan_full", $"{cname}|{cid}");
+                ResetToWait();
+                setState?.Invoke("CLAN", $"Bang {cname} đã đầy -> xin phân bổ lại");
+                return true;
+            }
+
+            if (AssignedClanId <= 0)
+            {
+                Clan hit = FindExactClanCandidate(GameCanvas.panel?.clans, AssignedClanName);
+                if (hit != null)
+                {
+                    if (hit.maxMember > 0 && hit.currMember >= hit.maxMember)
+                    {
+                        bridge?.SendEvent("clan_full", $"{hit.name}|{hit.ID}");
+                        ResetToWait();
+                        setState?.Invoke("CLAN", $"Bang {hit.name} đầy ({hit.currMember}/{hit.maxMember}) -> xin phân bổ lại");
+                        return true;
+                    }
+                    AssignedClanId = hit.ID;
+                }
+                else
+                {
+                    if (cloneSearchAttempts >= 4 && nowMs - cloneLastSearchMs >= 4500L)
+                    {
+                        string cname = AssignedClanName;
+                        bridge?.SendEvent("clan_not_found", cname);
+                        ResetToWait();
+                        setState?.Invoke("CLAN", $"Không thấy Bang {cname} -> xin phân bổ lại");
+                        return true;
+                    }
+                    if (cloneLastSearchMs == 0 || nowMs - cloneLastSearchMs >= 4500L)
+                    {
+                        cloneLastSearchMs = nowMs;
+                        cloneSearchAttempts++;
+                        Service.gI().searchClan(AssignedClanName);
+                    }
+                    setState?.Invoke("CLAN", $"Tìm Bang chính xác: {AssignedClanName} ({cloneSearchAttempts}/4)");
+                    return true;
+                }
+            }
+
+            long retryGap = ClanJoinMode == "wait_accept" ? 18000L : 8000L;
+            if (!cloneReqSent || nowMs - cloneLastReqMs >= retryGap)
+            {
+                cloneLastReqMs = nowMs;
+                Service.gI().clanMessage(2, null, AssignedClanId);
+                if (!cloneReqSent)
+                {
+                    cloneReqSent = true;
+                    bridge?.SendEvent("clan_request_sent", $"{AssignedClanName}|{AssignedClanId}|{(me.cName ?? "").Trim()}");
+                }
+            }
+
+            if (ClanJoinMode == "send_only" && cloneReqSent && (cloneFeedbackSent || nowMs - cloneLastReqMs >= 3500L))
+            {
+                cloneSendOnlyDone = true;
+                return false;
+            }
+
+            setState?.Invoke("CLAN", $"Đã xin vào Bang {AssignedClanName} — chờ chủ bang duyệt...");
+            return true;
+        }
+
+        private void ResetToWait()
+        {
+            AssignedClanId = 0;
+            AssignedClanName = "";
+            ClanJoinMode = "pipeline_wait";
+            cloneReqSent = false;
+            cloneLastReqMs = 0;
+            cloneLastSearchMs = 0;
+            cloneSearchAttempts = 0;
+            cloneLastReadyMs = 0;
+            cloneFeedbackFull = false;
+            cloneFeedbackSent = false;
+        }
+    }
+}

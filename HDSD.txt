@@ -1,14 +1,15 @@
-﻿MOD X · H TEAM — AUTO UP SUC MANH THEO MOC (NRO CHINH)
-======================================================
-1. Chay ModX_HTeam_AutoUpSM.exe de mo bang dieu khien QLTK (http://127.0.0.1:20279).
-2. Vao tab Proxy Manager dan proxy (chua biet mua proxy o dau nhan tin thang Zalo Admin H TEAM: 0961.916.167 - https://zalo.me/84961916167).
-3. Bam "+ Them Dan Clone", dan danh sach user|pass (ho tro acc trang chua tao nhan vat).
-   * Khuyen nghi toi uu: 100 - 150 acc / 1 server (chia deu 3 hanh tinh TD / NM / XD).
-4. Chon 1 trong 3 Moc co san:
-   - Moc 1: 340.000 SM & Danh Than Meo Karin (Mo Giao Dich)
-   - Moc 2: Toi Nhiem Vu Vao Bang (Xin Dau / Doanh Trai)
-   - Moc 3: Up Suc Manh 1.500.000 SM (1tr5 SM)
-5. Chinh o "Luong" (400-500 luong cho 1 goi proxy xoay), bam "Bat Auto Xoay Vong" -> chon:
-   - [1] Chay hien tab (mo cua so game co hinh)
-   - [2] Chay an tab (Rust IOCP 0 cua so, ~50KB RAM/acc, 500 acc ~26MB RAM)
-6. Bam "Xuat Acc" de lay danh sach acc da dat moc!
+﻿MOD X · H TEAM — AUTO UP SUC MANH · AUTO-REG USER (-101) · DAY CHUYEN BANG (v2.5.1)
+===================================================================================
+1. Giai nen ZIP ra thu muc rieng -> chay ModX_HTeam_AutoUpSM.exe (mo QLTK tai http://127.0.0.1:20279).
+2. Vao tab Proxy Manager dan proxy xoay/sticky (chua biet mua proxy nhan Zalo Admin H TEAM: 0961.916.167).
+3. TU TAO ACC USER (-101) & XUAT USER CHUAN:
+   - Tab Dan Clone -> bam "Tao Acc User" -> chon so luong, Server, Profile Moc (hoac dat so NV dung rieng).
+   - Chon chay an Rust IOCP (~50KB/acc) hoac hien cua so .NET 10 -> tool tu reg User..., luu backup data\registered_users.txt, tu tao NV + 18+ va cay.
+   - Bam "Xuat User Chuan" de xuat User||SV / Full Pipe / JSON (login_type: 1) nap sang tool khac.
+4. DAY CHUYEN BOM BANG (2 CHE DO):
+   - Tab "Day Chuyen Bang":
+     + Che do 1 (Acc Chu Bang): Dan acc chu bang -> tu do ten Bang & si so roi dong -> bam "Tu Sinh Du Acc User" -> du lo clone NV #12 tu goi Chu Bang duyet don (-49) roi tu dong! (Chu Bang cach ly 100%, khong farm/di chuyen).
+     + Che do 2 (List Ten Bang): Dan TenBang|sv|quota -> bam "Tu Sinh Du Acc User" -> tu chia deu K clone/bang, tim chinh xac ten bang & gui don.
+5. CHAY XOAY VONG 24/7:
+   - Chinh o "Luong" (400-500 luong/goi proxy; 100-150 acc/server chia deu 3 hanh tinh TD/NM/XD).
+   - Bam "Bat Auto Xoay Vong" -> chon [1] Chay hien tab (.NET 10) hoac [2] Chay an tab (Rust IOCP ~50KB/acc).

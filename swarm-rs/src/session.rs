@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::io::Write;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
@@ -69,6 +70,21 @@ async fn run_session_inner(
     fsm.override_map_id = cfg.override_map_id;
     fsm.override_zone_mode = cfg.override_zone_mode.clone();
     fsm.override_zone_id = cfg.override_zone_id;
+    fsm.target_task_override = cfg.target_task_override;
+    fsm.target_power_override = cfg.target_power_override;
+    fsm.clan.configure(
+        &cfg.account_role,
+        cfg.assigned_clan_id,
+        &cfg.assigned_clan_name,
+        &cfg.clan_join_mode,
+    );
+
+    let mut live_auto_reg = cfg.auto_reg;
+    let mut live_is_guest = cfg.is_guest_user;
+    let mut live_username = cfg.cred.username.clone();
+    let mut live_password = cfg.cred.password.clone();
+    let mut pending_reg_ack_user: Option<String> = None;
+    let mut last_reg_ack_emit = Instant::now();
 
     let mut sticky_sid = if cfg.base_proxy.is_sticky_template() {
         random_session_id()
@@ -180,9 +196,18 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms()).await {
+                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms(), &mut pending_reg_ack_user).await {
                         conn.shutdown().await;
                         return SessionOutcome::StoppedByControl;
+                    }
+                }
+            }
+
+            if let Some(ref reg_user) = pending_reg_ack_user {
+                if last_reg_ack_emit.elapsed() >= Duration::from_secs(3) {
+                    last_reg_ack_emit = Instant::now();
+                    if let Some(b) = bridge.as_ref() {
+                        b.send_event("user_registered", reg_user);
                     }
                 }
             }
@@ -226,6 +251,21 @@ async fn run_session_inner(
                 }
             }
 
+            if let Some(real_user) = st.registered_user.take() {
+                live_auto_reg = false;
+                live_is_guest = true;
+                live_username = real_user.clone();
+                live_password.clear();
+                last_rx_at = Instant::now();
+                pending_reg_ack_user = Some(real_user.clone());
+                last_reg_ack_emit = Instant::now();
+                if let Some(b) = bridge.as_ref() {
+                    b.set_username(&real_user);
+                    b.send_event("user_registered", &real_user);
+                }
+                backup_registered_user(real_user, cfg.server.id.clone());
+            }
+
             if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(18) {
                 rotate_sticky_on_reconnect = true;
                 need_reconnect_delay = Some(Duration::from_secs(2));
@@ -233,7 +273,14 @@ async fn run_session_inner(
             }
 
             if !login_sent && (st.client_info_ok || connected_at.elapsed() >= Duration::from_secs(3)) {
-                if conn.send(&tx::login(&cfg.cred.username, &cfg.cred.password)).await.is_err() {
+                let login_pkt = if live_auto_reg {
+                    tx::login2("")
+                } else if live_is_guest {
+                    tx::login_with_type(&live_username, "", 1)
+                } else {
+                    tx::login(&live_username, &live_password)
+                };
+                if conn.send(&login_pkt).await.is_err() {
                     need_reconnect_delay = Some(Duration::from_secs(4));
                     break;
                 }
@@ -424,6 +471,9 @@ async fn run_session_inner(
                                     need_reconnect_delay = Some(Duration::from_secs(6));
                                     break;
                                 }
+                                BotEvent::Custom(kind, m) => {
+                                    if let Some(b) = bridge.as_ref() { b.send_event(&kind, &m); }
+                                }
                                 BotEvent::RequestExit => {
                                     if let Some(b) = bridge.as_ref() {
                                         b.send_telemetry(&st, &mut fsm, &world, &proxy_label, tms);
@@ -468,4 +518,24 @@ async fn run_session_inner(
     }
 
     SessionOutcome::Error("exhausted attempts".into())
+}
+
+fn backup_registered_user(real_user: String, server_id: String) {
+    static BACKUP_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    let mu = BACKUP_LOCK.get_or_init(|| StdMutex::new(()));
+    tokio::task::spawn_blocking(move || {
+        let _guard = match mu.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        let dir = std::path::Path::new("reg_backup");
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("registered_users.txt"))
+        {
+            let _ = writeln!(f, "{}||{}", real_user.trim(), server_id.trim());
+        }
+    });
 }

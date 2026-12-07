@@ -146,6 +146,20 @@ namespace Mod.UpSm
             }
         }
 
+        public bool ShouldRunQuestNow(Char me, UpSmProfile prof, int taskOverride)
+        {
+            if (taskOverride <= 0) return ShouldRunQuestNow(me, prof);
+            if (me == null || prof == null) return false;
+            if (TileMap.isTrainingMap()) return true;
+            int curTask = GetCurrentTaskId(me);
+            if (curTask <= 2) return true;
+            string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
+            string main = UpSmQuestCatalog.GetCurrentMainNameLower(me);
+            if (taskOverride == 10) return !UpSmTelemetry.IsKarinQuestReached(curTask, 10, sub, main);
+            if (taskOverride == 12) return !UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main);
+            return curTask < taskOverride;
+        }
+
         public bool ShouldRunQuestNow(Char me, UpSmProfile prof)
         {
             if (me == null || prof == null) return false;

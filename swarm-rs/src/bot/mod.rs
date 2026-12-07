@@ -1,3 +1,4 @@
+pub mod clan;
 pub mod combat;
 pub mod fsm;
 pub mod potential;

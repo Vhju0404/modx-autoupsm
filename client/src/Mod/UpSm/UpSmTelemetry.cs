@@ -46,6 +46,41 @@ namespace Mod.UpSm
             return needPow > 0 || needTask > 0;
         }
 
+        public static bool EvaluateMilestoneWithOverrides(UpSmProfile prof, int taskOverride, long powerOverride,
+            long power, int curTask, bool hasClan, string subLow, string mainLow)
+        {
+            if (taskOverride <= 0 && powerOverride <= 0)
+                return EvaluateMilestoneReached(prof, power, curTask, hasClan, subLow, mainLow);
+            if (prof == null) return false;
+            int needTask = taskOverride > 0 ? taskOverride : prof.GetEffectiveTargetTaskId();
+            long needPow = powerOverride > 0 ? powerOverride : (taskOverride > 0 ? 0L : prof.GetEffectiveTargetPower());
+            bool taskOk = needTask == 10
+                ? IsKarinQuestReached(curTask, 10, subLow, mainLow)
+                : (needTask == 12 ? IsClanQuestReached(curTask, 12, subLow, mainLow) : (needTask <= 0 || curTask >= needTask));
+            bool powOk = needPow <= 0 || power >= needPow;
+            return taskOk && powOk && (needTask > 0 || needPow > 0);
+        }
+
+        public static int ComputeProgressPctWithOverrides(UpSmProfile profile, int taskOverride, long powerOverride, Char me, bool milestoneSent)
+        {
+            if (taskOverride <= 0 && powerOverride <= 0)
+                return ComputeProgressPct(profile, me, milestoneSent);
+            if (milestoneSent) return 100;
+            if (profile == null || me == null) return 0;
+            int tt = taskOverride > 0 ? taskOverride : profile.GetEffectiveTargetTaskId();
+            long tp = powerOverride > 0 ? powerOverride : (taskOverride > 0 ? 0L : profile.GetEffectiveTargetPower());
+            int ct = UpSmQuest.GetCurrentTaskId(me);
+            if (tt > 0 && tp > 0)
+            {
+                int tPct = System.Math.Clamp(ct * 100 / System.Math.Max(1, tt), 0, 99);
+                int pPct = (int)System.Math.Clamp(me.cPower * 100L / tp, 0, 100);
+                return System.Math.Min(99, (tPct * 60 + pPct * 40) / 100);
+            }
+            if (tt > 0) return System.Math.Clamp(ct * 100 / System.Math.Max(1, tt), 0, 99);
+            if (tp > 0) return (int)System.Math.Clamp(me.cPower * 100L / tp, 0, 99);
+            return 0;
+        }
+
         public static int ComputeProgressPct(UpSmProfile profile, Char me, bool milestoneSent)
         {
             if (milestoneSent) return 100;
@@ -118,7 +153,8 @@ namespace Mod.UpSm
 
         public static void Push(UpSmBridge bridge, UpSmProfile profile, UpSmCombatAndZone combat,
             long nowMs, long powerPerMin, bool milestoneSent, bool blackScreenActive, string fsmState, string statusText,
-            Dictionary<string, int> knownSkhCounts = null, bool skhTrackerInit = false, Action<bool> setSkhTrackerInit = null)
+            Dictionary<string, int> knownSkhCounts = null, bool skhTrackerInit = false, Action<bool> setSkhTrackerInit = null,
+            int targetTaskOverride = 0, long targetPowerOverride = 0)
         {
             Char me = GameOps.Me;
             bool inGame = GameOps.InGame && me != null;
@@ -168,8 +204,9 @@ namespace Mod.UpSm
                 w.WriteNumber("task_index", inGame ? UpSmQuest.GetCurrentTaskIndex(me) : 0);
                 w.WriteString("task_title", inGame ? UpSmQuest.GetCurrentTaskTitle(me) : "");
                 w.WriteString("milestone_mode", profile.MilestoneMode);
-                w.WriteNumber("target_power", profile.GetEffectiveTargetPower());
-                w.WriteNumber("progress_pct", inGame ? ComputeProgressPct(profile, me, milestoneSent) : 0);
+                long effTargetPow = targetPowerOverride > 0 ? targetPowerOverride : (targetTaskOverride > 0 ? 0L : profile.GetEffectiveTargetPower());
+                w.WriteNumber("target_power", effTargetPow);
+                w.WriteNumber("progress_pct", inGame ? ComputeProgressPctWithOverrides(profile, targetTaskOverride, targetPowerOverride, me, milestoneSent) : 0);
                 w.WriteNumber("power_per_min", powerPerMin);
                 w.WriteBoolean("has_clan", inGame && me.clan != null);
                 w.WriteString("clan_name", inGame ? (me.clan?.name ?? "") : "");

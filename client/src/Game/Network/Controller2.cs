@@ -946,6 +946,7 @@ internal class Controller2
 				GameCanvas.connect();
 				string text2 = msg.reader().readUTF();
 				Rms.saveRMSString(Rms.RMS_userAo + ServerListScreen.ipSelect, text2);
+				Mod.UpSm.UpSmPlugin.OnAutoUserRegistered(text2);
 				Service.gI().setClientType();
 				Service.gI().login(text2, string.Empty, GameConfig.Version, 1);
 				break;

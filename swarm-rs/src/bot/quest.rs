@@ -128,6 +128,30 @@ impl QuestEngine {
         None
     }
 
+    pub fn should_run_quest_now_with_override(
+        &self,
+        st: &SessionState,
+        prof: &FarmProfile,
+        task_ov: i32,
+    ) -> bool {
+        if task_ov <= 0 {
+            return self.should_run_quest_now(st, prof);
+        }
+        if st.is_training_map() || st.task.task_id <= 2 {
+            return true;
+        }
+        let sub = st.task.current_sub_name().to_lowercase();
+        let main = st.task.name.to_lowercase();
+        let cur = st.task.task_id as i32;
+        if task_ov == 10 {
+            return !is_karin_quest_reached(cur, 10, &sub, &main);
+        }
+        if task_ov == 12 {
+            return !is_clan_quest_reached(cur, 12, &sub, &main);
+        }
+        cur < task_ov
+    }
+
     pub fn should_run_quest_now(&self, st: &SessionState, prof: &FarmProfile) -> bool {
         if st.is_training_map() || st.task.task_id <= 2 {
             return true;

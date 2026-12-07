@@ -416,3 +416,117 @@ fn zone_switch_never_starves_combat_and_reconnect_resets_no_exp() {
     fsm.on_reconnect();
     assert_eq!(fsm.combat.last_exp_sec(200_000), 0);
 }
+
+#[test]
+fn rx_neg101_emits_guest_login_type1_and_records_registered_user() {
+    let world = mk_world_with_meta();
+    let mut st = SessionState::default();
+    let mut w = Writer::with_capacity(32);
+    w.write_utf("User1632599999");
+    let replies = rx::handle_packet(&Packet { cmd: -101, data: w.into_bytes() }, &mut st, &world, 1000);
+    assert_eq!(st.registered_user.as_deref(), Some("User1632599999"));
+    assert_eq!(st.phase, ScreenPhase::LoggingIn);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0].cmd, -29); // setClientType
+    assert_eq!(replies[1].cmd, -29); // login(User1632599999, "", 2.5.0, type=1)
+    assert_eq!(*replies[1].data.last().unwrap(), 1u8);
+}
+
+#[test]
+fn rx_neg53_parses_members_trailing_join_requests_and_leader_stays_isolated() {
+    let world = mk_world_with_meta();
+    let graph = MapGraph::nro_default();
+    let mut st = base_in_world(0, 1);
+    st.potential = 50_000;
+    st.mobs.push(MobState {
+        mob_id: 1, template_id: 1, hp: 100, max_hp: 100, x: 20, y: 20,
+        x_first: 20, y_first: 20, status: 5, level_boss: 0, is_boss: false, is_die: false,
+    });
+
+    // Build exact TeaMobi v2.5.0 cmd=-53 packet with 1 member + 2 trailing clan messages (type=0 chat + type=2 join req)
+    let mut w = Writer::with_capacity(256);
+    w.write_i32(555); // clanId
+    w.write_utf("BangChuan"); // name
+    w.write_utf("Slogan"); // slogan
+    w.write_i16(12); // imgID
+    w.write_utf("100k"); // powerPoint
+    w.write_utf("dstbot"); // leaderName
+    w.write_u8(1); // currMember
+    w.write_u8(10); // maxMember
+    w.write_i8(0); // myRole = Leader
+    w.write_i32(0); // clanPoint
+    w.write_i8(1); // level
+    // 1 member record
+    w.write_i32(1001);
+    w.write_i16(0);
+    w.write_i16(-1);
+    w.write_i16(1);
+    w.write_i16(2);
+    w.write_utf("dstbot");
+    w.write_i8(0);
+    w.write_utf("50k");
+    w.write_i32(0);
+    w.write_i32(0);
+    w.write_i32(0);
+    w.write_i32(0);
+    w.write_i32(12345);
+    // 2 trailing clan messages
+    w.write_u8(2);
+    // msg 0: chat (type=0)
+    w.write_i8(0);
+    w.write_i32(101);
+    w.write_i32(1001);
+    w.write_utf("dstbot");
+    w.write_i8(0);
+    w.write_i32(10);
+    w.write_utf("hello");
+    w.write_i8(0);
+    // msg 1: join request (type=2)
+    w.write_i8(2);
+    w.write_i32(202);
+    w.write_i32(2002);
+    w.write_utf("CloneZin01");
+    w.write_i8(2);
+    w.write_i32(20);
+
+    let _ = rx::handle_packet(&Packet { cmd: -53, data: w.into_bytes() }, &mut st, &world, 1000);
+    assert!(st.clan_info_received);
+    assert_eq!(st.clan_id, 555);
+    assert_eq!(st.clan_name, "BangChuan");
+    assert_eq!(st.clan_curr_member, 1);
+    assert_eq!(st.clan_max_member, 10);
+    assert_eq!(st.clan_role, 0);
+    assert_eq!(st.clan_join_requests.len(), 1);
+    assert_eq!(st.clan_join_requests[0].id, 202);
+    assert_eq!(st.clan_join_requests[0].player_name, "CloneZin01");
+
+    // Leader FSM tick must ONLY accept join request (-49, action=0), NEVER attack/move/up-potential
+    let mut fsm = BotFsm::new(FarmProfile::default());
+    fsm.clan.configure("clan_leader", 0, "", "");
+    fsm.clan.apply_leader_config(false, vec!["CloneZin01".into()]);
+    let (pkts, evs) = fsm.tick(&mut st, &graph, &world, 2000);
+    assert_eq!(fsm.fsm_state, "CLAN_LEADER");
+    assert_eq!(pkts.len(), 1);
+    assert_eq!(pkts[0].cmd, -49);
+    assert_eq!(*pkts[0].data.last().unwrap(), 0u8); // ACCEPT
+    assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "clan_leader_info")));
+    assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "clan_leader_accepted")));
+}
+
+#[test]
+fn target_task_override_zero_preserves_profile_and_override12_works() {
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "moc_2_clan".into();
+    prof.target_task_id = 12;
+    prof.target_power = 0;
+
+    // Override = 0 follows moc_2_clan exactly
+    assert!(!crate::bot::profile::evaluate_milestone_with_overrides(&prof, 0, 0, 100_000, 10, false, "", ""));
+    assert!(crate::bot::profile::evaluate_milestone_with_overrides(&prof, 0, 0, 100_000, 12, false, "", ""));
+
+    // Override = 10 on moc_3_1m5 stops at Karin task without forcing 1.5M power
+    prof.milestone_mode = "moc_3_1m5".into();
+    prof.target_power = 1_500_000;
+    assert!(crate::bot::profile::evaluate_milestone_with_overrides(&prof, 10, 0, 200_000, 10, false, "", ""));
+    assert!(!crate::bot::profile::evaluate_milestone_with_overrides(&prof, 10, 340_000, 200_000, 10, false, "", ""));
+}

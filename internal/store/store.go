@@ -29,6 +29,8 @@ type Store struct {
 	Servers     []model.ServerConfig     `json:"-"`
 	Settings    model.AppSettings        `json:"-"`
 	LootHistory []model.LootHistoryEntry `json:"-"`
+	Clans       []model.ClanTarget       `json:"-"`
+	ClanConfig  model.ClanPipelineConfig `json:"-"`
 }
 
 // New mở hoặc khởi tạo thư mục data/ với cấu hình mặc định chuẩn NRO chính.
@@ -218,6 +220,7 @@ func (s *Store) LoadAll() error {
 	if s.LootHistory == nil {
 		s.LootHistory = []model.LootHistoryEntry{}
 	}
+	s.loadClanDataLocked()
 	s.pruneOrphanDataLocked()
 	return nil
 }
@@ -293,7 +296,7 @@ func (s *Store) UpdateAccount(acc model.Account) error {
 	defer s.mu.Unlock()
 	for i := range s.Accounts {
 		if s.Accounts[i].ID == acc.ID {
-			if acc.Password == "" {
+			if acc.Password == "" && !acc.IsGuestUser {
 				acc.Password = s.Accounts[i].Password
 			}
 			s.Accounts[i] = acc

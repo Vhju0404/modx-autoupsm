@@ -29,9 +29,19 @@ type Account struct {
 	CustomProxy     string `json:"custom_proxy,omitempty"`     // Proxy riêng gắn trực tiếp cho acc (nhận đủ định dạng)
 	TitleName       string `json:"title_name,omitempty"`       // Tên danh hiệu gần nhất
 	TitleExpiryMs   int64  `json:"title_expiry_ms,omitempty"`  // Mốc Unix ms hết hạn danh hiệu
-	ReachedPower    int64  `json:"reached_power,omitempty"`    // Sức mạnh ghi nhận lúc hoàn thành mốc
-	ReachedTask     int    `json:"reached_task,omitempty"`     // Nhiệm vụ ghi nhận lúc hoàn thành mốc
-	Done            bool   `json:"done"`
+	ReachedPower        int64  `json:"reached_power,omitempty"`         // Sức mạnh ghi nhận lúc hoàn thành mốc
+	ReachedTask         int    `json:"reached_task,omitempty"`          // Nhiệm vụ ghi nhận lúc hoàn thành mốc
+	IsGuestUser         bool   `json:"is_guest_user,omitempty"`         // Acc User (-101 / login type=1, không cần mật khẩu)
+	PendingReg          bool   `json:"pending_reg,omitempty"`           // Slot chờ server cấp User... qua -101
+	TargetTaskOverride  int    `json:"target_task_override,omitempty"`  // 0 = theo Profile Mốc đã chọn; >0 = dừng ở NV chỉ định
+	TargetPowerOverride int64  `json:"target_power_override,omitempty"` // 0 = theo Profile; >0 = yêu cầu SM chỉ định
+	LastCharName        string `json:"last_char_name,omitempty"`        // Tên nhân vật gần nhất (phục vụ xuất User chuẩn)
+	LastPlanet          string `json:"last_planet,omitempty"`           // Hành tinh gần nhất (TĐ/NM/XD)
+	AccountRole         string `json:"account_role,omitempty"`          // ""|"clone"|"clan_leader"
+	AssignedClanKey     string `json:"assigned_clan_key,omitempty"`     // ClanTarget.ID được phân bổ
+	AssignedClanName    string `json:"assigned_clan_name,omitempty"`    // Tên Bang mục tiêu
+	AssignedClanID      int    `json:"assigned_clan_id,omitempty"`      // ID Bang mục tiêu (>0 nếu biết từ Chủ Bang)
+	Done                bool   `json:"done"`
 	DoneReason      string `json:"done_reason"`
 	Note            string `json:"note"`
 	CreatedAt       int64  `json:"created_at"`

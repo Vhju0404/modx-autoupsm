@@ -184,6 +184,9 @@ type BootstrapPayload struct {
 	Layout      store.LayoutMeta         `json:"layout"`
 	Summary     model.DashboardSummary   `json:"summary"`
 	Rows        []model.AccountRow       `json:"rows"`
+	ClanRows    []model.ClanTargetRow    `json:"clan_rows"`
+	ClanSummary model.ClanPipelineSummary `json:"clan_summary"`
+	ClanConfig  model.ClanPipelineConfig `json:"clan_config"`
 	Profiles    []model.FarmProfile      `json:"profiles"`
 	Servers     []model.ServerConfig     `json:"servers"`
 	Proxies     []model.ProxyItem        `json:"proxies"`
@@ -196,17 +199,21 @@ type BootstrapPayload struct {
 }
 
 type LiveSnapshot struct {
-	StateSeq    uint64                   `json:"state_seq"`
-	Summary     model.DashboardSummary   `json:"summary"`
-	Rows        []model.AccountRow       `json:"rows"`
-	LootReport  loot.LootReport          `json:"loot_report"`
-	LootHistory []model.LootHistoryEntry `json:"loot_history"`
-	Logs        []model.LogEntry         `json:"logs"`
+	StateSeq    uint64                    `json:"state_seq"`
+	Summary     model.DashboardSummary    `json:"summary"`
+	Rows        []model.AccountRow        `json:"rows"`
+	ClanRows    []model.ClanTargetRow     `json:"clan_rows"`
+	ClanSummary model.ClanPipelineSummary `json:"clan_summary"`
+	ClanConfig  model.ClanPipelineConfig  `json:"clan_config"`
+	LootReport  loot.LootReport           `json:"loot_report"`
+	LootHistory []model.LootHistoryEntry  `json:"loot_history"`
+	Logs        []model.LogEntry          `json:"logs"`
 }
 
 func (a *App) GetBootstrap() BootstrapPayload {
 	seq := a.stateSeq.Load()
 	rows, sum, report := a.mgr.GetSnapshotParts()
+	clanRows, clanSum, clanCfg := a.mgr.GetClanSnapshot()
 	if a.activeUIPort > 0 {
 		sum.UIPort = a.activeUIPort
 	}
@@ -215,6 +222,9 @@ func (a *App) GetBootstrap() BootstrapPayload {
 		Layout:      store.GetLayoutMeta(),
 		Summary:     sum,
 		Rows:        rows,
+		ClanRows:    clanRows,
+		ClanSummary: clanSum,
+		ClanConfig:  clanCfg,
 		Profiles:    a.store.GetProfiles(),
 		Servers:     a.store.GetServers(),
 		Proxies:     a.store.GetProxies(),
@@ -230,6 +240,7 @@ func (a *App) GetBootstrap() BootstrapPayload {
 func (a *App) GetLiveSnapshot() LiveSnapshot {
 	seq := a.stateSeq.Load()
 	rows, sum, report := a.mgr.GetSnapshotParts()
+	clanRows, clanSum, clanCfg := a.mgr.GetClanSnapshot()
 	if a.activeUIPort > 0 {
 		sum.UIPort = a.activeUIPort
 	}
@@ -237,6 +248,9 @@ func (a *App) GetLiveSnapshot() LiveSnapshot {
 		StateSeq:    seq,
 		Summary:     sum,
 		Rows:        rows,
+		ClanRows:    clanRows,
+		ClanSummary: clanSum,
+		ClanConfig:  clanCfg,
 		LootReport:  report,
 		LootHistory: a.store.GetLootHistory(),
 		Logs:        a.mgr.GetLogs(),
@@ -377,16 +391,22 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 			}
 		}
 		parts := strings.Split(line, sep)
-		if len(parts) < 2 {
+		var user, pass string
+		if len(parts) == 1 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(parts[0])), "user") {
+			user = strings.TrimSpace(parts[0])
+			pass = ""
+		} else if len(parts) < 2 {
 			skipped++
 			continue
+		} else {
+			user = strings.TrimSpace(parts[0])
+			pass = strings.TrimSpace(parts[1])
 		}
-		user := strings.TrimSpace(parts[0])
-		pass := strings.TrimSpace(parts[1])
 		if user == "" {
 			skipped++
 			continue
 		}
+		isGuest := isGuestImportLine(line, user, pass, len(parts))
 
 		svID := req.ServerID
 		mapID := req.MapID
@@ -459,6 +479,8 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 			PreferredGender: req.PreferredGender,
 			ProxyID:         prxID,
 			CustomProxy:     customPrx,
+			IsGuestUser:     isGuest,
+			AccountRole:     "clone",
 			CreatedAt:       model.NowUnixMs(),
 		})
 		added++
@@ -535,9 +557,13 @@ type BulkAssignRequest struct {
 	SetZone         bool     `json:"set_zone"`
 	ZoneMode        string   `json:"zone_mode"`
 	ZoneID          int      `json:"zone_id"`
-	SetProxy        bool     `json:"set_proxy"`
-	ProxyID         string   `json:"proxy_id"`
-	CustomProxy     string   `json:"custom_proxy"`
+	SetProxy            bool     `json:"set_proxy"`
+	ProxyID             string   `json:"proxy_id"`
+	CustomProxy         string   `json:"custom_proxy"`
+	SetTargetTask       bool     `json:"set_target_task"`
+	TargetTaskOverride  int      `json:"target_task_override"`
+	SetTargetPower      bool     `json:"set_target_power"`
+	TargetPowerOverride int64    `json:"target_power_override"`
 }
 
 func (a *App) BulkAssignAccounts(req BulkAssignRequest) error {
@@ -574,6 +600,23 @@ func (a *App) BulkAssignAccounts(req BulkAssignRequest) error {
 		}
 		if req.SetProf && req.ProfileID != "" {
 			list[i].ProfileID = req.ProfileID
+			if !req.SetTargetTask {
+				list[i].TargetTaskOverride = 0
+			}
+		}
+		if req.SetTargetTask {
+			if req.TargetTaskOverride < 0 {
+				list[i].TargetTaskOverride = 0
+			} else {
+				list[i].TargetTaskOverride = req.TargetTaskOverride
+			}
+		}
+		if req.SetTargetPower {
+			if req.TargetPowerOverride < 0 {
+				list[i].TargetPowerOverride = 0
+			} else {
+				list[i].TargetPowerOverride = req.TargetPowerOverride
+			}
 		}
 		if req.SetGender {
 			list[i].PreferredGender = req.PreferredGender
@@ -655,6 +698,9 @@ func (a *App) ExportAccountsText(ids []string, onlyDone bool, includePassword bo
 
 	var b strings.Builder
 	for _, r := range rows {
+		if r.Account.AccountRole == "clan_leader" {
+			continue
+		}
 		if filterIDs && !idSet[r.Account.ID] {
 			continue
 		}
@@ -1298,6 +1344,9 @@ func (a *App) dispatchAPI(method string, args []json.RawMessage) (interface{}, e
 		a.ShutdownApp()
 		return true, nil
 	default:
+		if res, handled, err := a.dispatchClanAPI(method, args); handled {
+			return res, err
+		}
 		return nil, fmt.Errorf("không tìm thấy API: %s", method)
 	}
 }

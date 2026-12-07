@@ -334,6 +334,33 @@ namespace Mod.UpSm
                 && blAfter12
                 && act2nd12 == HitWatchdogAction.SwitchZone
                 && actHitLand == HitWatchdogAction.None && wd.WhiffHits == 0);
+
+            // 28. Auto-Reg Guest User (-101) & Clan Pipeline Coordinator contract tests
+            ModConfig.ResetForTest();
+            ModConfig.ManagedMode = true;
+            ModConfig.Username = "User1632500001";
+            ModConfig.Password = "";
+            bool regularMissingPass = !SessionGuard.SyncCredentialsToRms();
+            ModConfig.SetExtra("isGuestUser", "1");
+            bool guestEmptyPassOk = SessionGuard.SyncCredentialsToRms();
+            ModConfig.Username = "";
+            ModConfig.SetExtra("isGuestUser", "0");
+            ModConfig.SetExtra("autoRegUser", "1");
+            bool autoRegOk = SessionGuard.SyncCredentialsToRms() && SessionGuard.Instance.IsAutomated;
+            ModConfig.ResetForTest();
+
+            var cc = new UpSmClanCoordinator();
+            cc.Configure("clan_leader", 0, "", "");
+            cc.ApplyLeaderConfig(false, new[] { "CloneA" });
+            bool allowOk = cc.IsClanLeader && cc.IsCharAllowed("clonea") && !cc.IsCharAllowed("Stranger");
+            Clan exactHit = UpSmClanCoordinator.FindExactClanCandidate(
+                new[] { new Clan { ID = 1, name = "BangVip2" }, new Clan { ID = 2, name = "BangVip" } },
+                "bangvip");
+            var ovProf = new UpSmProfile { MilestoneMode = "moc_3_1m5", TargetPower = 1500000, TargetTaskID = 0 };
+            bool ovOk = UpSmTelemetry.EvaluateMilestoneWithOverrides(ovProf, 12, 0, 100000, 12, false, "", "")
+                && !UpSmTelemetry.EvaluateMilestoneWithOverrides(ovProf, 0, 0, 100000, 12, false, "", "");
+            check("Auto-Reg Guest (-101) RMS/SessionGuard + ClanCoordinator exact/leader + TaskOverride",
+                regularMissingPass && guestEmptyPassOk && autoRegOk && allowOk && exactHit?.ID == 2 && ovOk);
         }
 
         private sealed class MenuActionProbe : IActionListener

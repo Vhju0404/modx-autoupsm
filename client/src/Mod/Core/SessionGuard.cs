@@ -55,7 +55,8 @@ namespace Mod.Core
         public long NextActionAtMs => nextActionAtMs;
         public int ConsecutiveFailures => consecutiveFailures;
 
-        public bool IsAutomated => ModConfig.ManagedMode && !string.IsNullOrEmpty(ModConfig.Username);
+        public bool IsAutomated => ModConfig.ManagedMode
+            && (!string.IsNullOrEmpty(ModConfig.Username) || ModConfig.GetExtraBool("autoRegUser", false));
 
         public void ResetForTest()
         {
@@ -73,11 +74,30 @@ namespace Mod.Core
         /// </summary>
         public static bool SyncCredentialsToRms()
         {
-            if (string.IsNullOrEmpty(ModConfig.Username) || string.IsNullOrEmpty(ModConfig.Password))
+            if (ModConfig.GetExtraBool("autoRegUser", false))
+                return true;
+            if (string.IsNullOrEmpty(ModConfig.Username))
+                return false;
+            if (ModConfig.GetExtraBool("isGuestUser", false))
+            {
+                Rms.saveRMSString(Rms.RMS_acc, "");
+                Rms.saveRMSString(Rms.RMS_pass, "");
+                Rms.saveRMSString(Rms.RMS_userAo + ServerListScreen.ipSelect, ModConfig.Username);
+                return true;
+            }
+            if (string.IsNullOrEmpty(ModConfig.Password))
                 return false;
             Rms.saveRMSString(Rms.RMS_acc, ModConfig.Username);
             Rms.saveRMSString(Rms.RMS_pass, ModConfig.Password);
             return true;
+        }
+
+        public void OnAutoRegReceived(long nowMs)
+        {
+            enteredPhaseAtMs = nowMs;
+            consecutiveFailures = 0;
+            if (phase != SessionPhase.InGame && phase != SessionPhase.Fatal)
+                Transition(SessionPhase.Authenticating, nowMs, 0, "auto-reg-login");
         }
 
         public override void OnInit(Win32Host host)
@@ -380,11 +400,35 @@ namespace Mod.Core
                 if (!Session_ME.HandshakeComplete || Controller.isConnectOK)
                     return;
 
-                login.tfUser?.setText(ModConfig.Username);
-                login.tfPass?.setText(ModConfig.Password ?? "");
-                Transition(SessionPhase.Authenticating, nowMs, 0, "doLogin");
-                ModHost.HudStatus = "Authenticating...";
-                login.doLogin();
+                bool isAutoReg = ModConfig.GetExtraBool("autoRegUser", false);
+                bool isGuest = ModConfig.GetExtraBool("isGuestUser", false);
+                if (isAutoReg)
+                {
+                    login.isLogin2 = true;
+                    Transition(SessionPhase.Authenticating, nowMs, 0, "login2-auto-reg");
+                    ModHost.HudStatus = "Auto-Reg User (-101)...";
+                    Service.gI().login2(string.Empty);
+                    GameCanvas.timeBreakLoading = mSystem.currentTimeMillis() + 30000L;
+                }
+                else if (isGuest)
+                {
+                    login.isLogin2 = true;
+                    login.tfUser?.setText(ModConfig.Username);
+                    login.tfPass?.setText("");
+                    Transition(SessionPhase.Authenticating, nowMs, 0, "guest-login-type1");
+                    ModHost.HudStatus = "Authenticating Guest...";
+                    Service.gI().setClientType();
+                    Service.gI().login(ModConfig.Username, string.Empty, GameConfig.Version, 1);
+                    GameCanvas.timeBreakLoading = mSystem.currentTimeMillis() + 30000L;
+                }
+                else
+                {
+                    login.tfUser?.setText(ModConfig.Username);
+                    login.tfPass?.setText(ModConfig.Password ?? "");
+                    Transition(SessionPhase.Authenticating, nowMs, 0, "doLogin");
+                    ModHost.HudStatus = "Authenticating...";
+                    login.doLogin();
+                }
             }
         }
 

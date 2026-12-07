@@ -5,6 +5,9 @@ window.MX.state = {
   layout: null,
   summary: {},
   rows: [],
+  clan_rows: [],
+  clan_summary: {},
+  clan_config: {},
   profiles: [],
   servers: [],
   proxies: [],
@@ -186,12 +189,15 @@ function applyLiveSnapshot(snap, forceAccept) {
     window.MX.state.settings.privacy_mode = snap.summary.privacy_mode;
   }
   window.MX.state.rows = snap.rows || [];
+  window.MX.state.clan_rows = snap.clan_rows || [];
+  window.MX.state.clan_summary = snap.clan_summary || {};
+  if (snap.clan_config) window.MX.state.clan_config = snap.clan_config;
   window.MX.state.loot_report = snap.loot_report || {};
   window.MX.state.loot_history = snap.loot_history || [];
   window.MX.state.logs = snap.logs || [];
   renderGlobalChrome();
   const privChanged = prevPriv !== window.MX.privacy.isOn();
-  if (privChanged || window.MX.state.activeTab === 'accounts' || window.MX.state.activeTab === 'loot') {
+  if (privChanged || window.MX.state.activeTab === 'accounts' || window.MX.state.activeTab === 'loot' || window.MX.state.activeTab === 'clan') {
     renderActiveTab(privChanged);
   }
 }
@@ -262,6 +268,8 @@ function renderGlobalChrome() {
   document.getElementById('kpi-warn').textContent = s.warning_accounts || 0;
 
   document.getElementById('badge-accounts').textContent = s.total_accounts || 0;
+  const clanBadge = document.getElementById('badge-clan');
+  if (clanBadge) clanBadge.textContent = (window.MX.state.clan_rows || []).length;
   document.getElementById('badge-profiles').textContent = (window.MX.state.profiles || []).length;
   document.getElementById('badge-skh').textContent = s.done_accounts || 0;
   document.getElementById('badge-proxy').textContent = s.total_proxies || 0;
@@ -338,6 +346,7 @@ function renderLogs() {
 function renderActiveTab(force) {
   const tab = window.MX.state.activeTab;
   if (tab === 'accounts') window.MX.AccountsTab.render();
+  else if (tab === 'clan' && window.MX.ClanTab) window.MX.ClanTab.render();
   else if (tab === 'profiles' && force) window.MX.ProfilesTab.render();
   else if (tab === 'loot') window.MX.LootTab.render();
   else if (tab === 'proxy' && force) window.MX.ProxyTab.render();

@@ -8,8 +8,8 @@ call build.bat
 if errorlevel 1 exit /b 1
 
 echo === [2/3] Dong goi ban sach 100%% (KHONG kem data/ va rms dang nhap) ===
-set STAGE=release\ModX_HTeam_AutoUpSM_v250
-set ZIP=release\ModX_HTeam_AutoUpSM_v250_Public.zip
+set STAGE=release\ModX_HTeam_AutoUpSM_v251
+set ZIP=release\ModX_HTeam_AutoUpSM_v251_Public.zip
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
 if exist "%ZIP%" del /f /q "%ZIP%"
 mkdir "%STAGE%\game"

@@ -173,6 +173,14 @@ async fn main() {
             override_zone_mode: "empty".into(),
             override_zone_id: 0,
             farm_max_secs: if is_farm { farm_secs } else { 0 },
+            auto_reg: false,
+            is_guest_user: false,
+            target_task_override: 0,
+            target_power_override: 0,
+            account_role: String::new(),
+            assigned_clan_id: 0,
+            assigned_clan_name: String::new(),
+            clan_join_mode: String::new(),
         };
         if idx == 1 {
             let warm_deadline = Instant::now() + Duration::from_secs(10);

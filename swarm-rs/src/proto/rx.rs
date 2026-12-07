@@ -33,6 +33,15 @@ fn dispatch_inner(
 ) -> io::Result<()> {
     let mut rd = Reader::new(&pkt.data);
     match pkt.cmd {
+        -101 => {
+            let real_user = rd.read_utf()?;
+            if !real_user.trim().is_empty() {
+                st.registered_user = Some(real_user.clone());
+                st.phase = ScreenPhase::LoggingIn;
+                replies.push(tx::set_client_type(&world.info_blob));
+                replies.push(tx::login_with_type(&real_user, "", 1));
+            }
+        }
         -29 => {
             let sub = rd.read_i8()?;
             if sub == 2 {
@@ -313,13 +322,64 @@ fn dispatch_inner(
             }
             st.zones_updated_ms = now_ms;
         }
+        -51 => {
+            read_clan_msg_entry(&mut rd, st)?;
+        }
+        -52 => {
+            let sub = rd.read_i8()?;
+            if sub == 0 {
+                st.clan_curr_member = st.clan_curr_member.saturating_add(1);
+            } else if sub == 1 {
+                st.clan_curr_member = st.clan_curr_member.saturating_sub(1);
+            }
+        }
         -53 => {
             let cid = rd.read_i32()?;
+            st.clan_info_received = true;
             st.clan_id = cid;
-            if cid != -1 {
-                st.clan_name = rd.read_utf().unwrap_or_default();
-            } else {
+            if cid == -1 {
                 st.clan_name.clear();
+                st.clan_leader_name.clear();
+                st.clan_curr_member = 0;
+                st.clan_max_member = 0;
+                st.clan_role = -1;
+                st.clan_join_requests.clear();
+            } else {
+                st.clan_name = rd.read_utf().unwrap_or_default();
+                if rd.remaining() > 0 {
+                    let _slogan = rd.read_utf()?;
+                    let _img_id = rd.read_i16()?;
+                    let _power_pt = rd.read_utf()?;
+                    st.clan_leader_name = rd.read_utf()?;
+                    st.clan_curr_member = rd.read_u8()? as i32;
+                    st.clan_max_member = rd.read_u8()? as i32;
+                    st.clan_role = rd.read_i8()?;
+                    let _clan_point = rd.read_i32()?;
+                    let _level = rd.read_i8()?;
+                    for _ in 0..st.clan_curr_member.max(0) {
+                        let _mid = rd.read_i32()?;
+                        let _head = rd.read_i16()?;
+                        let _head_icon = rd.read_i16()?;
+                        let _leg = rd.read_i16()?;
+                        let _body = rd.read_i16()?;
+                        let _mname = rd.read_utf()?;
+                        let _mrole = rd.read_i8()?;
+                        let _mpow = rd.read_utf()?;
+                        let _donate = rd.read_i32()?;
+                        let _recv_donate = rd.read_i32()?;
+                        let _cpoint = rd.read_i32()?;
+                        let _cur_cpoint = rd.read_i32()?;
+                        let _join_time = rd.read_i32()?;
+                    }
+                    if rd.remaining() > 0 {
+                        let msg_cnt = rd.read_u8()? as usize;
+                        for _ in 0..msg_cnt {
+                            if read_clan_msg_entry(&mut rd, st).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
         -47 => {
@@ -489,6 +549,38 @@ fn dispatch_inner(
             st.luong_khoa = rd.read_i32()?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn read_clan_msg_entry(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result<()> {
+    let msg_type = rd.read_i8()?;
+    let id = rd.read_i32()?;
+    let player_id = rd.read_i32()?;
+    let player_name = rd.read_utf()?;
+    let _role = rd.read_i8()?;
+    let _time = rd.read_i32()?;
+    if msg_type == 0 {
+        let _text = rd.read_utf()?;
+        let _color = rd.read_i8()?;
+    } else if msg_type == 1 {
+        let _recv = rd.read_i8()?;
+        let _max_cap = rd.read_i8()?;
+        let _is_new = rd.read_i8()?;
+    } else if msg_type == 2 {
+        if let Some(ex) = st.clan_join_requests.iter_mut().find(|r| r.id == id) {
+            ex.player_id = player_id;
+            ex.player_name = player_name;
+        } else {
+            if st.clan_join_requests.len() >= 64 {
+                st.clan_join_requests.remove(0);
+            }
+            st.clan_join_requests.push(ClanJoinRequest {
+                id,
+                player_id,
+                player_name,
+            });
+        }
     }
     Ok(())
 }
