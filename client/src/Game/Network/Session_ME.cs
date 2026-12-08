@@ -593,11 +593,16 @@ public class Session_ME : ISession
 		}
 	}
 
-	public void close()
+	public void close() => close("default");
+
+	public void close(string tag)
 	{
+		bool wasConn = connected;
 		cleanNetwork();
 		if (isMainSession) ServerListScreen.testConnect = 0;
 		Controller.isGet_CLIENT_INFO = false;
+		if (wasConn && ModKit.ModConfig.ManagedMode)
+			CrashDiagnostics.Mark("net-close tag=" + (tag ?? "") + " screen=" + (GameCanvas.currentScreen?.GetType().Name ?? "null") + " map=" + TileMap.mapID + " loading=" + Char.isLoadingMap);
 	}
 
 	private static void cleanNetwork()
@@ -621,11 +626,15 @@ public class Session_ME : ISession
 
 	private static void FailNetwork(int generation, int lifecycle)
 	{
+		bool dropped = false;
 		lock (networkGate)
 		{
 			if (generation != recieveMsg.Generation) return;
+			dropped = connected;
 			cleanNetwork(); pendingLifecycle = lifecycle;
 		}
+		if (dropped && ModKit.ModConfig.ManagedMode)
+			CrashDiagnostics.Mark("net-fail gen=" + generation + " lc=" + lifecycle + " screen=" + (GameCanvas.currentScreen?.GetType().Name ?? "null") + " map=" + TileMap.mapID + " loading=" + Char.isLoadingMap);
 	}
 
 	public static int currentTimeMillis()

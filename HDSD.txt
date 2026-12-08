@@ -1,4 +1,4 @@
-﻿MOD X · H TEAM — AUTO UP SUC MANH · AUTO-REG USER (-101) · DAY CHUYEN BANG (v2.5.1)
+﻿MOD X · H TEAM — AUTO UP SUC MANH · AUTO-REG USER (-101) · DAY CHUYEN BANG (v2.5.8)
 ===================================================================================
 1. Giai nen ZIP ra thu muc rieng -> chay ModX_HTeam_AutoUpSM.exe (mo QLTK tai http://127.0.0.1:20279).
 2. Vao tab Proxy Manager dan proxy xoay/sticky (chua biet mua proxy nhan Zalo Admin H TEAM: 0961.916.167).

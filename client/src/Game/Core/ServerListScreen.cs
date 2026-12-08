@@ -473,7 +473,7 @@ public class ServerListScreen : mScreen, IActionListener
 	{
 		flagServer = 30;
 		GameCanvas.startWaitDlg(mResources.PLEASEWAIT);
-		Session_ME.gI().close();
+		Session_ME.gI().close("SLS.selectSv");
 		GameConfig.ServerIp = address[ipSelect];
 		GameConfig.ServerPort = port[ipSelect];
 		GameConfig.Language = language[ipSelect];
@@ -538,7 +538,7 @@ public class ServerListScreen : mScreen, IActionListener
 			if (mSystem.currentTimeMillis() > count_reConnect)
 			{
 				SetIpSelect(ipSelect, issave: true);
-				Session_ME.gI().close();
+				Session_ME.gI().close("SLS.update");
 				ConnectIP();
 				count_reConnect = mSystem.currentTimeMillis() + 5000;
 			}
@@ -859,7 +859,7 @@ public class ServerListScreen : mScreen, IActionListener
 		}
 		if (idAction == 1 || idAction == 4)
 		{
-			Session_ME.gI().close();
+			Session_ME.gI().close("SLS.act14");
 			isAutoConect = false;
 			countDieConnect = 0;
 			loadScreen = true;

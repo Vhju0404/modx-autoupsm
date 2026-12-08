@@ -151,6 +151,7 @@ func OpenAppWindow(url string) {
 		filepath.Join(localApp, "Google", "Chrome", "Application", "chrome.exe"),
 		filepath.Join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
 	}
+	uiProfileDir := filepath.Join(os.TempDir(), "ModX_AutoUpSM_UI")
 	for _, exe := range candidates {
 		if exe == "" {
 			continue
@@ -158,8 +159,20 @@ func OpenAppWindow(url string) {
 		if _, err := os.Stat(exe); err == nil {
 			cmd := exec.Command(exe,
 				"--app="+url,
+				"--user-data-dir="+uiProfileDir,
 				"--window-size=1360,840",
+				"--disable-gpu",
 				"--disable-extensions",
+				"--disable-component-update",
+				"--no-first-run",
+				"--no-default-browser-check",
+				"--disable-background-networking",
+				"--disable-sync",
+				"--renderer-process-limit=1",
+				"--disk-cache-size=1",
+				"--js-flags=--max-old-space-size=96",
+				"--process-per-site",
+				"--disable-features=msEdgeSidebarV2,msUndersideButton,Translate,OptimizationHints,msHubApps",
 			)
 			if err := cmd.Start(); err == nil {
 				go func() { _ = cmd.Wait() }()
@@ -209,13 +222,13 @@ func BuildLaunchPayload(spec LaunchSpec, profilePath, winTitle string) ([]byte, 
 		zoneID = spec.Profile.FixedZoneID
 	}
 
-	ecoMode := "full"
+	ecoMode := "lite"
 	if spec.Headless || spec.Profile.BlackScreenVPS {
 		ecoMode = "blackout"
 	}
 	fps := spec.Profile.TargetFPS
-	if fps < 10 || fps > 60 {
-		fps = 15
+	if fps < 6 || fps > 60 {
+		fps = 12
 	}
 	spd := spec.Profile.GameSpeed
 	if spd < 1.0 || spd > 4.0 {

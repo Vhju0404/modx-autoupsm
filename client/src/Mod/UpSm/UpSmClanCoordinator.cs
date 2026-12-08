@@ -54,11 +54,48 @@ namespace Mod.UpSm
             return ClanJoinMode == "send_only" && cloneSendOnlyDone;
         }
 
+        public void OnReconnect()
+        {
+            leaderWorldEnteredMs = 0;
+            leaderInfoSent = false;
+            leaderLastInfoMs = 0;
+            leaderErrSent = false;
+            cloneLastReadyMs = 0;
+            cloneLastSearchMs = 0;
+            cloneLastReqMs = 0;
+            cloneFeedbackFull = false;
+            cloneFeedbackSent = false;
+        }
+
         public void ApplyAssign(int clanId, string clanName, string mode)
         {
             AssignedClanId = clanId;
             AssignedClanName = (clanName ?? "").Trim();
             if (!string.IsNullOrWhiteSpace(mode)) ClanJoinMode = mode.Trim();
+            cloneReqSent = false;
+            cloneLastReqMs = 0;
+            cloneLastSearchMs = 0;
+            cloneSearchAttempts = 0;
+            cloneSendOnlyDone = false;
+            cloneFeedbackFull = false;
+            cloneFeedbackSent = false;
+        }
+
+        public void ApplyPipelineSync(int clanId, string clanName, string mode)
+        {
+            string m = (mode ?? "").Trim();
+            ClanJoinMode = m;
+            if (m.Length == 0 || m == "pipeline_wait")
+            {
+                AssignedClanId = 0;
+                AssignedClanName = "";
+            }
+            else
+            {
+                AssignedClanId = clanId;
+                AssignedClanName = (clanName ?? "").Trim();
+            }
+            cloneLastReadyMs = 0;
             cloneReqSent = false;
             cloneLastReqMs = 0;
             cloneLastSearchMs = 0;
@@ -90,17 +127,21 @@ namespace Mod.UpSm
         public void OnServerFeedback(string text)
         {
             if (!IsClonePipelineActive || string.IsNullOrWhiteSpace(text)) return;
+            bool searching = AssignedClanId <= 0 && !string.IsNullOrEmpty(AssignedClanName) && cloneSearchAttempts > 0;
+            if (!cloneReqSent && !searching) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("banghoidaday") || f.Contains("dadu") || f.Contains("bangday")
-                || f.Contains("thanhvienday") || (f.Contains("bang") && f.Contains("day")))
+            if (cloneReqSent && (f.Contains("banghoidaday") || f.Contains("bangday")
+                || f.Contains("thanhvienday") || f.Contains("daduthanhvien")
+                || f.Contains("banghoidadu") || f.Contains("sothanhvientoida")))
             {
                 cloneFeedbackFull = true;
             }
-            else if (f.Contains("daguiyeucau") || f.Contains("daxinvao") || f.Contains("chobangchu"))
+            else if (cloneReqSent && (f.Contains("daguiyeucau") || f.Contains("daxinvao")
+                || f.Contains("chobangchu") || f.Contains("xinvaobang")))
             {
                 cloneFeedbackSent = true;
             }
-            else if (f.Contains("khongtimthaybang") || f.Contains("bangkhongtontai"))
+            else if (searching && (f.Contains("khongtimthaybang") || f.Contains("bangkhongtontai")))
             {
                 cloneSearchAttempts = 99;
             }

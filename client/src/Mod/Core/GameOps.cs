@@ -7,8 +7,107 @@ namespace Mod.Core
     /// Bộ API thao tác game clean-room đã xác minh thân hàm callee.
     /// Mọi lệnh gửi mạng đều đi qua ActionGate; di chuyển chia bước chống kéo ngược server.
     /// </summary>
-    public static class GameOps
+    public static partial class GameOps
     {
+        private static long lastResetPointAtMs;
+        private static int resetPointCountOnMap;
+        private static int recentResetPointCount;
+        private static long suspendPhysicsUntilMs;
+        private static long lastGlobalAttackAtMs;
+        private static long lastSelectSkillAtMs;
+
+        public const long MinGlobalAttackGapMs = 320L;
+        public const long MinSkillSwitchAttackGapMs = 360L;
+
+        public static void ResetAttackCadenceForTest()
+        {
+            lastGlobalAttackAtMs = 0;
+            lastSelectSkillAtMs = 0;
+        }
+
+        public static long ComputeEffectiveSkillCooldownMs(int rawCoolDownMs, int skillType, int templateId, int staleHits = 0)
+        {
+            long cd = System.Math.Max(0L, rawCoolDownMs);
+            if (skillType >= 2 || templateId == 7 || templateId == 18 || templateId == 20 || templateId == 22 || templateId == 23)
+                return System.Math.Max(500L, cd + 500L);
+            long pad = staleHits >= 2 ? 40L : 15L;
+            return System.Math.Max(MinGlobalAttackGapMs, cd + pad);
+        }
+
+        public static bool CanFireGlobalAttack(long nowMs, long minGapMs = MinGlobalAttackGapMs)
+            => lastGlobalAttackAtMs <= 0 || nowMs - lastGlobalAttackAtMs >= minGapMs;
+
+        public static void MarkGlobalAttackSent(long nowMs)
+            => lastGlobalAttackAtMs = nowMs;
+
+        public static bool SelectSkillDirect(Skill skill, long nowMs, bool force = false)
+        {
+            Char me = Me;
+            if (!InGame || me == null || skill?.template == null) return false;
+            if (!force && me.myskill == skill) return true;
+            if (!force && nowMs - lastSelectSkillAtMs < 180L) return false;
+            lastSelectSkillAtMs = nowMs;
+            me.myskill = skill;
+            Service.gI().selectSkill(skill.template.id);
+            return true;
+        }
+
+        public static int ResetPointCountOnMap => resetPointCountOnMap;
+        public static void NotifyResetPoint()
+        {
+            long now = Environment.TickCount64;
+            recentResetPointCount = (lastResetPointAtMs > 0 && now - lastResetPointAtMs <= 15_000L)
+                ? recentResetPointCount + 1
+                : 1;
+            lastResetPointAtMs = now;
+            resetPointCountOnMap++;
+            suspendPhysicsUntilMs = 0;
+        }
+        public static void ResetMapMoveCounters()
+        {
+            resetPointCountOnMap = 0;
+            recentResetPointCount = 0;
+            lastResetPointAtMs = 0;
+            suspendPhysicsUntilMs = 0;
+        }
+        public static bool IsResetPointSettling(long nowMs)
+            => lastResetPointAtMs > 0 && nowMs - lastResetPointAtMs < 350L;
+        public static bool IsFastMovePaused(long nowMs)
+            => lastResetPointAtMs > 0 && recentResetPointCount >= 2 && nowMs - lastResetPointAtMs < 8_000L;
+        public static void SuspendPhysicsFor(long durationMs, long nowMs = 0)
+        {
+            long t = nowMs > 0 ? nowMs : Environment.TickCount64;
+            suspendPhysicsUntilMs = t + System.Math.Max(0L, durationMs);
+        }
+        public static bool IsPhysicsSuspended(long nowMs = 0)
+        {
+            long until = suspendPhysicsUntilMs;
+            if (until <= 0) return false;
+            long t = nowMs > 0 ? nowMs : Environment.TickCount64;
+            return t < until;
+        }
+        public static (int nx, int ny, bool arrived) ComputeClampedHop(int curX, int curY, int dstX, int dstY, int maxHopPx, int maxW, int maxH)
+        {
+            int hop = System.Math.Clamp(maxHopPx, 24, 120);
+            int dx = dstX - curX;
+            int dy = dstY - curY;
+            long distSq = (long)dx * dx + (long)dy * dy;
+            long hopSq = (long)hop * hop;
+            int stepX = dx;
+            int stepY = dy;
+            if (distSq > hopSq && distSq > 0)
+            {
+                double scale = hop / System.Math.Sqrt(distSq);
+                stepX = (int)System.Math.Round(dx * scale);
+                stepY = (int)System.Math.Round(dy * scale);
+                if (stepX == 0 && dx != 0) stepX = dx > 0 ? 1 : -1;
+                if (stepY == 0 && dy != 0) stepY = dy > 0 ? 1 : -1;
+            }
+            int nx = System.Math.Clamp(curX + stepX, 2, maxW);
+            int ny = System.Math.Clamp(curY + stepY, 2, maxH);
+            return (nx, ny, nx == dstX && ny == dstY);
+        }
+
         public static Char Me => Char.myCharz();
 
         public static bool InGame
@@ -19,7 +118,8 @@ namespace Mod.Core
                 return GameCanvas.currentScreen == GameScr.instance
                     && me != null
                     && !string.IsNullOrEmpty(me.cName)
-                    && !Char.isLoadingMap;
+                    && !Char.isLoadingMap
+                    && Session_ME.gI().isConnected();
             }
         }
 
@@ -210,38 +310,21 @@ namespace Mod.Core
         public static int ComputeSafeStepY(int rawY, int surfaceY, bool isFinalExact, bool isAirMap)
             => (!isFinalExact && !isAirMap && surfaceY > 0 && surfaceY < rawY) ? surfaceY : rawY;
 
-        public static bool MoveToward(int targetX, int targetY, int maxStepPx = 180, bool snapFloor = false, bool exact = false)
+        public static int ComputeBoundedStepY(int curY, int rawY, int surfaceY, int maxStepPx, bool isFinalExact, bool isAirMap)
         {
-            Char me = Me;
-            if (!InGame || me == null) return false;
-            int maxW = System.Math.Max(20, TileMap.pxw - 2);
-            int maxH = System.Math.Max(20, TileMap.pxh - 2);
-            int dstX = System.Math.Clamp(targetX, 2, maxW);
-            int dstY = snapFloor ? FindFloorY(dstX, targetY) : System.Math.Clamp(targetY, 2, maxH);
-            (int nx, int ny, bool arrived) = ComputeStep(me.cx, me.cy, dstX, dstY, maxStepPx, exact);
-            if (arrived) return true;
-            if (!ActionGate.TryPass(ActionChannel.Move)) return false;
-            nx = System.Math.Clamp(nx, 2, maxW);
-            bool isFinalExact = exact && nx == dstX && ny == dstY;
-            bool isAir = TileMap.isInAirMap();
-            if (!isFinalExact && TileMap.pxh > 48 && !isAir)
-            {
-                if (snapFloor) ny = FindFloorY(nx, System.Math.Max(24, System.Math.Min(me.cy, dstY) - 48));
-                else
-                {
-                    int surf = System.Math.Min(FindFloorY(nx, 24), FindFloorY((me.cx + nx) / 2, 24));
-                    ny = AlignStepYAboveSolidTop(ComputeSafeStepY(ny, surf, false, false), TileMap.tileTypeAt(nx, ny, TileMap.T_TOP));
-                }
-            }
-            me.cx = nx;
-            me.cy = System.Math.Clamp(ny, 2, maxH);
-            if (!snapFloor && !isAir) me.cvy = 0;
-            Service.gI().charMove();
-            return exact ? (me.cx == dstX && me.cy == dstY) : (System.Math.Abs(me.cx - dstX) <= 24 && System.Math.Abs(me.cy - dstY) <= 36);
+            int step = System.Math.Max(24, maxStepPx);
+            int y = rawY;
+            if (!isFinalExact && !isAirMap && surfaceY > 0 && surfaceY < rawY && curY - surfaceY <= step)
+                y = surfaceY;
+            return System.Math.Clamp(y, curY - step, curY + step);
         }
 
-        public static bool MoveTo(int targetX, int targetY, bool snapFloor = true)
-            => MoveToward(targetX, targetY, 180, snapFloor);
+        public static bool CanMoveNow(int statusMe, long nowMs)
+            => statusMe != 16 && !IsResetPointSettling(nowMs);
+
+        public static bool IsWithinMoveTolerance(int curX, int curY, int dstX, int dstY)
+            => System.Math.Abs(curX - dstX) <= 24 && System.Math.Abs(curY - dstY) <= 36;
+
 
         public static Npc FindNpc(int templateId)
         {
@@ -273,10 +356,11 @@ namespace Mod.Core
         {
             Char me = Me;
             if (!InGame || me == null || npc == null) return false;
-            int dist = System.Math.Abs(me.cx - npc.cx) + System.Math.Abs(me.cy - npc.cy);
+            int npcFloorY = (npc.cy > 24 && (npc.cy % 24) == 3) ? npc.cy - 3 : npc.cy;
+            int dist = System.Math.Abs(me.cx - npc.cx) + System.Math.Abs(me.cy - npcFloorY);
             if (dist > 70)
             {
-                MoveToward(npc.cx, npc.cy, 180, snapFloor: true);
+                TeleportTo(npc.cx, npcFloorY, snapFloor: false, maxHopPx: 120);
                 return false;
             }
             if (!ActionGate.TryPass(ActionChannel.Npc)) return false;
@@ -440,12 +524,18 @@ namespace Mod.Core
             return true;
         }
 
-        public static bool IsSkillReady(Skill s)
+        public static bool IsSkillReady(Skill s, int staleHits = 0)
         {
             Char me = Me;
             if (s == null || me == null || s.paintCanNotUseSkill) return false;
-            if (me.cMP < s.manaUse) return false;
-            return mSystem.currentTimeMillis() - s.lastTimeUseThisSkill >= s.coolDown;
+            long needMp = s.template != null && s.template.manaUseType == 2
+                ? 1L
+                : (s.template != null && s.template.manaUseType == 1
+                    ? (me.cMPFull * s.manaUse) / 100L
+                    : s.manaUse);
+            if (me.cMP < needMp) return false;
+            long effCd = ComputeEffectiveSkillCooldownMs(s.coolDown, s.template?.type ?? 1, s.template?.id ?? 0, staleHits);
+            return mSystem.currentTimeMillis() - s.lastTimeUseThisSkill >= effCd;
         }
 
         public static bool SelectSkillByTemplate(int skillTemplateId)
@@ -464,18 +554,55 @@ namespace Mod.Core
             return false;
         }
 
-        public static bool AttackMob(Mob mob)
+        public static bool AttackMob(Mob mob, bool showAnim = false)
         {
-            Char me = Me;
-            if (!InGame || IsDead || me == null || mob == null || mob.isDie || mob.hp <= 0) return false;
-            if (me.myskill != null && !IsSkillReady(me.myskill)) return false;
-            if (!ActionGate.TryPass(ActionChannel.Combat)) return false;
-
-            me.mobFocus = mob;
+            if (mob == null) return false;
             var targets = new MyVector();
             targets.addElement(mob);
-            Service.gI().sendPlayerAttack(targets, new MyVector(), -1);
-            if (me.myskill != null) me.myskill.lastTimeUseThisSkill = mSystem.currentTimeMillis();
+            return AttackMobs(targets, showAnim);
+        }
+
+        public static bool AttackMobs(MyVector targets, bool showAnim = false, long minGapMs = MinGlobalAttackGapMs, int staleHits = 0)
+        {
+            Char me = Me;
+            if (!InGame || IsDead || me == null || targets == null || targets.size() == 0) return false;
+            Mob primary = targets.elementAt(0) as Mob;
+            if (primary == null || (primary.isDie && primary.status != 5) || primary.hp <= 0) return false;
+            long nowMs = Environment.TickCount64;
+            if (!CanFireGlobalAttack(nowMs, minGapMs)) return false;
+            if (me.myskill != null && !IsSkillReady(me.myskill, staleHits)) return false;
+            if (!ActionGate.TryPass(ActionChannel.Combat, nowMs)) return false;
+
+            if (!showAnim)
+            {
+                me.skillPaint = null;
+                me.currentMovePoint = null;
+                me.endMovePointCommand = null;
+            }
+            if (me.cx != me.cxSend || me.cy != me.cySend)
+                Service.gI().charMove();
+
+            me.mobFocus = primary;
+            Skill sk = me.myskill;
+            int tid = sk?.template?.id ?? -1;
+            int stype = sk?.template?.type ?? 1;
+            if (stype == 4 && tid >= 0)
+            {
+                Service.gI().new_skill_not_focus((sbyte)tid, (sbyte)me.cdir, (short)primary.x, (short)primary.y);
+            }
+            else
+            {
+                if (tid == 10 || tid == 11)
+                    Service.gI().skill_not_focus(4);
+                Service.gI().sendPlayerAttack(targets, new MyVector(), 1);
+            }
+            if (sk != null)
+            {
+                sk.lastTimeUseThisSkill = mSystem.currentTimeMillis();
+                if (showAnim && PresentationState.Active && !EcoRender.IsBlackout)
+                    me.PlayVisualAttackAnim(sk.skillId);
+            }
+            MarkGlobalAttackSent(nowMs);
             return true;
         }
 

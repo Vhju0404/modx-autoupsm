@@ -28,7 +28,7 @@ public class BgItem
 
     public void paint(mGraphics g)
     {
-        if (Char.isLoadingMap || idImage == 96 || idImage == -1 ||
+        if (!ModKit.EcoRender.DrawBgItems || Char.isLoadingMap || idImage == 96 || idImage == -1 ||
             (idImage == 279 && GameScr.gI().MabuBackgroundTickForPaint >= 110)) return;
 
         int cmx = GameScr.cmx, cmy = GameScr.cmy;

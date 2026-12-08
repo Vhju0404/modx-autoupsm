@@ -364,11 +364,28 @@ namespace ModKit
             int fps = measuredFps > 0 ? measuredFps : ModConfig.TargetFps;
             string spd = ModConfig.GameSpeed.ToString("0.#", CultureInfo.InvariantCulture);
             Char me = Char.myCharz();
-            bool inGame = GameCanvas.currentScreen == GameScr.instance && me != null && !string.IsNullOrEmpty(me.cName);
-            if (!inGame) return;
+            bool inGame = GameCanvas.currentScreen == GameScr.instance && me != null && !string.IsNullOrEmpty(me.cName) && !Char.isLoadingMap;
+            if (!inGame)
+            {
+                if (!string.IsNullOrEmpty(HudStatus))
+                    DrawOutlined(g, mFont.tahoma_7b_yellow, $"{HudStatus} ({fps}FPS)", 4, 4);
+                return;
+            }
 
+            string ecoTag = EcoRender.Mode != EcoMode.Full ? $" [{EcoRender.Mode}]" : "";
+            string tag = ModConfig.Paused ? " [PAUSE]" : ecoTag;
+            if (GameCanvas.w <= 240)
+            {
+                string compact1 = $"M{TileMap.mapID} K{TileMap.zoneID} SM:{FormatCompact(me.cPower)} {fps}F{tag}";
+                DrawOutlined(g, mFont.tahoma_7b_yellow, compact1, 3, 2);
+                if (!string.IsNullOrEmpty(HudStatus))
+                {
+                    string st = HudStatus.Length > 28 ? HudStatus.Substring(0, 28) : HudStatus;
+                    DrawOutlined(g, mFont.tahoma_7b_green, st, 3, 13);
+                }
+                return;
+            }
             string line1 = $"{me.cName} | {TileMap.mapName} [{TileMap.mapID}] K{TileMap.zoneID} ({me.cx},{me.cy})";
-            string tag = ModConfig.Paused ? " [PAUSE]" : (EcoRender.Mode != EcoMode.Full ? $" [{EcoRender.Mode}]" : "");
             string line2 = $"SM:{FormatCompact(me.cPower)} HP:{FormatCompact(me.cHP)}/{FormatCompact(me.cHPFull)} KI:{FormatCompact(me.cMP)}/{FormatCompact(me.cMPFull)} | x{spd} {fps}FPS{tag}";
             DrawOutlined(g, mFont.tahoma_7b_yellow, line1, 4, 41);
             DrawOutlined(g, mFont.tahoma_7b_white, line2, 4, 52);

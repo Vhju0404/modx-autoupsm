@@ -159,6 +159,11 @@ async fn main() {
     for (idx, cred) in slice.into_iter().enumerate() {
         let w = world.clone();
         let g = graph.clone();
+        let is_guest = cred.password.is_empty() || cred.password == "__GUEST__";
+        let mut cred = cred;
+        if is_guest {
+            cred.password.clear();
+        }
         let cfg = SessionConfig {
             account_id: format!("acc_{}", idx),
             cred,
@@ -174,7 +179,7 @@ async fn main() {
             override_zone_id: 0,
             farm_max_secs: if is_farm { farm_secs } else { 0 },
             auto_reg: false,
-            is_guest_user: false,
+            is_guest_user: is_guest,
             target_task_override: 0,
             target_power_override: 0,
             account_role: String::new(),

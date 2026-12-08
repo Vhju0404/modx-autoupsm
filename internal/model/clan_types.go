@@ -12,10 +12,11 @@ type ClanTarget struct {
 	LeaderCharName  string `json:"leader_char_name,omitempty"`
 	CurrMember      int    `json:"curr_member"`
 	MaxMember       int    `json:"max_member"`
-	Quota           int    `json:"quota"`          // Số clone cần nhét vào bang này
-	AssignedCount   int    `json:"assigned_count"` // Số clone đã phân bổ xin vào
-	JoinedCount     int    `json:"joined_count"`   // Số clone đã vào thành công (hoặc đã gửi đơn ở send_only)
-	Status          string `json:"status"`         // "pending_probe" | "ready" | "accepting" | "full" | "done" | "error"
+	Quota            int      `json:"quota"`                        // Số clone cần nhét vào bang này
+	AssignedCount    int      `json:"assigned_count"`               // Số clone đã phân bổ xin vào
+	JoinedCount      int      `json:"joined_count"`                 // Số clone đã vào thành công (hoặc đã gửi đơn ở send_only)
+	JoinedAccountIDs []string `json:"joined_account_ids,omitempty"` // Chống đếm trùng khi relog / send_only
+	Status           string   `json:"status"`                       // "pending_probe" | "ready" | "accepting" | "full" | "done" | "error"
 	ErrorMsg        string `json:"error_msg,omitempty"`
 	UpdatedAt       int64  `json:"updated_at"`
 }
@@ -24,6 +25,8 @@ type ClanTarget struct {
 type ClanPipelineConfig struct {
 	Enabled                bool `json:"enabled"`
 	ClonesPerClan          int  `json:"clones_per_clan"`           // Mặc định 3 clone / bang
+	MaxInflightPerClan     int  `json:"max_inflight_per_clan"`     // Tối đa N đơn xin vào đang chờ duyệt cùng lúc / bang (chống nổ bang, mặc định 2)
+	JoinStaggerSec         int  `json:"join_stagger_sec"`          // Giãn nhịp gửi đơn giữa các clone cùng bang (giây, mặc định 3s)
 	LeaderHeadless         bool `json:"leader_headless"`           // Mặc định true: mở Chủ Bang bằng Rust IOCP (~50KB/acc)
 	LeaderAcceptAll        bool `json:"leader_accept_all"`         // false = chỉ duyệt đúng tên clone của tool; true = duyệt mọi đơn
 	ManualWaitAccept       bool `json:"manual_wait_accept"`        // Chế độ 2: false = gửi đơn xong xoay acc (send_only); true = chờ duyệt

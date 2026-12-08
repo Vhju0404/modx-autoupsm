@@ -527,6 +527,12 @@ func (a *App) UpdateAccount(acc model.Account) error {
 		acc.CreatedAt = model.NowUnixMs()
 	} else if hadOld {
 		if !strings.EqualFold(oldAcc.Username, acc.Username) || oldAcc.ServerID != acc.ServerID {
+			if oldAcc.AssignedClanKey != "" {
+				_ = a.store.ReleaseClonesFromClans([]string{oldAcc.ID})
+				acc.AssignedClanKey = ""
+				acc.AssignedClanName = ""
+				acc.AssignedClanID = 0
+			}
 			acc.TitleName, acc.TitleExpiryMs = "", 0
 			acc.ReachedPower, acc.ReachedTask = 0, 0
 			acc.Done, acc.DoneReason = false, ""
@@ -649,6 +655,13 @@ func (a *App) BulkAssignAccounts(req BulkAssignRequest) error {
 	if err := a.store.SaveAccounts(list); err != nil {
 		return err
 	}
+	if len(prevServerAcc) > 0 {
+		movedIDs := make([]string, 0, len(prevServerAcc))
+		for id := range prevServerAcc {
+			movedIDs = append(movedIDs, id)
+		}
+		_ = a.store.ReleaseClonesFromClans(movedIDs)
+	}
 	for id, oldAcc := range prevServerAcc {
 		if newAcc, ok := a.store.GetAccountByID(id); ok {
 			a.mgr.SyncAccountUpdated(oldAcc, newAcc)
@@ -751,6 +764,10 @@ func (a *App) StartVisible(ids []string) {
 	a.mgr.StartVisible(ids)
 }
 
+func (a *App) PeekAccount(id string) {
+	a.mgr.PeekAccount(id)
+}
+
 func (a *App) StopSelected(ids []string) {
 	a.mgr.StopAccounts(ids)
 }
@@ -769,6 +786,17 @@ func (a *App) SendHotCommand(ids []string, cmd string, arg string) int {
 	if cmd == "switch_zone" && strings.TrimSpace(arg) != "" {
 		if z, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil {
 			data = map[string]int{"zone_id": z}
+		}
+	} else if cmd == "set_eco_mode" && strings.TrimSpace(arg) != "" {
+		data = map[string]string{"mode": strings.TrimSpace(arg)}
+	} else if cmd == "set_flag" && strings.TrimSpace(arg) != "" {
+		if fl, err := strconv.Atoi(strings.TrimSpace(arg)); err == nil {
+			if fl < 0 {
+				fl = 0
+			} else if fl > 8 {
+				fl = 8
+			}
+			data = map[string]int{"flag": fl}
 		}
 	}
 	return a.mgr.SendHotCommand(ids, cmd, data)
@@ -794,13 +822,14 @@ func (a *App) SaveProfile(prof model.FarmProfile) (model.FarmProfile, error) {
 	if prof.GameSpeed < 1.0 {
 		prof.GameSpeed = 1.0
 	}
-	if prof.TargetFPS < 8 {
-		prof.TargetFPS = 13
+	if prof.TargetFPS < 6 {
+		prof.TargetFPS = 12
 	}
 	if err := a.store.SaveProfile(prof); err != nil {
 		return model.FarmProfile{}, err
 	}
 	a.mgr.PushProfileUpdate(prof)
+	a.mgr.SyncClanPipelineToConnectedClones()
 	a.bumpAndEmitNow()
 	return prof, nil
 }
@@ -1250,6 +1279,13 @@ func (a *App) dispatchAPI(method string, args []json.RawMessage) (interface{}, e
 			return nil, err
 		}
 		return a.SendHotCommand(ids, cmd, arg), nil
+	case "PeekAccount":
+		id, err := decodeArg[string](args, 0)
+		if err != nil {
+			return nil, err
+		}
+		a.PeekAccount(id)
+		return true, nil
 	case "FocusWindow":
 		id, err := decodeArg[string](args, 0)
 		if err != nil {

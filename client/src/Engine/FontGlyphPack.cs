@@ -137,9 +137,9 @@ internal sealed class FontGlyphPack : IDisposable
                     BinaryPrimitives.WriteInt64LittleEndian(header[16..], stream.Length);
                     stream.Position = 0; stream.Write(header);
                 }
-                File.Move(temporary, target, overwrite: true);
+                Rms.MoveFileSafe(temporary, target);
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
         }
     }
 }

@@ -786,5 +786,27 @@ func TestStickyProxyStableDuringFarmAndRotatesOnCreateCharIpLimit(t *testing.T) 
 	}
 }
 
+func TestStuckLoginCandidateClassification(t *testing.T) {
+	if !isStuckLoginCandidate("LOGIN", "Đang kết nối server...") {
+		t.Fatalf("expected stalled LOGIN connecting to be restartable")
+	}
+	if !isStuckLoginCandidate("LOGIN", "Thử kết nối lại sau 3s (left-world)") {
+		t.Fatalf("expected stalled LOGIN backoff to be restartable")
+	}
+	if isStuckLoginCandidate("FARM", "Đang kết nối server...") {
+		t.Fatalf("must not flag non-LOGIN state")
+	}
+	for _, exempt := range []string{
+		"Server bảo trì — thử lại sau 60s",
+		"Đang tạo nhân vật / khai báo 18+...",
+		"Chờ cooldown đăng nhập (25s)",
+		"Đang tải dữ liệu game lần đầu (42%)...",
+	} {
+		if isStuckLoginCandidate("LOGIN", exempt) {
+			t.Fatalf("must not restart exempt LOGIN status: %q", exempt)
+		}
+	}
+}
+
 
 

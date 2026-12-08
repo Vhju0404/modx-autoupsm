@@ -64,7 +64,7 @@ public class GameApplication
 		if (!PresentationState.Active) return;
 		g.SetTarget(frame);
 		BackgroundImages.BeginFrame();
-		Image.BeginFrame((long)frame.W * frame.H * 4);
+		Image.BeginFrame(System.Math.Max(1024L * 1024, (long)frame.W * frame.H * 4));
 		TtfFont.BeginFrame();
 		try { if(CurrentCanvas!=null)CurrentCanvas.paint(g); }
 		finally { BackgroundImages.EndFrame(); Image.EndFrame(); TtfFont.EndFrame(); g.reset(); }
@@ -78,7 +78,7 @@ public class GameApplication
 	public void KeyUp(int key){int mapped=MyKeyMap.map(key);if(mapped!=0&&CurrentCanvas!=null)CurrentCanvas.keyReleasedz(mapped);}
 	public void TextInput(string value){TField.ActiveTextField?.InsertCommittedText(value);}
 	public void TextEditing(string value){TField.ActiveTextField?.SetCompositionText(value);}
-	public void Quit(){if(!IsRunning)return;IsRunning=false;HiddenMemoryCleanup.Cancel();GameCanvas.bRun=false;Net.Cancel();Session_ME.gI().close();Session_ME2.gI().close();MobCapcha.ReleaseChallengeImage();PresentationState.SetVisible(false);}
+	public void Quit(){if(!IsRunning)return;IsRunning=false;HiddenMemoryCleanup.Cancel();GameCanvas.bRun=false;Net.Cancel();Session_ME.gI().close("App.Quit");Session_ME2.gI().close();MobCapcha.ReleaseChallengeImage();PresentationState.SetVisible(false);}
 	public static void closeKeyBoard(){if(TouchScreenKeyboard.visible&&TField.kb!=null){TField.kb.active=false;TField.kb=null;}}
 	public static void exit(){if(main!=null)main.Quit();else GameCanvas.bRun=false;}
 	public static void OpenUrl(string url){Cout.LogWarning("PLATFORM REQUEST: " + url);mSystem.openURL(url);}

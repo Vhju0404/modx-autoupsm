@@ -232,7 +232,21 @@ public sealed class CpuFrame
             return;
         }
 
-        if (bytesPerPixel != 4 && transform == 0 && tint < 0 && alpha >= 255 && blendAmount == 0 &&
+        if (bytesPerPixel == 3 && transform == 0 && tint < 0 && alpha >= 255 && blendAmount == 0 &&
+            sx + ix0 >= 0 && sy + iy0 >= 0 && sx + ix1 <= sw && sy + iy1 <= sh)
+        {
+            for (int iy = iy0; iy < iy1; iy++)
+            {
+                Span<T> pixels = PixelRow<T>(dy + iy);
+                int di = dx + ix0;
+                int si = ((sy + iy) * sw + sx + ix0) * 3;
+                for (int ix = ix0; ix < ix1; ix++, di++, si += 3)
+                    T.WriteRgb(ref pixels[di], src[si], src[si + 1], src[si + 2]);
+            }
+            return;
+        }
+
+        if (bytesPerPixel == 1 && palette != null && transform == 0 && tint < 0 && alpha >= 255 && blendAmount == 0 &&
             sx + ix0 >= 0 && sy + iy0 >= 0 && sx + ix1 <= sw && sy + iy1 <= sh)
         {
             for (int iy = iy0; iy < iy1; iy++)
@@ -241,15 +255,12 @@ public sealed class CpuFrame
                 int di = dx + ix0, si = (sy + iy) * sw + sx + ix0;
                 for (int ix = ix0; ix < ix1; ix++, di++, si++)
                 {
-                    uint pixel = ReadSourcePixel(src, si, bytesPerPixel, palette);
+                    uint pixel = palette[src[si]];
                     int sa = (int)(pixel >> 24);
                     if (sa == 0) continue;
                     int sr = (int)pixel & 255, sg = (int)(pixel >> 8) & 255, sb = (int)(pixel >> 16) & 255;
                     if (sa == 255) T.WriteRgb(ref pixels[di], sr, sg, sb);
-                    else
-                    {
-                        T.BlendPremultiplied(ref pixels[di], sr * sa, sg * sa, sb * sa, 255 - sa);
-                    }
+                    else T.BlendPremultiplied(ref pixels[di], sr * sa, sg * sa, sb * sa, 255 - sa);
                 }
             }
             return;

@@ -328,9 +328,9 @@ public static class PixelRaster
                 PngCodec.WriteRaster(png, rgba, out _, out _, out _, out _, analysis);
                 Convert(rgba, output, info.Length, info.LastWriteTimeUtc.Ticks, analysis: analysis);
             }
-            File.Move(temporary, outputPath, overwrite: true);
+            Rms.MoveFileSafe(temporary, outputPath);
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
     }
 
     internal static void Compile(Stream png, string temporary, long originalBytes, int prefix = -1, int presentationGeneration = -1)

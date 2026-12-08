@@ -59,13 +59,8 @@ window.MX.GuestUserModals = (function () {
           </select>
         </div>
         <div class="field">
-          <label>🎯 Ghi đè Nhiệm Vụ dừng (mặc định = Theo Profile)</label>
-          <select id="reg-task-preset">
-            <option value="0" selected>Theo Profile Mốc đã chọn (Mặc định)</option>
-            <option value="10">Dừng ở NV #10 (Thần Mèo Karin)</option>
-            <option value="12">Dừng ở NV #12 (Xin vào 1 Bang hội)</option>
-            <option value="custom">Tự nhập số NV...</option>
-          </select>
+          <label>🎯 Mốc Nhiệm Vụ dừng (Zero → Boss Nappa)</label>
+          <select id="reg-task-preset">${window.MX.Milestones.renderSelectOptions(0, 'Theo Profile Mốc đã chọn (Mặc định)')}</select>
         </div>
         <div class="field">
           <label>Số NV chỉ định (0 = theo Profile)</label>
@@ -130,23 +125,9 @@ window.MX.GuestUserModals = (function () {
       },
     ]);
 
-    const presetEl = document.getElementById('reg-task-preset');
-    const taskInp = document.getElementById('reg-task-id');
+    window.MX.Milestones.bindPresetInput('reg-task-preset', 'reg-task-id');
     const prxSel = document.getElementById('reg-prx');
     const prxTxt = document.getElementById('reg-custom-prx');
-    if (presetEl && taskInp) {
-      presetEl.onchange = () => {
-        if (presetEl.value !== 'custom') {
-          taskInp.value = presetEl.value;
-        } else {
-          taskInp.focus();
-        }
-      };
-      taskInp.oninput = () => {
-        const v = String(taskInp.value || '0');
-        presetEl.value = (v === '0' || v === '10' || v === '12') ? v : 'custom';
-      };
-    }
     if (prxTxt && prxSel) {
       prxTxt.oninput = () => {
         if (prxTxt.value.trim() !== '') prxSel.value = 'custom';

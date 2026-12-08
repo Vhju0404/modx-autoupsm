@@ -246,3 +246,109 @@ func TestClanPipelineManualModeFullReassignAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 0 clans after delete")
 	}
 }
+
+func TestClanV252AntiBlowupDeadlockSyncAndDedup(t *testing.T) {
+	app, _, port := newTestAppIsolated(t)
+
+	// 1. normalizeServerToken covers all 21 official servers
+	svs := app.store.GetServers()
+	if normalizeServerToken("Super 1", "sv1", svs) != "super1" ||
+		normalizeServerToken("VIP 2", "sv1", svs) != "vip2" ||
+		normalizeServerToken("Universe 1", "sv1", svs) != "u1" ||
+		normalizeServerToken("Naga", "sv1", svs) != "naga" ||
+		normalizeServerToken("7", "sv1", svs) != "sv7" {
+		t.Fatalf("normalizeServerToken failed on extended server names")
+	}
+
+	// 2. Anti-blowup MaxInflightPerClan=2 + RED #2 no deadlock with IDLE clones
+	imp, err := app.ImportManualClans(ImportManualClansRequest{
+		RawText:  "BangSafe|sv7|4",
+		ServerID: "sv7",
+		Quota:    4,
+	})
+	if err != nil || imp.Added != 1 {
+		t.Fatalf("ImportManualClans failed: %v", err)
+	}
+	cfg := app.store.GetClanConfig()
+	cfg.Enabled = true
+	cfg.ManualWaitAccept = true
+	cfg.MaxInflightPerClan = 2
+	cfg.JoinStaggerSec = 0
+	if err := app.SaveClanPipelineConfig(cfg); err != nil {
+		t.Fatalf("SaveClanPipelineConfig failed: %v", err)
+	}
+
+	// Create 4 clones (3 will connect, 1 stays IDLE)
+	slots, err := app.CreateAutoUserSlots(CreateAutoUserRequest{
+		Count:              4,
+		ServerID:           "sv7",
+		ProfileID:          "prof_moc2_clan",
+		TargetTaskOverride: 12,
+		StartMode:          "none",
+	})
+	if err != nil {
+		t.Fatalf("CreateAutoUserSlots failed: %v", err)
+	}
+	a0, _ := app.store.GetAccountByID(slots.AccountIDs[0])
+	a1, _ := app.store.GetAccountByID(slots.AccountIDs[1])
+	a2, _ := app.store.GetAccountByID(slots.AccountIDs[2])
+
+	c0, r0 := dialFakeClient(t, port, a0)
+	c1, r1 := dialFakeClient(t, port, a1)
+	c2, r2 := dialFakeClient(t, port, a2)
+
+	sendFakeEvent(t, c0, a0, "clan_ready", "SafeA|12")
+	sendFakeEvent(t, c1, a1, "clan_ready", "SafeB|12")
+
+	// First 2 clones fill MaxInflightPerClan=2 immediately
+	_ = waitForCmd(t, c0, r0, "clan_assign", 3*time.Second)
+	_ = waitForCmd(t, c1, r1, "clan_assign", 3*time.Second)
+
+	// 3rd clone reports clan_ready -> must be blocked by MaxInflightPerClan=2!
+	sendFakeEvent(t, c2, a2, "clan_ready", "SafeC|12")
+	time.Sleep(180 * time.Millisecond)
+	clMid, _ := app.store.GetClanByID(imp.ClanIDs[0])
+	if clMid.AssignedCount != 2 {
+		t.Fatalf("expected MaxInflightPerClan=2 to cap AssignedCount=2, got %d", clMid.AssignedCount)
+	}
+
+	// 3. RED #7: duplicate clan_joined for same clone counts ONLY ONCE
+	sendFakeEvent(t, c0, a0, "clan_joined", "BangSafe|99|SafeA")
+	sendFakeEvent(t, c0, a0, "clan_joined", "BangSafe|99|SafeA")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		cl, _ := app.store.GetClanByID(imp.ClanIDs[0])
+		if cl.JoinedCount == 1 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	clAfterJoin, _ := app.store.GetClanByID(imp.ClanIDs[0])
+	if clAfterJoin.JoinedCount != 1 {
+		t.Fatalf("expected deduped JoinedCount=1, got %d", clAfterJoin.JoinedCount)
+	}
+
+	// Now that 1 joined, inflight dropped to 1 -> c2 slides in cleanly!
+	app.mgr.CoordinateClanPoolNow()
+	_ = waitForCmd(t, c2, r2, "clan_assign", 3*time.Second)
+
+	// 4. RED #7: deleting unjoined assigned clone c1 decrements AssignedCount!
+	beforeDel, _ := app.store.GetClanByID(imp.ClanIDs[0])
+	if err := app.DeleteAccounts([]string{a1.ID}); err != nil {
+		t.Fatalf("DeleteAccounts failed: %v", err)
+	}
+	afterDel, _ := app.store.GetClanByID(imp.ClanIDs[0])
+	if afterDel.AssignedCount != beforeDel.AssignedCount-1 {
+		t.Fatalf("expected AssignedCount %d -> %d after DeleteAccounts, got %d", beforeDel.AssignedCount, beforeDel.AssignedCount-1, afterDel.AssignedCount)
+	}
+
+	// 5. RED #3: ToggleClanPipeline(false) pushes live clan_pipeline_sync(mode:"") to connected clones!
+	if err := app.ToggleClanPipeline(false); err != nil {
+		t.Fatalf("ToggleClanPipeline(false) failed: %v", err)
+	}
+	syncLine := waitForCmd(t, c2, r2, "clan_pipeline_sync", 3*time.Second)
+	if !strings.Contains(syncLine, `"mode":""`) {
+		t.Fatalf("expected clan_pipeline_sync mode empty on disable, got %s", syncLine)
+	}
+}

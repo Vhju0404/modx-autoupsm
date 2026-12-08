@@ -19,16 +19,29 @@ namespace ModKit
         public static volatile EcoMode Mode = EcoMode.Full;
         public static volatile bool MuteAudio = false;
         public static volatile bool MaskCredentials = false;
+        public static volatile bool ShowMobsOverride = true;
+        public static volatile bool ShowCharsOverride = true;
+        public static volatile bool ShowParallaxBg = true;
+        public static volatile bool IsWindowFocused = true;
+
+        public const int WireframeBgColor = 0x16242E;
+        public const int WireframeEdgeColor = 0x2DD4BF;
+        public const int WireframeTopSurfaceColor = 0x38BDF8;
 
         public static bool IsBlackout => Mode == EcoMode.Blackout;
+        public static bool UseWireframeTiles => Mode == EcoMode.Grid;
         public static bool DrawSkillEffects => Mode == EcoMode.Full;
-        public static bool DrawOtherCharacters => Mode <= EcoMode.Lite;
-        public static bool DrawMobs => Mode <= EcoMode.Lite;
-        public static bool DrawNpcs => Mode <= EcoMode.Lite;
+        public static bool DrawBgItems => Mode <= EcoMode.Lite;
+        public static bool DrawOtherCharacters => ShowCharsOverride && Mode == EcoMode.Full;
+        public static bool ShowSelfChar => ShowCharsOverride;
+        public static bool DrawMobs => ShowMobsOverride && Mode <= EcoMode.Grid;
+        public static bool DrawNpcs => Mode <= EcoMode.Grid;
+        public static bool DrawParallaxBackground => ShowParallaxBg && Mode <= EcoMode.Lite;
         public static bool AllowAudio => !MuteAudio && Mode == EcoMode.Full;
 
         public static void Apply(EcoMode mode)
         {
+            EcoMode prev = Mode;
             Mode = mode;
             MuteAudio = mode != EcoMode.Full;
             if (mode != EcoMode.Full)
@@ -36,6 +49,24 @@ namespace ModKit
                 ModConfig.LowGraphic = true;
                 GameCanvas.lowGraphic = true;
                 try { Sound.stopAllz(); } catch { }
+                if (mode >= EcoMode.Grid)
+                {
+                    try { TileMap.freeTilemap(); } catch { }
+                }
+            }
+            else
+            {
+                GameCanvas.lowGraphic = ModConfig.LowGraphic;
+            }
+            if (prev >= EcoMode.Grid && mode <= EcoMode.Lite)
+            {
+                TileMap.lastTileID = -1;
+                TileMap.lastBgID = -1;
+                if (PresentationState.Active && GameScr.instance != null && GameCanvas.currentScreen == GameScr.instance && !Char.isLoadingMap)
+                {
+                    try { TileMap.loadMainTile(); TileMap.loadTileImage(); } catch { }
+                    try { GameCanvas.loadBG(TileMap.bgID >= 0 ? TileMap.bgID : 0); } catch { }
+                }
             }
         }
 

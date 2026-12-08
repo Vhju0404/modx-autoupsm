@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP SỨC MẠNH · AUTO-REG USER · DÂY CHUYỀN BANG (v2.5.1)
+# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP SỨC MẠNH · AUTO-REG USER · DÂY CHUYỀN BANG (v2.5.8)
 
 1. **Mở phần mềm:** Giải nén ZIP ra thư mục riêng (vd `C:\ModX_AutoUpSM\`) → chạy `ModX_HTeam_AutoUpSM.exe` (tương thích Windows Server 2012 R2 → Windows 11, không cần WebView2). Bảng điều khiển tự mở tại `http://127.0.0.1:20279`.
 2. **Cài Proxy (khi chạy dàn nhiều acc / tự tạo User):**

@@ -128,6 +128,11 @@ window.MX.AccountsTab = (function () {
             <option value="resume">▶ Tiếp tục Auto</option>
             <option value="toggle_mob">👾 Ẩn/Hiện quái</option>
             <option value="toggle_char">🧍 Ẩn/Hiện NV</option>
+            <option value="eco_lite">🌿 Eco Nhẹ (Khuyên dùng)</option>
+            <option value="eco_grid">⚡ Eco Siêu Nhẹ Xem Lưới</option>
+            <option value="eco_full">🎨 Đồ họa Đầy Đủ</option>
+            <option value="flag_8">🏴 Bật Cờ Đen (+10% TNSM)</option>
+            <option value="flag_0">🏳 Tắt Cờ PK</option>
             <option value="black">🕶 Ẩn/Hiện tab game</option>
           </select>
           <button class="btn btn-xs btn-danger" data-bulk="delete">🗑 Xóa</button>
@@ -275,6 +280,10 @@ window.MX.AccountsTab = (function () {
           if (act === 'open_visible') {
             await window.MX.api.StartVisible([id]);
             window.MX.toast('👁 Đang mở lại tab ở chế độ có hình (cầm tay)...', 'ok');
+          }
+          if (act === 'peek') {
+            await window.MX.api.PeekAccount(id);
+            window.MX.toast('👁 Đang mở soi nhanh 1 tab (30 FPS khi bấm vào — bấm X đóng cửa sổ sẽ tự lặn lại Rust ngầm)!', 'ok');
           }
           if (act === 'edit') openEditAccountModal(id);
         } catch (err) {
@@ -540,7 +549,7 @@ window.MX.AccountsTab = (function () {
               ${rt.running
                 ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng tab">⏹</button>
                    ${rt.headless
-                     ? `<button class="btn btn-xs btn-sky" data-act="open_visible" data-id="${esc(a.id)}" title="Đang treo ngầm Headless — bấm để mở lại CÓ CỬA SỔ cầm tay">👁</button>`
+                     ? `<button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="👁 Soi nhanh 1 tab có hình (30 FPS khi bấm vào — đóng cửa sổ X sẽ tự lặn lại Rust ngầm)">👁</button>`
                      : `<button class="btn btn-xs btn-sky" data-act="focus" data-id="${esc(a.id)}" title="${rt.black_screen ? 'Tab đang ẨN — bấm để HIỆN lại cửa sổ game' : 'Hiện cửa sổ game'}">${rt.black_screen ? '🕶' : '👁'}</button>
                         <button class="btn btn-xs btn-secondary" data-act="start_headless" data-id="${esc(a.id)}" title="Chuyển sang Treo ngầm không cửa sổ (Headless siêu nhẹ VPS)">👻</button>`
                    }`
@@ -583,6 +592,11 @@ window.MX.AccountsTab = (function () {
       { label: '⏸ Tạm dừng Auto (cầm tay)', act: 'pause' },
       { label: '▶ Tiếp tục Auto', act: 'resume' },
       { label: '🕶 Ẩn/Hiện tab game (Hide Window)', act: 'black' },
+      { label: '⚡ Eco Siêu Nhẹ Xem Lưới (tắt nền + người lạ)', act: 'eco_grid' },
+      { label: '🌿 Eco Nhẹ (Khuyên dùng)', act: 'eco_lite' },
+      { label: '🎨 Đồ họa Đầy Đủ', act: 'eco_full' },
+      { label: '🏴 Bật Cờ Đen (+10% TNSM)', act: 'flag_8' },
+      { label: '🏳 Tắt Cờ PK', act: 'flag_0' },
       { sep: true },
       { label: '🏷️ Gán Mốc Profile / Hành Tinh / Proxy', act: 'assign' },
       { label: '↺ Cày lại mốc tiếp theo (Reset Done)', act: 'reset_done' },
@@ -703,6 +717,15 @@ window.MX.AccountsTab = (function () {
       } else if (act === 'toggle_char') {
         const n = await window.MX.api.SendHotCommand(ids, 'toggle_char_graphics', '');
         window.MX.toast(`Đã chuyển Ẩn/Hiện nhân vật cho ${n} tab.`);
+      } else if (act === 'eco_lite' || act === 'eco_grid' || act === 'eco_full') {
+        const mode = act.replace('eco_', '');
+        const n = await window.MX.api.SendHotCommand(ids, 'set_eco_mode', mode);
+        const lbl = mode === 'grid' ? 'Eco Siêu Nhẹ Xem Lưới' : (mode === 'lite' ? 'Eco Nhẹ' : 'Đồ họa Đầy Đủ');
+        window.MX.toast(`Đã áp ${lbl} cho ${n} tab.`, 'ok');
+      } else if (act === 'flag_8' || act === 'flag_0') {
+        const fl = act === 'flag_8' ? '8' : '0';
+        const n = await window.MX.api.SendHotCommand(ids, 'set_flag', fl);
+        window.MX.toast(fl === '8' ? `Đã gửi bật Cờ Đen cho ${n} tab.` : `Đã gửi tắt Cờ cho ${n} tab.`, 'ok');
       } else if (act === 'reset_done') {
         await window.MX.api.ResetDoneAccounts(ids);
         window.MX.toast(`Đã mở khóa Done cho ${ids.length} acc để cày mốc tiếp theo!`, 'ok');
@@ -923,7 +946,12 @@ window.MX.AccountsTab = (function () {
           </select>
         </div>
         <div class="field"><label>Số Khu cố định</label><input type="number" id="e-zid" value="${a.zone_id || 0}" min="0" max="99" /></div>
-        <div class="field"><label>🎯 Dừng ở NV # (0 = Theo Profile)</label><input type="number" id="e-task-ov" value="${a.target_task_override || 0}" min="0" max="50" /></div>
+        <div class="field"><label>🎯 Dừng ở Mốc NV (0 = Theo Profile)</label>
+          <div style="display:flex;gap:6px;">
+            <select id="e-task-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(a.target_task_override || 0, '0 — Theo Profile')}</select>
+            <input type="number" id="e-task-ov" value="${a.target_task_override || 0}" min="0" max="50" style="width:62px;" />
+          </div>
+        </div>
         <div class="field"><label>⚡ Mục tiêu SM riêng (0 = Theo Profile)</label><input type="number" id="e-pow-ov" value="${a.target_power_override || 0}" min="0" step="10000" /></div>
         <div class="field"><label>Ghi chú</label><input type="${privOn ? 'password' : 'text'}" id="e-note" value="${esc(a.note || '')}" /></div>
         <div class="field" style="grid-column:span 2;">
@@ -968,6 +996,7 @@ window.MX.AccountsTab = (function () {
       }
     ]);
     bindCustomProxyBlock('e-prx', 'e-prx', () => document.getElementById('e-sv')?.value || '');
+    window.MX.Milestones.bindPresetInput('e-task-preset', 'e-task-ov');
   }
 
   function openBulkAssignModal(ids) {
@@ -1002,8 +1031,11 @@ window.MX.AccountsTab = (function () {
           </div>
         </div>
         <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-task-ov" /> 🎯 Ghi đè NV dừng (0 = Theo Profile)</label>
-          <input type="number" id="ba-task-ov" value="0" min="0" max="50" />
+          <label class="check-row"><input type="checkbox" id="ba-chk-task-ov" /> 🎯 Ghi đè Mốc NV (0 = Theo Profile)</label>
+          <div style="display:flex;gap:6px;">
+            <select id="ba-task-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(0, '0 — Theo Profile')}</select>
+            <input type="number" id="ba-task-ov" value="0" min="0" max="50" style="width:62px;" />
+          </div>
         </div>
         <div class="field">
           <label class="check-row"><input type="checkbox" id="ba-chk-pow-ov" /> ⚡ Ghi đè SM (0 = Theo Profile)</label>
@@ -1058,6 +1090,10 @@ window.MX.AccountsTab = (function () {
     ]);
     bindCustomProxyBlock('ba-prx', 'ba-prx', () => document.getElementById('ba-sv')?.value || '', () => {
       const chk = document.getElementById('ba-chk-prx');
+      if (chk) chk.checked = true;
+    });
+    window.MX.Milestones.bindPresetInput('ba-task-preset', 'ba-task-ov', () => {
+      const chk = document.getElementById('ba-chk-task-ov');
       if (chk) chk.checked = true;
     });
     [['ba-prof', 'ba-chk-prof'], ['ba-gender', 'ba-chk-gender'], ['ba-tag', 'ba-chk-tag'], ['ba-sv', 'ba-chk-sv'], ['ba-map', 'ba-chk-map'], ['ba-zmode', 'ba-chk-zone'], ['ba-zid', 'ba-chk-zone'], ['ba-task-ov', 'ba-chk-task-ov'], ['ba-pow-ov', 'ba-chk-pow-ov']].forEach(([fId, cId]) => {

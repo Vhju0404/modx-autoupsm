@@ -116,7 +116,8 @@ public class Image
 			foreach (var pair in resident)
 			{
 				pair.Key.Owner.UnusedRegions = null; pair.Value.NextUnused = null;
-				if (pair.Value.Seen != frame) expired.Add(pair.Key);
+				// Giữ cache sprite hoạt ảnh 12 frame dưới trần 1MB để không giải nén lại mỗi nhịp mà vẫn gọn RAM 5-10MB/tab
+				if (frame - pair.Value.Seen > 12) expired.Add(pair.Key);
 			}
 			foreach (RegionKey key in expired) RemoveResident(key, release: true);
 			expired.Clear();
@@ -275,18 +276,20 @@ public class Image
 								{
 									if (Rms.CommitImageFile(temporary, Path.GetFileName(backing.Path), storageGeneration)) raster = backing.Path;
 								}
-								else { raster = Path.ChangeExtension(backing.Path, ".cpx"); File.Move(temporary, raster, overwrite: true); }
+								else { string cpxTarget = Path.ChangeExtension(backing.Path, ".cpx"); if (Rms.MoveFileSafe(temporary, cpxTarget)) raster = cpxTarget; }
 							}
 							catch (IOException ex) { Cout.LogError("Resource conversion: " + ex.Message); }
 							catch (UnauthorizedAccessException ex) { Cout.LogError("Resource conversion: " + ex.Message); }
-							finally { if (temporary != null && File.Exists(temporary)) File.Delete(temporary); }
+							finally { try { if (temporary != null && File.Exists(temporary)) File.Delete(temporary); } catch { } }
 						}
 					}
 					if (raster != null) loaded = ReadRaster(raster, key, reusable, writeRevision, out top, out bottom);
 					if (loaded == null && storageGeneration == Rms.ImageGeneration)
 					{
 						PresentationState.CheckGeneration(presentationGeneration);
-						using Stream encoded = pending == null ? File.OpenRead(backing.Path) : new MemoryStream((byte[])(object)pending, writable: false);
+						using Stream encoded = pending == null
+							? new FileStream(backing.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)
+							: new MemoryStream((byte[])(object)pending, writable: false);
 						encoded.Position = pending == null ? backing.Offset : pendingOffset;
 						loaded = key.ScaledWidth == 0 ? PngCodec.DecodeRegion(encoded, key.X, key.Y, key.Width, key.Height, out top, out bottom, presentationGeneration) :
 							PngCodec.DecodeSampledRegion(encoded, key.ScaledWidth, key.ScaledHeight, key.X, key.Y, key.Width, key.Height, key.Mirrored, out top, out bottom, presentationGeneration);
@@ -457,7 +460,7 @@ public class Image
 				}
 				stream = owner.RenderRaster;
 			}
-			stream ??= new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 1);
+			stream ??= new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, bufferSize: 4096);
 			PixelRaster.Header header;
 			if (owner.HeaderPath == path && owner.HeaderRevision == writeRevision) header = owner.Header;
 			else

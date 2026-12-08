@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
@@ -41,11 +42,18 @@ func readSavedUIPort() int {
 }
 
 func main() {
+	// Giới hạn trần RAM nhẹ cho tiến trình nền Go QLTK (~12-20MB kể cả khi quản lý hàng trăm acc)
+	debug.SetGCPercent(50)
+	debug.SetMemoryLimit(64 << 20)
+
 	minimized := false
+	openWebOnStart := false
 	for _, arg := range os.Args[1:] {
 		a := strings.ToLower(strings.TrimSpace(arg))
 		if a == "--minimized" || a == "-minimized" || a == "--tray" {
 			minimized = true
+		} else if a == "--web" || a == "-web" {
+			openWebOnStart = true
 		}
 	}
 
@@ -114,7 +122,22 @@ func main() {
 		launcher.RequestTrayQuit()
 	}()
 
-	if !minimized {
+	launcher.StartNativeDashboard(launcher.NativeDashboardConfig{
+		Title:          "MOD X · H TEAM — Auto Up SM (QLTK Siêu Nhẹ · Không tốn RAM Edge)",
+		IconPath:       iconPath,
+		StartMinimized: minimized || openWebOnStart,
+		GetSnapshot:    app.BuildNativeDashboardSnapshot,
+		OnStartVisible: func(ids []string) { app.StartVisible(ids) },
+		OnStartHeadless: func(ids []string) { app.StartHeadless(ids) },
+		OnStop:         func(ids []string) { app.StopSelected(ids) },
+		OnArrange:      func() { app.ArrangeWindows() },
+		OnSetFlag:      func(ids []string, flag int) { app.SendHotCommand(ids, "set_flag", fmt.Sprintf("%d", flag)) },
+		OnSetEco:       func(ids []string, mode string) { app.SendHotCommand(ids, "set_eco_mode", mode) },
+		OnPeekOrFocus:  func(id string) { app.PeekOrFocusAccount(id) },
+		OnOpenWebUI:    func() { launcher.OpenAppWindow(uiURL) },
+	})
+
+	if openWebOnStart && !minimized {
 		go func() {
 			time.Sleep(220 * time.Millisecond)
 			launcher.OpenAppWindow(uiURL)
@@ -123,11 +146,13 @@ func main() {
 
 	launcher.RunTrayLoop(launcher.TrayCallbacks{
 		Tooltip:     store.TrayTooltipText(actualPort),
-		OpenUILabel: store.TrayOpenLabel(),
+		OpenUILabel: "Mở Bảng QLTK Siêu Nhẹ (~10MB RAM)",
 		IconPath:    iconPath,
-		OnOpenUI:  func() { launcher.OpenAppWindow(uiURL) },
-		OnStopAll: func() { app.StopAllTabs() },
+		OnOpenUI:    func() { launcher.ShowNativeDashboard() },
+		OnOpenWebUI: func() { launcher.OpenAppWindow(uiURL) },
+		OnStopAll:   func() { app.StopAllTabs() },
 		OnQuit: func() {
+			launcher.CloseNativeDashboard()
 			_ = httpSrv.Close()
 			app.shutdown()
 		},

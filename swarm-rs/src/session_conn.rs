@@ -99,6 +99,12 @@ impl ServerEndpoint {
             "sv13" => ("dragon13.teamobi.com", 14446),
             "sv14" => ("dragon14.teamobi.com", 18001),
             "sv15" => ("dragon15.teamobi.com", 14445),
+            "super1" => ("dragon11.teamobi.com", 14446),
+            "super2" => ("dragonsuper.teamobi.com", 17001),
+            "super3" => ("dragonsuper3.teamobi.com", 17001),
+            "vip2" => ("dragon11.teamobi.com", 18001),
+            "u1" => ("dragon.indonaga.com", 14445),
+            "naga" => ("dragon.indonaga.com", 14446),
             _ => ("dragon6.teamobi.com", 14445),
         };
         Self { id: lower, host: host.to_string(), port }
@@ -246,6 +252,7 @@ pub async fn apply_server_cmd(
     conn: &mut LiveConn,
     now_ms: i64,
     pending_reg_ack_user: &mut Option<String>,
+    live_is_guest: &mut bool,
 ) -> bool {
     match cmd.cmd.as_str() {
         "pause" => fsm.paused = true,
@@ -266,6 +273,9 @@ pub async fn apply_server_cmd(
             if let Some(zi) = cmd.data.get("zone_id").and_then(|v| v.as_i64()) {
                 fsm.override_zone_id = zi as i8;
             }
+            if let Some(ig) = cmd.data.get("is_guest_user").and_then(|v| v.as_bool()) {
+                *live_is_guest = ig;
+            }
             if let Some(tt) = cmd.data.get("target_task_override").and_then(|v| v.as_i64()) {
                 fsm.target_task_override = tt.max(0) as i32;
                 fsm.milestone_sent = false;
@@ -285,6 +295,13 @@ pub async fn apply_server_cmd(
             fsm.clan.apply_assign(cid, cname, mode);
             fsm.milestone_sent = false;
         }
+        "clan_pipeline_sync" => {
+            let cid = cmd.data.get("clan_id").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let cname = cmd.data.get("clan_name").and_then(|v| v.as_str()).unwrap_or("");
+            let mode = cmd.data.get("mode").and_then(|v| v.as_str()).unwrap_or("");
+            fsm.clan.apply_pipeline_sync(cid, cname, mode);
+            fsm.milestone_sent = false;
+        }
         "clan_leader_config" => {
             let accept_all = cmd.data.get("accept_all").and_then(|v| v.as_bool()).unwrap_or(false);
             let allowed: Vec<String> = cmd
@@ -302,6 +319,10 @@ pub async fn apply_server_cmd(
         "switch_zone" => {
             let z = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
             fsm.combat.request_zone_switch(z);
+        }
+        "set_flag" => {
+            let fl = cmd.data.get("flag").and_then(|v| v.as_i64()).unwrap_or(8) as i8;
+            fsm.survival.set_manual_flag(fl);
         }
         "force_store" => fsm.combat.pending_force_store = true,
         "force_sell" => fsm.combat.pending_force_sell = true,

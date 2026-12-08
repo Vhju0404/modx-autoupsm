@@ -715,9 +715,12 @@ public class GameCanvas : IActionListener
 				doResetToLoginScr(loginScr);
 			}
 			debug("Zzz", 0);
-			if ((currentScreen != serverScr || !serverScr.isPaintNewUi) && Controller.isConnectOK)
+			if ((currentScreen != serverScr || !serverScr.isPaintNewUi) && (Controller.isConnectOK || Controller.isMainConnectOK))
 			{
-				if (Controller.isMain)
+				bool mainOk = Controller.isMain || Controller.isMainConnectOK;
+				Controller.isConnectOK = false;
+				Controller.isMainConnectOK = false;
+				if (mainOk)
 				{
 					ServerListScreen.testConnect = 2;
 					Service.gI().setClientType();
@@ -728,11 +731,13 @@ public class GameCanvas : IActionListener
 					Service.gI().setClientType2();
 					Service.gI().androidPack2();
 				}
-				Controller.isConnectOK = false;
 			}
-			if (Controller.isDisconnected)
+			if (Controller.isDisconnected || Controller.isMainDisconnected)
 			{
-				if (!Controller.isMain)
+				bool mainDisc = Controller.isMain || Controller.isMainDisconnected;
+				Controller.isDisconnected = false;
+				Controller.isMainDisconnected = false;
+				if (!mainDisc)
 				{
 					if (currentScreen == serverScreen && !Service.reciveFromMainSession)
 					{
@@ -747,11 +752,13 @@ public class GameCanvas : IActionListener
 				{
 					onDisconnected();
 				}
-				Controller.isDisconnected = false;
 			}
-			if (Controller.isConnectionFail)
+			if (Controller.isConnectionFail || Controller.isMainConnectionFail)
 			{
-				if (!Controller.isMain)
+				bool mainFail = Controller.isMain || Controller.isMainConnectionFail;
+				Controller.isConnectionFail = false;
+				Controller.isMainConnectionFail = false;
+				if (!mainFail)
 				{
 					if (currentScreen == serverScreen && ServerListScreen.isGetData && !Service.reciveFromMainSession)
 					{
@@ -773,7 +780,6 @@ public class GameCanvas : IActionListener
 					}
 					
 				}
-				Controller.isConnectionFail = false;
 			}
 			if (GameApplication.isResume)
 			{
@@ -825,13 +831,17 @@ public class GameCanvas : IActionListener
 		isResume = true;
 		Session_ME.gI().clearSendingMessage();
 		Session_ME2.gI().clearSendingMessage();
-		Session_ME.gI().close();
+		Session_ME.gI().close("GC.onDisc");
 		Session_ME2.gI().close();
 		if (Controller.isLoadingData)
 		{
-			startOK(mResources.pls_restart_game_error, 8885, null);
-			Controller.isDisconnected = false;
-			return;
+			Controller.isLoadingData = false;
+			if (!ModKit.ModConfig.ManagedMode)
+			{
+				startOK(mResources.pls_restart_game_error, 8885, null);
+				Controller.isDisconnected = false;
+				return;
+			}
 		}
 		Console.Error.WriteLine(">>>>onDisconnected");
 		if (currentScreen != serverScreen)
@@ -986,6 +996,9 @@ public class GameCanvas : IActionListener
 			Hint.isShow = false;
 			ChatPopup.currChatPopup = null;
 			Controller.isStopReadMessage = false;
+			Controller.isLoadingData = false;
+			Char.isLoadingMap = false;
+			isLoading = false;
 			GameScr.loadCamera(fullmScreen: true, -1, -1);
 			GameScr.cmx = 100;
 			panel.currentTabIndex = 0;
@@ -1013,7 +1026,7 @@ public class GameCanvas : IActionListener
 			{
 				SmallImage.clearHastable();
 			}
-			Session_ME.gI().close();
+			Session_ME.gI().close("GC.doReset");
 			Session_ME2.gI().close();
 		}
 		catch (Exception ex)
@@ -1038,8 +1051,8 @@ public class GameCanvas : IActionListener
 
 	internal static void ReleasePreviousSessionResources()
 	{
-		Controller.gI().messWait?.cleanup();
-		Controller.gI().messWait = null;
+		Controller.gI().ResetPendingMapTemplate();
+		TileMap.ClearMapTemplateCache();
 		Char previousChar = Char.myCharz();
 		GameScr.resetAllvector();
 		panel?.ReleaseMapCharacter(previousChar);
@@ -1263,13 +1276,23 @@ public class GameCanvas : IActionListener
 
 	public static void paintBGGameScr(mGraphics g)
 	{
+		if (!ModKit.EcoRender.DrawParallaxBackground && currentScreen == GameScr.instance && !Char.isLoadingMap)
+		{
+			g.translate(-g.getTranslateX(), -g.getTranslateY());
+			int bgCol = ModKit.EcoRender.UseWireframeTiles
+				? ModKit.EcoRender.WireframeBgColor
+				: ((skyColor != 0 && skyColor != -1) ? skyColor : 0x5CA8E6);
+			g.setColor(bgCol);
+			g.fillRect(0, 0, w, h);
+			return;
+		}
 		if (imgBG != null && colorTop != null && colorBotton != null)
 			for (int i = 0; i < imgBG.Length && i < colorTop.Length && i < colorBotton.Length; i++)
 				if (imgBG[i] != null && imgBG[i].TryGetEdgeColors(out int top, out int bottom))
 				{ colorTop[i] = top; colorBotton[i] = bottom; if (i == 3 && typeBg > 16) skyColor = top; }
 		if (imgBG == null && !Char.isLoadingMap && PresentationState.Active)
 		{
-			int bgToLoad = (typeBg >= 0) ? typeBg : 0;
+			int bgToLoad = (TileMap.bgID >= 0) ? TileMap.bgID : ((typeBg >= 0) ? typeBg : 0);
 			TileMap.lastBgID = -1;
 			loadBG(bgToLoad);
 		}
@@ -1643,6 +1666,16 @@ public class GameCanvas : IActionListener
 	public static void loadBG(int typeBG)
 	{
 		if (!PresentationState.Active) { PresentationState.DeferredBackground = typeBG; return; }
+		if (!ModKit.EcoRender.DrawParallaxBackground)
+		{
+			BackgroudEffect.clearImage();
+			imgBG = null;
+			imgCloud = null;
+			imgSun = null;
+			imgCaycot = null;
+			isLoadBGok = true;
+			return;
+		}
 		try
 		{
 			isLoadBGok = true;

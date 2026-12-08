@@ -28,6 +28,24 @@ namespace Mod.UpSm
             return sf.Contains("vao1bang") || sf.Contains("gianhapbang") || sf.Contains("banghoi") || mf.Contains("banghoi");
         }
 
+        public static bool IsMilestoneTaskReached(int curTask, int needTask, string subLow, string mainLow)
+        {
+            if (needTask <= 0) return true;
+            if (needTask == 10) return IsKarinQuestReached(curTask, 10, subLow, mainLow);
+            if (needTask == 12) return IsClanQuestReached(curTask, 12, subLow, mainLow);
+            if (curTask >= needTask) return true;
+            string sf = ModConfig.Fold(subLow), mf = ModConfig.Fold(mainLow);
+            if (needTask == 17 && curTask >= 16)
+                return sf.Contains("akkuman") || sf.Contains("tambourine") || sf.Contains("drum") || mf.Contains("danhtrum");
+            if (needTask == 22 && curTask >= 21)
+                return sf.Contains("kuku") || sf.Contains("mapdaudinh") || sf.Contains("rambo") || mf.Contains("kuku");
+            if (needTask == 23 && curTask >= 22)
+                return sf.Contains("tieudoisatthu") || mf.Contains("tieudoisatthu") || sf.Contains("so4") || sf.Contains("so1");
+            if (needTask == 24 && curTask >= 23)
+                return sf.Contains("fide") || mf.Contains("fide");
+            return false;
+        }
+
         public static bool EvaluateMilestoneReached(UpSmProfile prof, long power, int curTask, bool hasClan, string subLow, string mainLow)
         {
             if (prof == null) return false;
@@ -39,10 +57,11 @@ namespace Mod.UpSm
             {
                 if (!IsClanQuestReached(curTask, needTask, subLow, mainLow)) return false;
                 if (needPow > 0 && power < needPow) return false;
-                return !prof.AutoJoinClan || string.IsNullOrEmpty(prof.TargetClanName) || hasClan;
+                return !prof.AutoJoinClan || string.IsNullOrWhiteSpace(prof.TargetClanName) || hasClan;
             }
             if (needPow > 0 && power < needPow) return false;
-            if (needTask > 0 && curTask < needTask) return false;
+            if (needTask > 0 && !IsMilestoneTaskReached(curTask, needTask, subLow, mainLow)) return false;
+            if (needTask == 12 && prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && !hasClan) return false;
             return needPow > 0 || needTask > 0;
         }
 
@@ -54,11 +73,10 @@ namespace Mod.UpSm
             if (prof == null) return false;
             int needTask = taskOverride > 0 ? taskOverride : prof.GetEffectiveTargetTaskId();
             long needPow = powerOverride > 0 ? powerOverride : (taskOverride > 0 ? 0L : prof.GetEffectiveTargetPower());
-            bool taskOk = needTask == 10
-                ? IsKarinQuestReached(curTask, 10, subLow, mainLow)
-                : (needTask == 12 ? IsClanQuestReached(curTask, 12, subLow, mainLow) : (needTask <= 0 || curTask >= needTask));
+            bool taskOk = IsMilestoneTaskReached(curTask, needTask, subLow, mainLow);
             bool powOk = needPow <= 0 || power >= needPow;
-            return taskOk && powOk && (needTask > 0 || needPow > 0);
+            bool clanOk = !(needTask == 12 && prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && !hasClan);
+            return taskOk && powOk && clanOk && (needTask > 0 || needPow > 0);
         }
 
         public static int ComputeProgressPctWithOverrides(UpSmProfile profile, int taskOverride, long powerOverride, Char me, bool milestoneSent)
@@ -213,6 +231,9 @@ namespace Mod.UpSm
                 w.WriteNumber("gold", inGame ? me.xu : 0);
                 w.WriteNumber("gem", inGame ? me.luong : 0);
                 w.WriteNumber("gem_lock", inGame ? me.luongKhoa : 0);
+                w.WriteNumber("tdlt_minutes", inGame ? UpSmBuffAndFlag.GetTotalTDLTMinutes(me) : 0);
+                w.WriteBoolean("has_tdlt_active", inGame && UpSmBuffAndFlag.IsTDLTActive());
+                w.WriteNumber("c_flag", inGame ? me.cFlag : 0);
                 w.WriteNumber("bag_used", bagUsed);
                 w.WriteNumber("bag_max", bagMax);
                 w.WriteNumber("box_used", boxUsed);

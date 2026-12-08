@@ -52,6 +52,7 @@ const (
 	lrLoadFromFile   = 0x00000010
 	idiApplication   = 32512
 	cmdTrayOpenUI    = 1001
+	cmdTrayOpenWeb   = 1004
 	cmdTrayStopAll   = 1002
 	cmdTrayQuit      = 1003
 )
@@ -108,6 +109,7 @@ type TrayCallbacks struct {
 	OpenUILabel string
 	IconPath    string
 	OnOpenUI    func()
+	OnOpenWebUI func()
 	OnStopAll   func()
 	OnQuit      func()
 }
@@ -150,6 +152,10 @@ func RunTrayLoop(cb TrayCallbacks) {
 			case cmdTrayOpenUI:
 				if trayCb.OnOpenUI != nil {
 					go trayCb.OnOpenUI()
+				}
+			case cmdTrayOpenWeb:
+				if trayCb.OnOpenWebUI != nil {
+					go trayCb.OnOpenWebUI()
 				}
 			case cmdTrayStopAll:
 				if trayCb.OnStopAll != nil {
@@ -248,6 +254,9 @@ func showTrayPopupMenu(hwnd uintptr) {
 		openLabel = "Mở bảng QLTK"
 	}
 	appendMenuText(menu, cmdTrayOpenUI, openLabel)
+	if trayCb.OnOpenWebUI != nil {
+		appendMenuText(menu, cmdTrayOpenWeb, "Mở Web Cài Đặt (Profile / Thêm Acc / Bang)")
+	}
 	appendMenuText(menu, cmdTrayStopAll, "Dừng toàn bộ tab game")
 	_, _, _ = procAppendMenuW.Call(menu, mfSeparator, 0, 0)
 	appendMenuText(menu, cmdTrayQuit, "Thoát hoàn toàn")

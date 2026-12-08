@@ -9,12 +9,49 @@ import (
 	"hteam/modx-autoskh/internal/protocol"
 )
 
+func parseProfileClanTargets(raw string) []string {
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = strings.ReplaceAll(raw, ";", "\n")
+	raw = strings.ReplaceAll(raw, ",", "\n")
+	seen := make(map[string]bool)
+	var out []string
+	for _, line := range strings.Split(raw, "\n") {
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func (m *Manager) hasProfileClanTargets(acc model.Account) bool {
+	if acc.AccountRole == "clan_leader" {
+		return false
+	}
+	prof, ok := m.store.GetProfileByID(acc.ProfileID)
+	if !ok || !prof.AutoJoinClan {
+		return false
+	}
+	return len(parseProfileClanTargets(prof.TargetClanName)) > 0
+}
+
 func (m *Manager) resolveClanJoinMode(acc model.Account) string {
 	if acc.AccountRole == "clan_leader" {
 		return ""
 	}
 	cfg := m.store.GetClanConfig()
 	if !cfg.Enabled {
+		if m.hasProfileClanTargets(acc) {
+			if strings.HasPrefix(acc.AssignedClanKey, "profclan:") && acc.AssignedClanName != "" {
+				return "wait_accept"
+			}
+			return "pipeline_wait"
+		}
 		return ""
 	}
 	if acc.AssignedClanKey != "" {
@@ -28,6 +65,45 @@ func (m *Manager) resolveClanJoinMode(acc model.Account) string {
 	return "pipeline_wait"
 }
 
+// SyncClanPipelineToConnectedClones đẩy trạng thái bật/tắt/reset Dây Chuyền Bang & giới hạn Profile xuống mọi clone đang chạy.
+func (m *Manager) SyncClanPipelineToConnectedClones() {
+	cfg := m.store.GetClanConfig()
+	accs := m.store.GetAccounts()
+	if !cfg.Enabled {
+		m.mu.Lock()
+		for id := range m.clanReadyPool {
+			delete(m.clanReadyPool, id)
+		}
+		m.mu.Unlock()
+	}
+	for _, acc := range accs {
+		if acc.AccountRole == "clan_leader" || !m.hub.IsConnected(acc.ID) {
+			continue
+		}
+		mode := m.resolveClanJoinMode(acc)
+		cid := 0
+		cname := ""
+		if mode == "wait_accept" || mode == "send_only" {
+			if cl, ok := m.store.GetClanByID(acc.AssignedClanKey); ok {
+				cid = cl.ClanID
+				cname = cl.ClanName
+			} else if strings.HasPrefix(acc.AssignedClanKey, "profclan:") {
+				cid = acc.AssignedClanID
+				cname = acc.AssignedClanName
+			}
+		}
+		_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
+			Cmd: "clan_pipeline_sync",
+			Data: map[string]interface{}{
+				"clan_id":   cid,
+				"clan_name": cname,
+				"mode":      mode,
+			},
+		})
+	}
+	go m.CoordinateClanPoolNow()
+}
+
 func (m *Manager) onClanClientHello(acc model.Account) {
 	if acc.AccountRole == "clan_leader" {
 		cfg := m.store.GetClanConfig()
@@ -37,8 +113,8 @@ func (m *Manager) onClanClientHello(acc model.Account) {
 		return
 	}
 	if acc.AssignedClanKey != "" {
+		mode := m.resolveClanJoinMode(acc)
 		if cl, ok := m.store.GetClanByID(acc.AssignedClanKey); ok {
-			mode := m.resolveClanJoinMode(acc)
 			if mode != "" {
 				_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
 					Cmd: "clan_assign",
@@ -49,6 +125,15 @@ func (m *Manager) onClanClientHello(acc model.Account) {
 					},
 				})
 			}
+		} else if strings.HasPrefix(acc.AssignedClanKey, "profclan:") && acc.AssignedClanName != "" && mode != "" {
+			_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
+				Cmd: "clan_assign",
+				Data: map[string]interface{}{
+					"clan_id":   acc.AssignedClanID,
+					"clan_name": acc.AssignedClanName,
+					"mode":      mode,
+				},
+			})
 		}
 	}
 }
@@ -258,6 +343,12 @@ func (m *Manager) onClanRequestSent(acc model.Account, msg string) {
 		m.pushLeaderConfig(cl.LeaderAccountID, cl.ID, cfg.LeaderAcceptAll)
 	} else if cl.Mode == "manual_name" && !cfg.ManualWaitAccept {
 		_, _, _ = m.store.MutateClan(cl.ID, func(c *model.ClanTarget) bool {
+			for _, jid := range c.JoinedAccountIDs {
+				if jid == acc.ID {
+					return false
+				}
+			}
+			c.JoinedAccountIDs = append(c.JoinedAccountIDs, acc.ID)
 			c.JoinedCount++
 			if c.Quota > 0 && c.JoinedCount >= c.Quota {
 				c.Status = "done"
@@ -278,10 +369,16 @@ func (m *Manager) onClanJoined(acc model.Account, msg string) {
 	m.mu.Unlock()
 	m.addLog("LOOT", acc.Username, fmt.Sprintf("🏰 Clone đã VÀO BANG [%s] thành công!", clanName))
 
-	if acc.AssignedClanKey == "" {
+	if acc.AssignedClanKey == "" || strings.HasPrefix(acc.AssignedClanKey, "profclan:") {
 		return
 	}
 	updated, ok, _ := m.store.MutateClan(acc.AssignedClanKey, func(c *model.ClanTarget) bool {
+		for _, jid := range c.JoinedAccountIDs {
+			if jid == acc.ID {
+				return false
+			}
+		}
+		c.JoinedAccountIDs = append(c.JoinedAccountIDs, acc.ID)
 		c.JoinedCount++
 		c.CurrMember++
 		if (c.Quota > 0 && c.JoinedCount >= c.Quota) || (c.MaxMember > 0 && c.CurrMember >= c.MaxMember) {

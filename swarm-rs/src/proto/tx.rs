@@ -184,9 +184,17 @@ pub fn select_skill(skill_template_id: i16) -> Packet {
 }
 
 /// `Service.sendPlayerAttack(vMob, empty)` -> `cmd=54`.
+#[allow(dead_code)]
 pub fn attack_mob(mob_id: u8, cdir: i8) -> Packet {
-    let mut w = Writer::with_capacity(4);
-    w.write_u8(mob_id);
+    attack_mobs(&[mob_id], cdir)
+}
+
+/// `Service.sendPlayerAttack(vMob, empty)` -> `cmd=54` supporting multi-mob AOE (`maxFight > 1`).
+pub fn attack_mobs(mob_ids: &[u8], cdir: i8) -> Packet {
+    let mut w = Writer::with_capacity(mob_ids.len() + 2);
+    for &id in mob_ids {
+        w.write_u8(id);
+    }
     w.write_i8(cdir);
     pkt(54, w)
 }
@@ -283,6 +291,27 @@ pub fn sale_item(action: i8, item_type: i8, index: i16) -> Packet {
     w.write_i8(item_type);
     w.write_i16(index);
     pkt(7, w)
+}
+
+/// `Service.buyItem(type, id, qty)` -> `cmd=6` (`type=1` mua bằng ngọc tại Cửa hàng làng/Santa).
+pub fn buy_item(buy_type: i8, item_id: i16, qty: i16) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(buy_type);
+    w.write_i16(item_id);
+    if qty > 1 {
+        w.write_i16(qty);
+    }
+    pkt(6, w)
+}
+
+/// `Service.getFlag(action, flagType)` -> `cmd=-103` (`action=1`, `flagType`: `0`=tắt, `1..7`=cờ màu, `8`=cờ đen).
+pub fn get_flag(action: i8, flag_type: i8) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i8(action);
+    if action != 0 {
+        w.write_i8(flag_type);
+    }
+    pkt(-103, w)
 }
 
 pub fn return_town_from_dead() -> Packet {

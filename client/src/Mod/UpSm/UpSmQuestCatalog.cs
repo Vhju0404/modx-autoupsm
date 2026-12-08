@@ -60,8 +60,15 @@ namespace Mod.UpSm
 
             string sub = ModConfig.Fold(GetCurrentSubNameLower(me));
             if (sub.Length == 0) return false;
-            bool kill = sub.Contains("tieudiet") || sub.Contains("danhbai") || sub.Contains("thachdau") || sub.Contains("khieuchien");
-            return kill && fn.Length >= 3 && sub.Contains(fn);
+            bool kill = sub.Contains("tieudiet") || sub.Contains("danhbai") || sub.Contains("thachdau") || sub.Contains("khieuchien") || sub.Contains("ha");
+            if (!kill) return false;
+            if (fn.Length >= 3 && sub.Contains(fn)) return true;
+            return (sub.Contains("kuku") && fn.Contains("kuku"))
+                || ((sub.Contains("mapdaudinh") || sub.Contains("daudinh")) && (fn.Contains("mapdaudinh") || fn.Contains("daudinh")))
+                || (sub.Contains("rambo") && fn.Contains("rambo"))
+                || (sub.Contains("fide") && fn.Contains("fide"))
+                || ((sub.Contains("tieudoisatthu") || sub.Contains("so4") || sub.Contains("so3") || sub.Contains("so2") || sub.Contains("so1"))
+                    && (fn.Contains("so4") || fn.Contains("so3") || fn.Contains("so2") || fn.Contains("so1") || fn.Contains("tieudoitruong")));
         }
 
         public static bool IsPayPayEncounterStep(Task t, string subFold)
@@ -96,6 +103,10 @@ namespace Mod.UpSm
             if (subFold.Contains("quylao") || subFold.Contains("daokame")) return 5;
             if (subFold.Contains("daoguru")) return 13;
             if (subFold.Contains("vuavegeta")) return 20;
+            if (subFold.Contains("kuku") || subFold.Contains("thunglungnappa")) return 68;
+            if (subFold.Contains("mapdaudinh") || subFold.Contains("vucnappa")) return 69;
+            if (subFold.Contains("rambo") || subFold.Contains("nuinappa")) return 70;
+            if (subFold.Contains("nappa")) return 68;
             return -1;
         }
 
@@ -181,19 +192,28 @@ namespace Mod.UpSm
                 || f.Contains("nhapma", StringComparison.Ordinal);
         }
 
+        private static bool IsAvoidQuestMenuOption(string f)
+        {
+            if (f.Length == 0) return true;
+            if (f == "dong" || f == "khong" || f == "donglai" || f == "dongmenu" || f == "dongcua"
+                || f.StartsWith("khongdong", StringComparison.Ordinal) || f.Contains("khongcamon", StringComparison.Ordinal))
+                return true;
+            string[] avoid = { "tuchoi", "huy", "cuahang", "shop", "nap", "matkhau", "xoa", "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh", "giaitan", "nhiemvukol", "kol", "nhiemvubang", "conghien", "tanghoptra", "doidiem", "kiemtralai", "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
+            return ContainsAny(f, avoid);
+        }
+
         public static int ChooseQuestMenuIndex(MyVector items)
         {
-            string[] prio = { "thachdau", "tapluyen", "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh", "thuhoach", "baisu", "gianhap", "dongy", "ok", "noichuyen", "tieptuc", "hoc" };
+            string[] prio = { "thachdau", "tapluyen", "truyentranh", "duatruyen", "giaotruyen", "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh", "thuhoach", "baisu", "gianhap", "dongy", "ok", "noichuyen", "tieptuc", "hoc" };
             string[] promo = { "goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
-            string[] decline = { "tuchoi", "khong", "dong", "boqua", "huy" };
-            string[] avoid = { "tuchoi", "khong", "dong", "huy", "cuahang", "shop", "nap", "matkhau", "xoa", "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh", "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
+            string[] decline = { "tuchoi", "khong", "boqua", "huy" };
             for (int p = 0; p < prio.Length; p++)
             {
                 for (int i = 0; i < items.size(); i++)
                 {
                     Command c = items.elementAt(i) as Command;
                     string f = ModConfig.Fold(GameOps.GetCommandText(c));
-                    if (f.Length == 0 || ContainsAny(f, avoid)) continue;
+                    if (IsAvoidQuestMenuOption(f)) continue;
                     if (f.Contains(prio[p], StringComparison.Ordinal)) return i;
                 }
             }
@@ -204,14 +224,14 @@ namespace Mod.UpSm
                 string f = ModConfig.Fold(GameOps.GetCommandText(items.elementAt(i) as Command));
                 if (f.Length == 0) continue;
                 if (ContainsAny(f, promo)) hasPromo = true;
-                if (declineIdx < 0 && ContainsAny(f, decline)) declineIdx = i;
+                if (declineIdx < 0 && (f == "dong" || ContainsAny(f, decline))) declineIdx = i;
             }
             if (hasPromo && declineIdx >= 0) return declineIdx;
             for (int i = 0; i < items.size(); i++)
             {
                 Command c = items.elementAt(i) as Command;
                 string f = ModConfig.Fold(GameOps.GetCommandText(c));
-                if (f.Length > 0 && !ContainsAny(f, avoid)) return i;
+                if (!IsAvoidQuestMenuOption(f)) return i;
             }
             return declineIdx >= 0 ? declineIdx : 0;
         }

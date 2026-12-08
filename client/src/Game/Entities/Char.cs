@@ -2449,7 +2449,7 @@ public class Char : IMapObject
 						InfoDlg.showWait();
 						return;
 					}
-					if (statusMe != 4 && Res.abs(cx - cxSend) + Res.abs(cy - cySend) >= 70 && cy - cySend <= 0 && me)
+					if (statusMe != 4 && !Mod.Core.GameOps.IsPhysicsSuspended() && Res.abs(cx - cxSend) + Res.abs(cy - cySend) >= 70 && cy - cySend <= 0 && me)
 					{
 						Service.gI().charMove();
 					}
@@ -2775,6 +2775,13 @@ public class Char : IMapObject
 						}
 					}
 				}
+				if (me && !isDie && statusMe != 16 && Mod.Core.GameOps.IsPhysicsSuspended())
+				{
+					cvx = 0;
+					cvy = 0;
+					cf = 0;
+				}
+				else
 				switch (statusMe)
 				{
 				case 1:
@@ -3326,14 +3333,15 @@ public class Char : IMapObject
 
 	public void setResetPoint(int x, int y)
 	{
+		Mod.Core.GameOps.NotifyResetPoint();
 		InfoDlg.hide();
 		currentMovePoint = null;
+		ischangingMap = false;
+		isLockKey = false;
 		int num = cx - x;
 		if (cy - y == 0)
 		{
 			cx = x;
-			ischangingMap = false;
-			isLockKey = false;
 			return;
 		}
 		statusMe = 16;
@@ -5353,6 +5361,16 @@ public class Char : IMapObject
 		cvy = 0;
 	}
 
+	public void PlayVisualAttackAnim(int skillId)
+	{
+		if (GameScr.sks == null || skillId < 0 || skillId >= GameScr.sks.Length) return;
+		SkillPaint sp = GameScr.sks[skillId];
+		if (sp == null) return;
+		hasSendAttack = true;
+		int st = TileMap.tileTypeAt(cx, cy, TileMap.T_TOP) ? 0 : 1;
+		setAutoSkillPaint(sp, st);
+	}
+
 	public SkillInfoPaint[] skillInfoPaint()
 	{
 		if (skillPaint == null)
@@ -5514,7 +5532,11 @@ public class Char : IMapObject
 
 	public virtual void paint(mGraphics g)
 	{
-		if (isHide || (this != myCharz() && !ModKit.EcoRender.DrawOtherCharacters))
+		if (isHide || (this != myCharz() && charID >= 0 && !ModKit.EcoRender.DrawOtherCharacters))
+		{
+			return;
+		}
+		if (this == myCharz() && !ModKit.EcoRender.ShowSelfChar)
 		{
 			return;
 		}

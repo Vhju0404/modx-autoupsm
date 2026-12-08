@@ -27,6 +27,10 @@ impl HitWatchdog {
     pub const BLACKLIST_MS: i64 = 20_000;
     pub const SWITCH_ZONE_SKIPS: u32 = 2;
 
+    pub fn whiff_hits(&self) -> u32 {
+        self.whiff_hits
+    }
+
     pub fn reset(&mut self) {
         self.blacklist_until.clear();
         self.tracked_mob_id = None;

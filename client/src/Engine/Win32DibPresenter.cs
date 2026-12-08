@@ -40,8 +40,7 @@ internal sealed class Win32DibPresenter : IDisposable
         if (Pixels == IntPtr.Zero || targetDc == IntPtr.Zero) return false;
         if (destW <= 0 || destH <= 0 || (destW == Width && destH == Height))
             return BitBlt(targetDc, 0, 0, Width, Height, dc, 0, 0, 0x00cc0020);
-        SetStretchBltMode(targetDc, 4);
-        SetBrushOrgEx(targetDc, 0, 0, IntPtr.Zero);
+        SetStretchBltMode(targetDc, 3);
         return StretchBlt(targetDc, 0, 0, destW, destH, dc, 0, 0, Width, Height, 0x00cc0020);
     }
     internal bool BeginCpuAccess()

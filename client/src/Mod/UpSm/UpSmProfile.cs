@@ -31,6 +31,7 @@ namespace Mod.UpSm
         public bool AutoUpgradePeaLv2 = false;
         public bool AutoJoinClan = false;
         public string TargetClanName = "";
+        public int MaxClonesPerClan = 3;
 
         public int DefaultMapTD = 1;
         public int DefaultMapNM = 8;
@@ -49,6 +50,7 @@ namespace Mod.UpSm
         public int AutoBeanMP = 20;
         public int AutoPurpleGrape = 10;
         public bool AutoAskClanBean = true;
+        public int AutoFlagType = 0; // 0=Tắt, 1..7=Cờ màu (+5% TNSM), 8=Cờ Đen (+10% TNSM)
 
         public bool AutoUpPotential = true;
         public string PotentialMode = "default_400_sd";
@@ -85,7 +87,7 @@ namespace Mod.UpSm
 
         public long GetEffectiveTargetPower()
         {
-            if (MilestoneMode == "moc_1_karin" || MilestoneMode == "moc_2_clan")
+            if (MilestoneMode == "moc_1_karin" || MilestoneMode == "moc_2_clan" || MilestoneMode == "moc_nappa")
                 return TargetPower > 0 ? TargetPower : 0L;
             return TargetPower > 0 ? TargetPower : 1500000L;
         }
@@ -94,6 +96,7 @@ namespace Mod.UpSm
         {
             if (MilestoneMode == "moc_1_karin") return TargetTaskID > 0 ? TargetTaskID : 10;
             if (MilestoneMode == "moc_2_clan") return TargetTaskID > 0 ? TargetTaskID : 12;
+            if (MilestoneMode == "moc_nappa") return TargetTaskID > 0 ? TargetTaskID : 22;
             return DoMainQuest && TargetTaskID > 0 ? TargetTaskID : 0;
         }
 
@@ -104,6 +107,8 @@ namespace Mod.UpSm
                 return effPow > 0 ? $"Moc 1: NV Than Meo / {FormatNumber(effPow)}" : "Moc 1: NV Than Meo";
             if (MilestoneMode == "moc_2_clan")
                 return effPow > 0 ? $"Moc 2: Vao 1 Bang / {FormatNumber(effPow)}" : "Moc 2: NV Vao 1 Bang";
+            if (MilestoneMode == "moc_nappa")
+                return effPow > 0 ? $"Moc Nappa: NV#{GetEffectiveTargetTaskId()} / {FormatNumber(effPow)}" : $"Moc Nappa: NV#{GetEffectiveTargetTaskId()}";
             if (MilestoneMode == "moc_3_1m5")
                 return $"Moc 3: Train {FormatNumber(effPow)} SM";
             return $"Moc: {FormatNumber(effPow)} SM";
@@ -149,6 +154,7 @@ namespace Mod.UpSm
             p.AutoUpgradePeaLv2 = GetBool(el, "auto_upgrade_pea_lv2", p.AutoUpgradePeaLv2);
             p.AutoJoinClan = GetBool(el, "auto_join_clan", p.AutoJoinClan);
             p.TargetClanName = GetStr(el, "target_clan_name", p.TargetClanName);
+            p.MaxClonesPerClan = System.Math.Clamp(GetInt(el, "max_clones_per_clan", p.MaxClonesPerClan), 1, 20);
 
             p.DefaultMapTD = GetInt(el, "default_map_td", p.DefaultMapTD);
             p.DefaultMapNM = GetInt(el, "default_map_nm", p.DefaultMapNM);
@@ -167,6 +173,7 @@ namespace Mod.UpSm
             p.AutoBeanMP = GetInt(el, "auto_bean_mp", p.AutoBeanMP);
             p.AutoPurpleGrape = GetInt(el, "auto_purple_grape", p.AutoPurpleGrape);
             p.AutoAskClanBean = GetBool(el, "auto_ask_clan_bean", p.AutoAskClanBean);
+            p.AutoFlagType = System.Math.Clamp(GetInt(el, "auto_flag_type", p.AutoFlagType), 0, 8);
 
             p.AutoUpPotential = GetBool(el, "auto_up_potential", p.AutoUpPotential);
             p.PotentialMode = GetStr(el, "potential_mode", p.PotentialMode);
@@ -189,7 +196,7 @@ namespace Mod.UpSm
 
             p.GameSpeed = System.Math.Clamp(GetDouble(el, "game_speed", p.GameSpeed), 1.0, 4.0);
             p.CharSpeed = System.Math.Clamp(GetInt(el, "char_speed", p.CharSpeed), 4, 12);
-            p.TargetFPS = System.Math.Clamp(GetInt(el, "target_fps", p.TargetFPS), 10, 60);
+            p.TargetFPS = System.Math.Clamp(GetInt(el, "target_fps", p.TargetFPS), 6, 60);
             p.BlackScreenVPS = GetBool(el, "black_screen_vps", p.BlackScreenVPS);
             p.ShowMobGraphics = GetBool(el, "show_mob_graphics", p.ShowMobGraphics);
             p.ShowCharGraphics = GetBool(el, "show_char_graphics", p.ShowCharGraphics);

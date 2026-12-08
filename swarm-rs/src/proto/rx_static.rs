@@ -40,13 +40,16 @@ pub fn parse_update_map(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Re
         let _b = rd.read_i16()?;
         let _l = rd.read_i16()?;
         let n_menu = rd.read_u8()? as usize;
+        let mut menus = Vec::with_capacity(n_menu);
         for _ in 0..n_menu {
             let n_opt = rd.read_u8()? as usize;
+            let mut row = Vec::with_capacity(n_opt);
             for _ in 0..n_opt {
-                let _ = rd.read_utf()?;
+                row.push(rd.read_utf()?);
             }
+            menus.push(row);
         }
-        npcs.insert(id as i8, NpcTemplateMeta { id: id as i8, name });
+        npcs.insert(id as i8, NpcTemplateMeta { id: id as i8, name, menus });
     }
     let n_mob = rd.read_u16()? as usize;
     let mut mobs = HashMap::with_capacity(n_mob);
@@ -106,7 +109,7 @@ pub fn parse_update_skill(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::
                 let cooldown_ms = rd.read_i32()?;
                 let dx = rd.read_i16()?;
                 let dy = rd.read_i16()?;
-                let _mf = rd.read_i8()?;
+                let max_fight = rd.read_i8()?;
                 let damage = rd.read_i16()?;
                 let _price = rd.read_i16()?;
                 let _more = rd.read_utf()?;
@@ -122,6 +125,7 @@ pub fn parse_update_skill(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::
                         cooldown_ms,
                         dx,
                         dy,
+                        max_fight,
                         damage,
                     },
                 );

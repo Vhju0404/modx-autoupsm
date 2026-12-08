@@ -96,6 +96,26 @@ impl ClanCoordinator {
         self.clone_feedback_sent = false;
     }
 
+    pub fn apply_pipeline_sync(&mut self, clan_id: i32, clan_name: &str, mode: &str) {
+        let m = mode.trim();
+        self.clan_join_mode = m.to_string();
+        if m.is_empty() || m == "pipeline_wait" {
+            self.assigned_clan_id = 0;
+            self.assigned_clan_name.clear();
+        } else {
+            self.assigned_clan_id = clan_id;
+            self.assigned_clan_name = clan_name.trim().to_string();
+        }
+        self.clone_last_ready_ms = 0;
+        self.clone_req_sent = false;
+        self.clone_last_req_ms = 0;
+        self.clone_last_search_ms = 0;
+        self.clone_search_attempts = 0;
+        self.clone_send_only_done = false;
+        self.clone_feedback_full = false;
+        self.clone_feedback_sent = false;
+    }
+
     pub fn apply_leader_config(&mut self, accept_all: bool, allowed: Vec<String>) {
         self.leader_accept_all = accept_all;
         self.leader_allowed_chars.clear();
@@ -111,21 +131,28 @@ impl ClanCoordinator {
         if !self.is_clone_pipeline_active() {
             return;
         }
+        let searching = self.assigned_clan_id <= 0 && !self.assigned_clan_name.is_empty() && self.clone_search_attempts > 0;
+        if !self.clone_req_sent && !searching {
+            return;
+        }
         let f = fold_vi(text);
-        if f.contains("banghoidaday")
-            || f.contains("dadu")
-            || f.contains("bangday")
-            || f.contains("thanhvienday")
-            || (f.contains("bang") && f.contains("day"))
+        if self.clone_req_sent
+            && (f.contains("banghoidaday")
+                || f.contains("bangday")
+                || f.contains("thanhvienday")
+                || f.contains("daduthanhvien")
+                || f.contains("banghoidadu")
+                || f.contains("sothanhvientoida"))
         {
             self.clone_feedback_full = true;
-        } else if f.contains("daguiyeucau")
-            || f.contains("daxinvao")
-            || f.contains("chobangchu")
-            || f.contains("xinvàobang")
+        } else if self.clone_req_sent
+            && (f.contains("daguiyeucau")
+                || f.contains("daxinvao")
+                || f.contains("chobangchu")
+                || f.contains("xinvaobang"))
         {
             self.clone_feedback_sent = true;
-        } else if f.contains("khongtimthaybang") || f.contains("bangkhongtontai") {
+        } else if searching && (f.contains("khongtimthaybang") || f.contains("bangkhongtontai")) {
             self.clone_search_attempts = 99;
         }
     }
@@ -446,5 +473,21 @@ mod tests {
         out.clear();
         assert!(cc.tick_clone(&st, 7000, &mut out, &mut evs).is_none());
         assert!(cc.is_clone_pipeline_done(&st));
+    }
+
+    #[test]
+    fn notice_guard_blocks_false_full_and_pipeline_sync_disables_cleanly() {
+        let mut cc = ClanCoordinator::default();
+        cc.configure("clone", 77, "BangVip", "wait_accept");
+        // Before sending join request, generic "Đã đủ..." notice must NOT flag clan_full
+        cc.on_server_notice("Bạn đã đủ tiềm năng để nâng cấp");
+        assert!(!cc.clone_feedback_full);
+        cc.on_server_notice("Bảng xếp hạng hôm nay đầy rồi");
+        assert!(!cc.clone_feedback_full);
+
+        // Toggle pipeline OFF mid-run -> clears clan_join_mode cleanly
+        cc.apply_pipeline_sync(0, "", "");
+        assert!(!cc.is_clone_pipeline_active());
+        assert!(cc.is_clone_pipeline_done(&SessionState::default()));
     }
 }

@@ -26,6 +26,32 @@ public sealed class GameRuntime
         host.OnQuit = application.Quit;
     }
 
+    public static int ComputeEffectiveRenderFps(int configuredFps, bool isFocused, bool isBlackout, bool managedMode)
+    {
+        if (isBlackout)
+            return System.Math.Clamp(System.Math.Min(configuredFps, 8), 4, 10);
+        if (isFocused)
+            return System.Math.Clamp(System.Math.Max(configuredFps, 30), 20, 60);
+        if (managedMode)
+            return System.Math.Clamp(configuredFps, 6, 12);
+        return System.Math.Clamp(configuredFps, 10, 60);
+    }
+
+    public static int ComputeLogicTickMs(bool active, bool inWorld, bool isFocused, bool managedMode,
+        double configuredSpeed, bool changingOrAir, bool routerBusy, int ecoHiddenTickMs)
+    {
+        double spd = inWorld ? System.Math.Clamp(configuredSpeed, 1.0, 4.0) : 1.0;
+        if (inWorld && (changingOrAir || (managedMode && !isFocused)))
+            spd = 1.0;
+        else if (inWorld && routerBusy)
+            spd = System.Math.Min(spd, 1.5);
+        if (!active)
+            return System.Math.Max(14, (int)System.Math.Round(ecoHiddenTickMs / System.Math.Min(spd, 2.5)));
+        if (managedMode && !isFocused && inWorld && !changingOrAir)
+            return 40; // 25 Hz: đủ nhanh cho ActionGate 140ms / Combat 415ms, cắt 55% CPU cho tab nền đang mở lưới
+        return System.Math.Max(6, (int)System.Math.Round(NormalTickMilliseconds / spd));
+    }
+
     public int Run(int maxFrames, string screenshotPath, int windowWidth, int windowHeight, string frameMetricsPath = null, string memoryMetricsPath = null)
     {
         using MemoryMetrics memoryMetrics = memoryMetricsPath == null ? null : new MemoryMetrics(memoryMetricsPath);
@@ -48,7 +74,7 @@ public sealed class GameRuntime
         Session_ME2.Diagnostics = metrics;
         Stopwatch clock = Stopwatch.StartNew();
         long nextTick = 0;
-        long lastRenderAt = 0;
+        long nextRenderAt = 0;
         int tick = 0;
 		int lastPresentedTick = -4;
 		bool previousStaticDataGate = false;
@@ -63,11 +89,18 @@ public sealed class GameRuntime
                     break;
 
                 bool active = PresentationState.Active;
+                bool focused = active && host.IsFocused;
+                ModKit.EcoRender.IsWindowFocused = focused;
                 bool inWorld = GameCanvas.currentScreen == GameScr.instance && !Char.isLoadingMap;
-                double spd = inWorld ? System.Math.Clamp(ModKit.ModConfig.GameSpeed, 1.0, 4.0) : 1.0;
-                int normalTickMs = System.Math.Max(6, (int)System.Math.Round(NormalTickMilliseconds / spd));
-                int hiddenTickMs = System.Math.Max(14, (int)System.Math.Round(ModKit.ModConfig.EcoHiddenTickMs / System.Math.Min(spd, 2.5)));
-                int currentTickMs = active ? normalTickMs : hiddenTickMs;
+                bool changingOrAir = inWorld && (Char.ischangingMap || TileMap.isInAirMap());
+                bool routerBusy = inWorld && Mod.Core.MapRouter.Instance.IsBusy;
+                int currentTickMs = ComputeLogicTickMs(active, inWorld, focused, ModKit.ModConfig.ManagedMode,
+                    ModKit.ModConfig.GameSpeed, changingOrAir, routerBusy, ModKit.ModConfig.EcoHiddenTickMs);
+                double spd = (inWorld && !changingOrAir && !(ModKit.ModConfig.ManagedMode && !focused))
+                    ? System.Math.Clamp(ModKit.ModConfig.GameSpeed, 1.0, 4.0) : 1.0;
+
+                int effFps = ComputeEffectiveRenderFps(ModKit.ModConfig.TargetFps, focused, ModKit.EcoRender.IsBlackout, ModKit.ModConfig.ManagedMode);
+                int renderGapMs = System.Math.Max(16, 1000 / effFps);
 
                 long now = clock.ElapsedMilliseconds;
                 if (now < nextTick)
@@ -83,7 +116,7 @@ public sealed class GameRuntime
 
                 int steps = 0;
                 int maxSteps = active
-                    ? System.Math.Clamp((int)System.Math.Ceiling(spd) + 1, 2, 5)
+                    ? System.Math.Clamp((int)System.Math.Ceiling(spd) + 1, 2, 4)
                     : System.Math.Clamp((int)System.Math.Ceiling(System.Math.Min(spd, 2.5)), 1, 3);
                 long updateStart = metrics == null ? 0 : Stopwatch.GetTimestamp();
                 while (nextTick <= now && steps < maxSteps && !host.QuitRequested && application.IsRunning)
@@ -98,7 +131,7 @@ public sealed class GameRuntime
                     nextTick += currentTickMs;
                     steps++;
                 }
-				if (active)
+				if (active && steps > 0)
 					host.AudioEngine?.Update();
 
 				bool staticDataGate = GameCanvas.currentScreen == GameCanvas.serverScreen &&
@@ -107,16 +140,16 @@ public sealed class GameRuntime
 					!GameCanvas.menu.showMenu && GameCanvas.panel?.isShow != true &&
 					ChatPopup.currChatPopup == null && ChatPopup.serverChatPopUp == null &&
 					!GameCanvas.isWait();
-				int targetFps = System.Math.Clamp(ModKit.ModConfig.TargetFps, 10, 60);
-				bool fpsDue = targetFps >= 60;
-				if (!fpsDue)
-				{
-					int renderGapMs = System.Math.Max(16, 1000 / targetFps);
-					fpsDue = (now - lastRenderAt >= renderGapMs) || host.HasPendingVisualEvent;
-				}
+				now = clock.ElapsedMilliseconds;
+				bool fpsDue = (effFps >= 60) || (now >= nextRenderAt) || host.HasPendingVisualEvent;
 				bool drawFrame = PresentationState.Active && fpsDue && (!staticDataGate || !previousStaticDataGate ||
 					host.HasPendingVisualEvent || tick - lastPresentedTick >= 4);
-				if (drawFrame) lastRenderAt = now;
+				if (fpsDue)
+				{
+					nextRenderAt = (nextRenderAt == 0 || now - nextRenderAt > renderGapMs * 2L)
+						? now + renderGapMs
+						: nextRenderAt + renderGapMs;
+				}
 				previousStaticDataGate = staticDataGate;
 				long renderStart = metrics == null ? 0 : Stopwatch.GetTimestamp();
 				if (drawFrame && !Win32Host.Empty)

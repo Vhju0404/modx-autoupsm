@@ -261,16 +261,24 @@ func (a *App) ExportGuestUsers(req ExportGuestUsersRequest) (ExportGuestUsersRes
 		}
 		sv := svByID[acc.ServerID]
 
+		isGuestAcc := acc.IsGuestUser || (acc.Password == "" && strings.HasPrefix(strings.ToLower(acc.Username), "user"))
+		exportPass := acc.Password
+		loginType := 0
+		if isGuestAcc {
+			exportPass = ""
+			loginType = 1
+		}
+
 		switch format {
 		case "user_only":
 			lines = append(lines, acc.Username)
 		case "full_pipe":
-			lines = append(lines, fmt.Sprintf("%s||%s|%s|%s|NV:%d|SM:%d|%s", acc.Username, acc.ServerID, charName, planet, tid, pow, stTag))
+			lines = append(lines, fmt.Sprintf("%s|%s|%s|%s|%s|NV:%d|SM:%d|%s", acc.Username, exportPass, acc.ServerID, charName, planet, tid, pow, stTag))
 		case "json":
 			jsonItems = append(jsonItems, guestExportJSONItem{
 				Username:   acc.Username,
-				Password:   "",
-				LoginType:  1,
+				Password:   exportPass,
+				LoginType:  loginType,
 				ServerID:   acc.ServerID,
 				ServerName: r.ServerName,
 				Host:       sv.Host,
@@ -282,8 +290,8 @@ func (a *App) ExportGuestUsers(req ExportGuestUsersRequest) (ExportGuestUsersRes
 				Done:       acc.Done,
 				Tag:        acc.Tag,
 			})
-		default: // "std_pipe" -> User||sv7
-			lines = append(lines, fmt.Sprintf("%s||%s", acc.Username, acc.ServerID))
+		default: // "std_pipe" -> User||sv7 (guest) hoặc user|pass|sv7 (acc thường)
+			lines = append(lines, fmt.Sprintf("%s|%s|%s", acc.Username, exportPass, acc.ServerID))
 		}
 	}
 

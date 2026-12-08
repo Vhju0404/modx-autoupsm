@@ -79,21 +79,23 @@ namespace Mod.UpSm
             return false;
         }
 
-        /// <summary>Thang bãi train Sức Mạnh động 3 hành tinh x 7 bậc (thuần logic, DST-testable).</summary>
+        /// <summary>Thang bãi train Sức Mạnh động 3 hành tinh x 9 bậc (từ Mộc nhân tới 20K HP &amp; Nappa 68).</summary>
         public static int SelectDynamicPowerMap(int gender, long power, int taskId, int tierPenalty,
             Func<int, bool> isMapLocked = null)
         {
             int[] ladder = gender == 1
-                ? new[] { 7, 8, 9, 11, 12, 33, 34 }
-                : (gender == 2 ? new[] { 14, 15, 16, 17, 18, 37, 38 } : new[] { 0, 1, 2, 3, 4, 29, 30 });
-            int[] minTask = { 0, 2, 4, 7, 8, 9, 15 };
+                ? new[] { 7, 8, 9, 11, 12, 33, 34, 10, 68 }
+                : (gender == 2 ? new[] { 14, 15, 16, 17, 18, 37, 38, 19, 68 } : new[] { 0, 1, 2, 3, 4, 29, 30, 6, 68 });
+            int[] minTask = { 0, 2, 4, 7, 8, 9, 15, 17, 21 };
 
             int tier = power < 1600L ? 0
                 : power < 12000L ? 1
                 : power < 45000L ? 2
                 : power < 135000L ? 3
                 : power < 290000L ? 4
-                : power < 950000L ? 5 : 6;
+                : power < 950000L ? 5
+                : power < 2500000L ? 6
+                : power < 7000000L ? 7 : 8;
 
             tier = System.Math.Max(0, tier - System.Math.Max(0, tierPenalty));
             if (power >= 1600L && tier == 0 && taskId >= 2) tier = 1;
@@ -336,7 +338,16 @@ namespace Mod.UpSm
                     || fn.Contains("odo") || fn.Contains("virut") || fn.Contains("virus")
                     || fn.Contains("broly") || fn.Contains("kuku") || fn.Contains("rambo")
                     || fn.Contains("fide") || fn.Contains("xen") || fn.Contains("android") || fn.Contains("cooler"))
+                {
+                    // Trên Đảo Kamê (5) / Đảo Guru (13) / Vách núi đen (20) khi làm NV#11 gặp sư phụ, chỉ né Broly áp sát <= 220px
+                    if (me.ctaskId == 11 && (m == 5 || m == 13 || m == 20))
+                    {
+                        bool menuOpen = GameCanvas.menu != null && GameCanvas.menu.showMenu;
+                        int dBoss = System.Math.Abs(me.cx - ch.cx) + System.Math.Abs(me.cy - ch.cy);
+                        if (menuOpen || dBoss > 220) continue;
+                    }
                     return ch;
+                }
             }
             return null;
         }

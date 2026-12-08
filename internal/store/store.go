@@ -316,12 +316,43 @@ func (s *Store) DeleteAccounts(ids []string) error {
 		_ = os.Remove(filepath.Join(s.RuntimeDir(), fmt.Sprintf("profile_%s.json", id)))
 	}
 	kept := make([]model.Account, 0, len(s.Accounts))
+	releaseByClan := make(map[string][]string)
 	for _, a := range s.Accounts {
 		if !del[a.ID] {
 			kept = append(kept, a)
+		} else if a.AssignedClanKey != "" {
+			releaseByClan[a.AssignedClanKey] = append(releaseByClan[a.AssignedClanKey], a.ID)
 		}
 	}
 	s.Accounts = kept
+
+	if len(releaseByClan) > 0 && len(s.Clans) > 0 {
+		clanDirty := false
+		for i := range s.Clans {
+			c := &s.Clans[i]
+			relIDs, ok := releaseByClan[c.ID]
+			if !ok {
+				continue
+			}
+			joinedSet := make(map[string]bool, len(c.JoinedAccountIDs))
+			for _, jid := range c.JoinedAccountIDs {
+				joinedSet[jid] = true
+			}
+			for _, aid := range relIDs {
+				if !joinedSet[aid] && c.AssignedCount > c.JoinedCount && c.AssignedCount > 0 {
+					c.AssignedCount--
+					clanDirty = true
+				}
+			}
+			if c.Status == "accepting" && c.AssignedCount <= c.JoinedCount {
+				c.Status = "ready"
+				clanDirty = true
+			}
+		}
+		if clanDirty {
+			_ = writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
+		}
+	}
 
 	// Dọn luôn lịch sử loot của các acc vừa xóa để Kho SKH & tổng quan đồng bộ 100%
 	if len(s.LootHistory) > 0 {

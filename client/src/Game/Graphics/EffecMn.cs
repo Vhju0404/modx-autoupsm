@@ -4,7 +4,7 @@ public class EffecMn
 
 	public static void addEff(Effect me)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		vEff.addElement(me);
 	}
 

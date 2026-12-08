@@ -42,5 +42,8 @@ func PresetSKHMaps() []MapPreset {
 		{ID: 36, Name: "36 — Rừng đá (Phi long mẹ · XD)", Planet: "XD"},
 		{ID: 37, Name: "37 — Thung lũng Đen (Quái 6K HP · XD)", Planet: "XD"},
 		{ID: 38, Name: "38 — Bờ vực Đen (Quái 24K HP · XD)", Planet: "XD"},
+		{ID: 68, Name: "68 — Thung lũng Nappa (Kuku · Nappa)", Planet: "ALL"},
+		{ID: 69, Name: "69 — Vực Nappa (Mập Đầu Đinh · Nappa)", Planet: "ALL"},
+		{ID: 70, Name: "70 — Núi Nappa (Rambo · Nappa)", Planet: "ALL"},
 	}
 }

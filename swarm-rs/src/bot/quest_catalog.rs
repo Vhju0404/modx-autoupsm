@@ -50,8 +50,20 @@ pub fn is_current_quest_target_boss(ch: &OtherCharState, st: &SessionState) -> b
     if sub.is_empty() {
         return false;
     }
-    let kill = ["tieudiet", "danhbai", "thachdau", "khieuchien"].iter().any(|k| sub.contains(k));
-    kill && fnm.len() >= 3 && sub.contains(&fnm)
+    let kill = ["tieudiet", "danhbai", "thachdau", "khieuchien", "ha"].iter().any(|k| sub.contains(k));
+    if !kill {
+        return false;
+    }
+    if fnm.len() >= 3 && sub.contains(&fnm) {
+        return true;
+    }
+    // Nappa & Fide boss quest matching (Kuku / Mập Đầu Đinh / Rambo / Tiểu Đội Sát Thủ / Fide)
+    (sub.contains("kuku") && fnm.contains("kuku"))
+        || ((sub.contains("mapdaudinh") || sub.contains("daudinh")) && (fnm.contains("mapdaudinh") || fnm.contains("daudinh")))
+        || (sub.contains("rambo") && fnm.contains("rambo"))
+        || (sub.contains("fide") && fnm.contains("fide"))
+        || ((sub.contains("tieudoisatthu") || sub.contains("so4") || sub.contains("so3") || sub.contains("so2") || sub.contains("so1"))
+            && ["so4", "so3", "so2", "so1", "tieudoitruong"].iter().any(|k| fnm.contains(k)))
 }
 
 pub fn is_pay_pay_encounter_step(task_id: i16, index: i8, sub_fold: &str) -> bool {
@@ -204,6 +216,10 @@ pub fn resolve_effective_map_id(
     if sub_fold.contains("quylao") || sub_fold.contains("daokame") { return Some(5); }
     if sub_fold.contains("daoguru") { return Some(13); }
     if sub_fold.contains("vuavegeta") { return Some(20); }
+    if sub_fold.contains("kuku") || sub_fold.contains("thunglungnappa") { return Some(68); }
+    if sub_fold.contains("mapdaudinh") || sub_fold.contains("vucnappa") { return Some(69); }
+    if sub_fold.contains("rambo") || sub_fold.contains("nuinappa") { return Some(70); }
+    if sub_fold.contains("nappa") { return Some(68); }
     None
 }
 
@@ -233,22 +249,37 @@ pub fn is_giftcode_input_title(title: &str, first_field: &str) -> bool {
     ["matanthu", "tanthunro", "giftcode", "maqua", "nhapma"].iter().any(|k| f.contains(k))
 }
 
+fn is_avoid_quest_menu_option(f: &str) -> bool {
+    if f.is_empty() {
+        return true;
+    }
+    if matches!(f, "dong" | "khong" | "donglai" | "dongmenu" | "dongcua")
+        || f.starts_with("khongdong")
+        || f.contains("khongcamon")
+    {
+        return true;
+    }
+    const AVOID: &[&str] = &[
+        "tuchoi", "huy", "cuahang", "shop", "nap", "matkhau", "xoa",
+        "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh", "giaitan",
+        "nhiemvukol", "kol", "nhiemvubang", "conghien", "tanghoptra", "doidiem", "kiemtralai",
+        "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone",
+    ];
+    AVOID.iter().any(|a| f.contains(a))
+}
+
 pub fn choose_quest_menu_index(opts: &[String]) -> i8 {
     const PRIO: &[&str] = &[
-        "thachdau", "tapluyen", "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh",
+        "thachdau", "tapluyen", "truyentranh", "duatruyen", "giaotruyen",
+        "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh",
         "thuhoach", "baisu", "gianhap", "dongy", "ok", "noichuyen", "tieptuc", "hoc",
     ];
     const PROMO: &[&str] = &["goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone"];
-    const DECLINE: &[&str] = &["tuchoi", "khong", "dong", "boqua", "huy"];
-    const AVOID: &[&str] = &[
-        "tuchoi", "khong", "dong", "huy", "cuahang", "shop", "nap", "matkhau", "xoa",
-        "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh",
-        "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone",
-    ];
+    const DECLINE: &[&str] = &["tuchoi", "khong", "boqua", "huy"];
     for p in PRIO {
         for (i, o) in opts.iter().enumerate() {
             let f = fold_vi(o);
-            if f.is_empty() || AVOID.iter().any(|a| f.contains(a)) {
+            if is_avoid_quest_menu_option(&f) {
                 continue;
             }
             if f.contains(p) {
@@ -263,7 +294,7 @@ pub fn choose_quest_menu_index(opts: &[String]) -> i8 {
         if PROMO.iter().any(|p| f.contains(p)) {
             has_promo = true;
         }
-        if decline_idx.is_none() && DECLINE.iter().any(|d| f.contains(d)) {
+        if decline_idx.is_none() && (f == "dong" || DECLINE.iter().any(|d| f.contains(d))) {
             decline_idx = Some(i as i8);
         }
     }
@@ -274,9 +305,32 @@ pub fn choose_quest_menu_index(opts: &[String]) -> i8 {
     }
     for (i, o) in opts.iter().enumerate() {
         let f = fold_vi(o);
-        if !f.is_empty() && !AVOID.iter().any(|a| f.contains(a)) {
+        if !is_avoid_quest_menu_option(&f) {
             return i as i8;
         }
     }
     decline_idx.unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choose_quest_menu_never_blocks_dongy_with_dong() {
+        let opts = vec!["Từ chối".to_string(), "Đồng ý".to_string()];
+        assert_eq!(choose_quest_menu_index(&opts), 1);
+        let kame_truyen = vec!["Cửa hàng".to_string(), "Giao truyện tranh".to_string(), "Đóng".to_string()];
+        assert_eq!(choose_quest_menu_index(&kame_truyen), 1);
+        // Live sv7 Quy Lão Kame menu: must pick "Nói chuyện" (0), NEVER "Nhiệm vụ KOL" (2)!
+        let kame_live = vec![
+            "Nói\nchuyện".to_string(),
+            "Đổi điểm\nsự kiện\n[0]".to_string(),
+            "Nhiệm vụ\nKOL".to_string(),
+            "Tặng\nhộp trà".to_string(),
+            "Cống hiến WEB".to_string(),
+            "Kiểm tra lại\nbang hội".to_string(),
+        ];
+        assert_eq!(choose_quest_menu_index(&kame_live), 0);
+    }
 }

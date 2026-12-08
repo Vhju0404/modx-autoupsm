@@ -41,8 +41,62 @@ namespace Mod.UpSm
         private long sellQuotedAtMs;
         private long boxFullSentAtMs;
         private int totalHits;
+        private int lockedMobId = -1;
+        private int lastCombatMapId = -1;
+        private int lastCombatZoneId = -1;
+        private int lastSelectedSkillId = -1;
+        private long lastSkillSwitchAtMs;
+        private long lastCombatAttackAtMs;
+        private readonly List<(int x, int y)> clusterScratch = new List<(int x, int y)>(16);
         private readonly Queue<long> hitTimestamps = new Queue<long>(128);
         private readonly UpSmHitWatchdog hitWatchdog = new UpSmHitWatchdog();
+        private readonly Dictionary<int, long> lagLootSkipUntil = new Dictionary<int, long>(32);
+        private int lastLootPickId = -1;
+        private int lastLootPickTries;
+
+        /// <summary>Ngưỡng an toàn 55% sức đánh để chỉ hạ xuống đấm cơ bản khi chắc chắn kết liễu, tránh đánh hụt để quái còn 1 máu.</summary>
+        public static long EstimateConservativeHitDamage(long charDamFull, int skillDamagePct)
+        {
+            if (charDamFull <= 0) return 0;
+            long pct = skillDamagePct >= 50 ? skillDamagePct : 100;
+            return System.Math.Max(1L, (charDamFull * pct * 55L) / 10000L);
+        }
+
+        /// <summary>Hạng ưu tiên chọn mục tiêu mới: 0 = quái còn 1 HP, 1 = quái đã mất máu (vd dính AoE), 2 = quái đầy máu.</summary>
+        public static int GetMobPriorityTier(long mobHp, long mobMaxHp)
+        {
+            if (mobHp <= 1) return 0;
+            if (mobMaxHp > 0 && mobHp < mobMaxHp) return 1;
+            return 2;
+        }
+
+        /// <summary>
+        /// Bất biến chống bỏ quái 1 máu: giữ chặt lockedMobId chừng nào còn sống (KHÔNG đổi target trước gói chết của server);
+        /// chỉ khi lockedMobId chết/mất mới chọn quái mới theo thứ tự (tier 0: 1 HP -> tier 1: mất máu -> tier 2: gần nhất).
+        /// </summary>
+        public static int PickPreferredMobIndex(int curX, int curY, int lockedMobId,
+            int[] mobIds, long[] hps, long[] maxHps, int[] xs, int[] ys)
+        {
+            if (mobIds == null || mobIds.Length == 0) return -1;
+            int bestIdx = -1, bestTier = int.MaxValue, bestDist = int.MaxValue;
+            for (int i = 0; i < mobIds.Length; i++)
+            {
+                if (hps[i] <= 0) continue;
+                if (mobIds[i] == lockedMobId) return i;
+                int tier = GetMobPriorityTier(hps[i], maxHps[i]);
+                int d = System.Math.Abs(curX - xs[i]) + System.Math.Abs(curY - ys[i]);
+                if (tier < bestTier || (tier == bestTier && d < bestDist))
+                {
+                    bestTier = tier;
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        public static bool CanTdltStandStill(bool canAutoPlay, bool teleToMobTdlt, int mobTemplateId, int whiffHits, int dx, int dy, int rangeX, int rangeY)
+            => UpSmCombatHelper.CanTdltStandStill(canAutoPlay, teleToMobTdlt, mobTemplateId, whiffHits, dx, dy, rangeX, rangeY);
 
         public string TargetMobName { get; private set; } = "";
         public string ActiveSkillName { get; private set; } = "";
@@ -191,42 +245,56 @@ namespace Mod.UpSm
         /// Xử lý ngay lệnh đổi khu đang chờ (từ Né Boss, NV Kết bạn hoặc QLTK switch_zone) —
         /// chạy TRƯỚC các nhánh return sớm để không bao giờ bị nuốt lệnh đổi khu.
         /// </summary>
+        public static bool ShouldRunZoneWatchdog(int taskId, int mapId, int homeMapId, bool isTrainingMap)
+        {
+            if (taskId < 1) return false;
+            if (mapId == homeMapId || isTrainingMap || mapId == 46 || mapId == 47) return false;
+            return true;
+        }
+
         public bool ProcessPendingZoneSwitch(Char me, UpSmProfile prof, UpSmSurvival surv, long nowMs, Action<string, string> setStatus)
         {
-            if (me == null || prof == null || UpSmQuest.GetCurrentTaskId(me) < 2) return false;
-            if (TileMap.mapID == me.cgender + 21 || TileMap.isTrainingMap() || TileMap.mapID == 46 || TileMap.mapID == 47) return false;
+            if (me == null || prof == null) return false;
+            int tid = UpSmQuest.GetCurrentTaskId(me);
+            if (!ShouldRunZoneWatchdog(tid, TileMap.mapID, me.cgender + 21, TileMap.isTrainingMap())) return false;
 
             bool blacklisted = surv != null && surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs);
             if (pendingManualZone == int.MinValue && !blacklisted) return false;
-            return ExecuteZoneSwitchStep(prof, surv, "", -1, nowMs, setStatus);
+            return ExecuteZoneSwitchStep(me, prof, surv, "", -1, forcedSwitch: true, nowMs, setStatus);
         }
 
         public bool HandleZoneManagement(Char me, UpSmProfile prof, UpSmSurvival surv,
             string zoneMode, int fixedZoneId, long nowMs, Action<string, string> setStatus, Win32Host host, UpSmBridge bridge)
         {
-            if (me == null || prof == null || UpSmQuest.GetCurrentTaskId(me) < 2) return false;
-            if (TileMap.mapID == me.cgender + 21 || TileMap.isTrainingMap() || TileMap.mapID == 46 || TileMap.mapID == 47) return false;
+            if (me == null || prof == null) return false;
+            int tid = UpSmQuest.GetCurrentTaskId(me);
+            if (!ShouldRunZoneWatchdog(tid, TileMap.mapID, me.cgender + 21, TileMap.isTrainingMap())) return false;
 
-            // Watchdog không nhảy Tiềm năng -> restart mềm sau NoExpRestartSec
+            // Watchdog không nhảy Tiềm năng -> restart mềm sau NoExpRestartSec (áp dụng cả NV#1.0 Mộc nhân sau KYC 18+)
             int noExpSec = GetLastExpSec(nowMs);
-            if (prof.NoExpRestartSec > 30 && noExpSec >= prof.NoExpRestartSec)
+            int effectiveRestartSec = tid == 1 && prof.NoExpRestartSec > 30
+                ? System.Math.Min(90, prof.NoExpRestartSec)
+                : prof.NoExpRestartSec;
+            if (effectiveRestartSec > 30 && noExpSec >= effectiveRestartSec)
             {
                 bridge?.SendEvent("stuck", $"Không nhảy TN {noExpSec}s tại map {TileMap.mapID} K{TileMap.zoneID} -> thoát tab mở lại");
                 host?.RequestQuit();
                 return true;
             }
 
-            bool wantSwitch = pendingManualZone != int.MinValue
+            if (tid < 2 && pendingManualZone == int.MinValue) return false;
+
+            bool forcedSwitch = pendingManualZone != int.MinValue
                 || surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs)
                 || (zoneMode == "fixed" && fixedZoneId >= 0 && TileMap.zoneID != fixedZoneId)
-                || (prof.MaxPlayersInZone > 0 && CountOtherPlayers(me) > prof.MaxPlayersInZone)
                 || (prof.NoExpSwitchSec > 10 && noExpSec >= prof.NoExpSwitchSec);
+            bool crowded = UpSmCombatHelper.ShouldCrowdSwitchZone(prof.MaxPlayersInZone, CountOtherPlayers(me));
 
-            if (!wantSwitch) return false;
-            return ExecuteZoneSwitchStep(prof, surv, zoneMode, fixedZoneId, nowMs, setStatus);
+            if (!forcedSwitch && !crowded) return false;
+            return ExecuteZoneSwitchStep(me, prof, surv, zoneMode, fixedZoneId, forcedSwitch, nowMs, setStatus);
         }
 
-        private bool ExecuteZoneSwitchStep(UpSmProfile prof, UpSmSurvival surv, string zoneMode, int fixedZoneId, long nowMs, Action<string, string> setStatus)
+        private bool ExecuteZoneSwitchStep(Char me, UpSmProfile prof, UpSmSurvival surv, string zoneMode, int fixedZoneId, bool forcedSwitch, long nowMs, Action<string, string> setStatus)
         {
             if (pendingManualZone >= 0 && pendingManualZone == TileMap.zoneID)
             {
@@ -255,7 +323,8 @@ namespace Mod.UpSm
                 return true;
             }
 
-            int bestZone = PickSafeBestZone(prof.MaxPlayersInZone, surv, nowMs);
+            int curOthers = CountOtherPlayers(me);
+            int bestZone = PickSafeBestZone(prof.MaxPlayersInZone, curOthers, forcedSwitch, surv, nowMs);
             if (GameCanvas.panel != null && GameCanvas.panel.isShow && GameCanvas.panel.type == 3)
                 GameCanvas.panel.hide();
             pendingManualZone = int.MinValue;
@@ -266,79 +335,159 @@ namespace Mod.UpSm
                 setStatus?.Invoke("ZONE", $"Đổi sang khu vắng K{bestZone}");
                 return true;
             }
+            if (!forcedSwitch) lastZoneSwitchMs = nowMs + 8000L;
             return false;
         }
 
         public void TickCombat(Char me, UpSmProfile prof, UpSmQuest quest, long nowMs, Action<string, string> setStatus, string customLabel = null)
         {
             if (me == null || prof == null || GameOps.IsDead) return;
+            if (me.statusMe == 16 || GameOps.IsResetPointSettling(nowMs)) return;
+            if (GameScr.isAutoPlay) GameScr.isAutoPlay = false;
             if (!ControlLease.TryAcquire(LeaseName, LeaseTier.Task, 1500, nowMs)) return;
+            if (TileMap.mapID != lastCombatMapId || TileMap.zoneID != lastCombatZoneId)
+            {
+                lastCombatMapId = TileMap.mapID;
+                lastCombatZoneId = TileMap.zoneID;
+                lockedMobId = -1;
+                lastSelectedSkillId = -1;
+            }
             hitWatchdog.SyncLocation(TileMap.mapID, TileMap.zoneID);
 
-            if (prof.FreezeMobs && GameScr.vMob != null)
+            if (prof.FreezeMobs && GameScr.vMob != null && hitWatchdog.WhiffHits < 3)
             {
                 for (int i = 0; i < GameScr.vMob.size(); i++)
                 {
                     Mob m = GameScr.vMob.elementAt(i) as Mob;
-                    if (m != null && !m.isDie && m.hp > 0 && m.templateId != 0 && hitWatchdog.WhiffHits < UpSmHitWatchdog.ResyncWhiffThreshold)
+                    if (UpSmCombatHelper.IsMobAliveForCombat(m) && m.templateId != 0 && m.xFirst > 0 && m.yFirst > 0)
                     { m.x = m.xFirst; m.y = m.yFirst; }
                 }
             }
 
-            if (TryPickLootItem(me, prof, nowMs)) return;
+            // Nhặt đồ song song (ActionChannel.Item độc lập ActionChannel.Combat) — không ngắt nhịp đánh
+            TryPickLootItem(me, prof, nowMs);
 
             Mob target = PickTargetMob(me, quest, nowMs);
             if (target == null)
             {
+                lockedMobId = -1;
                 TargetMobName = "";
                 setStatus?.Invoke("FARM", customLabel ?? "Chờ quái hồi sinh...");
                 return;
             }
+            lockedMobId = target.mobId;
 
             TargetMobName = target.getTemplate()?.name ?? $"Mob#{target.templateId}";
-            Skill skill = SelectCombatSkill(me, prof);
-            if (skill != null)
+            long gameNowMs = mSystem.currentTimeMillis();
+            bool allowSwitch = nowMs - lastSkillSwitchAtMs >= UpSmCombatHelper.SkillSwitchCooldownMs;
+            Skill readySkill = UpSmCombatHelper.ChooseCombatSkill(
+                me, prof, target, gameNowMs, hitWatchdog.WhiffHits,
+                lastSelectedSkillId, allowSwitch, out Skill rangeSkill, out bool anyHasMp);
+            Skill refSkill = readySkill ?? rangeSkill ?? me.myskill;
+            if (refSkill?.template != null && !string.IsNullOrEmpty(refSkill.template.name))
+                ActiveSkillName = refSkill.template.name;
+            if (!anyHasMp)
             {
-                ActiveSkillName = skill.template?.name ?? "";
-                if (me.myskill != skill && ActionGate.TryPass(ActionChannel.Combat, nowMs))
-                {
-                    me.myskill = skill;
-                    Service.gI().selectSkill(skill.template.id);
-                }
+                setStatus?.Invoke("FARM", customLabel ?? "Hết KI chờ hồi lực...");
+                return;
             }
 
-            int rangeX = System.Math.Max(52, skill != null ? skill.dx : 60);
-            int rangeY = System.Math.Max(52, skill != null ? skill.dy : 60);
-            int dx = System.Math.Abs(me.cx - target.x);
-            int dy = System.Math.Abs(me.cy - target.y);
+            (int rangeX, int rangeY) = UpSmCombatHelper.EffectiveSkillRange(refSkill);
+            bool useAnchor = hitWatchdog.WhiffHits < 2;
+            int anchorX = (useAnchor && target.xFirst > 0) ? target.xFirst : target.x;
+            int anchorY = (useAnchor && target.yFirst > 0) ? target.yFirst : target.y;
+            int dx = System.Math.Abs(me.cx - anchorX);
+            int dy = System.Math.Abs(me.cy - anchorY);
 
-            if (dx > rangeX || dy > rangeY)
+            bool isFly = UpSmCombatHelper.IsFlyMob(target);
+            bool tdltActive = UpSmBuffAndFlag.IsTDLTActive();
+            bool tdltStandStill = CanTdltStandStill(tdltActive, prof.TeleToMobTDLT,
+                target.templateId, hitWatchdog.WhiffHits, dx, dy, rangeX, rangeY);
+
+            if (!tdltStandStill && (dx > rangeX || dy > rangeY))
             {
-                int dstX = target.x + (me.cx < target.x ? -24 : 24);
-                int floorY = GameOps.FindFloorY(dstX, target.y);
-                int dstY = ComputeApproachY(target.y, floorY, rangeY);
-                bool arrived = GameOps.MoveToward(dstX, dstY, 180, snapFloor: false);
-                if (dstY < floorY - 12) me.cvy = 0;
-                dx = System.Math.Abs(me.cx - target.x);
-                dy = System.Math.Abs(me.cy - target.y);
-                if (!arrived || dx > rangeX || dy > rangeY)
+                bool tdltBlink = tdltActive && !GameOps.IsTdltBlinkPaused(nowMs);
+                // TĐLT Zero-Chase: đứng im khi chiêu đang hồi; vừa hết hồi chiêu -> InstantBlinkTo 1 gói thẳng tâm quái/cụm + đập cùng tick!
+                if (tdltBlink && (readySkill == null || nowMs - lastCombatAttackAtMs < 290L))
+                {
+                    setStatus?.Invoke("FARM", customLabel ?? $"Đánh {TargetMobName} ({target.hp} HP)");
+                    return;
+                }
+                int standX = ((tdltBlink && hitWatchdog.WhiffHits >= 1) || isFly)
+                    ? anchorX
+                    : ComputeClusterStandXForMob(target, anchorX, anchorY, rangeX, rangeY, quest, nowMs);
+                int floorY = GameOps.FindFloorY(standX, anchorY);
+                int standY = UpSmCombatHelper.ComputeCombatStandY(anchorY, floorY, isFly);
+                bool snapFloor = !isFly && standY == floorY;
+                if (tdltBlink)
+                    GameOps.InstantBlinkTo(standX, standY, snapFloor: snapFloor);
+                else
+                    GameOps.TeleportTo(standX, standY, snapFloor: snapFloor, maxHopPx: 108);
+
+                if (UpSmCombatHelper.ShouldSuspendCombatPhysics(isFly, anchorY, floorY))
+                {
+                    me.cvx = 0; me.cvy = 0; me.statusMe = 1;
+                    GameOps.SuspendPhysicsFor(450L, nowMs);
+                }
+                dx = System.Math.Abs(me.cx - anchorX);
+                dy = System.Math.Abs(me.cy - anchorY);
+                if (dx > rangeX || dy > rangeY)
                 {
                     setStatus?.Invoke("FARM", customLabel ?? $"Áp sát {TargetMobName}");
                     return;
                 }
             }
-            if (target.y < GameOps.FindFloorY(me.cx, target.y) - 12) me.cvy = 0;
+            else if (!tdltStandStill)
+            {
+                int mobFloorY = GameOps.FindFloorY(me.cx, anchorY);
+                if (UpSmCombatHelper.ShouldSuspendCombatPhysics(isFly, anchorY, mobFloorY))
+                {
+                    me.cvx = 0; me.cvy = 0; me.statusMe = 1;
+                    GameOps.SuspendPhysicsFor(450L, nowMs);
+                }
+            }
 
-            me.cdir = target.x >= me.cx ? 1 : -1;
-            if (GameOps.AttackMob(target))
+            if (readySkill == null)
+            {
+                setStatus?.Invoke("FARM", customLabel ?? $"Đánh {TargetMobName} ({target.hp} HP)");
+                return;
+            }
+
+            bool willSwitch = me.myskill != readySkill || lastSelectedSkillId != readySkill.template.id;
+            long minGap = willSwitch ? GameOps.MinSkillSwitchAttackGapMs : GameOps.MinGlobalAttackGapMs;
+            if (!GameOps.CanFireGlobalAttack(nowMs, minGap))
+            {
+                setStatus?.Invoke("FARM", customLabel ?? $"Đánh {TargetMobName} ({target.hp} HP)");
+                return;
+            }
+            if (willSwitch)
+            {
+                me.myskill = readySkill;
+                lastSelectedSkillId = readySkill.template.id;
+                lastSkillSwitchAtMs = nowMs;
+                Service.gI().selectSkill(readySkill.template.id);
+            }
+
+            me.cdir = anchorX >= me.cx ? 1 : -1;
+            MyVector targets = BuildAttackTargets(me, target, readySkill, quest, rangeX, rangeY, nowMs);
+            bool hideAnim = prof.FastAttackNoAnim || tdltActive;
+            if (GameOps.AttackMobs(targets, showAnim: !hideAnim, minGapMs: minGap, staleHits: hitWatchdog.WhiffHits))
             {
                 totalHits++;
+                lastCombatAttackAtMs = nowMs;
                 hitTimestamps.Enqueue(nowMs);
                 HitWatchdogAction wd = hitWatchdog.RecordAttack(target.mobId, target.hp, me.cPower, nowMs);
-                if (wd == HitWatchdogAction.ResyncMove)
+                if (hitWatchdog.WhiffHits == 3 || wd == HitWatchdogAction.ResyncMove)
                 {
-                    me.cx = target.x; me.cy = target.y; me.cvx = 0; me.cvy = 0;
-                    Service.gI().charMove();
+                    lastSelectedSkillId = -1;
+                    GameOps.SelectSkillDirect(readySkill, nowMs, force: true);
+                    int rFloorY = GameOps.FindFloorY(target.x, target.y);
+                    int rStandY = UpSmCombatHelper.ComputeCombatStandY(target.y, rFloorY, isFly);
+                    bool rSnap = !isFly && rStandY == rFloorY;
+                    if (tdltActive && !GameOps.IsTdltBlinkPaused(nowMs))
+                        GameOps.InstantBlinkTo(target.x, rStandY, snapFloor: rSnap);
+                    else
+                        GameOps.TeleportTo(target.x, rStandY, snapFloor: rSnap, maxHopPx: 96);
                 }
                 else if (wd == HitWatchdogAction.SwitchZone && pendingManualZone == int.MinValue)
                     pendingManualZone = -1;
@@ -347,57 +496,94 @@ namespace Mod.UpSm
         }
 
         public static int ComputeApproachY(int targetY, int floorY, int rangeY)
-            => System.Math.Abs(floorY - targetY) <= System.Math.Max(24, rangeY - 12) ? floorY : targetY;
+            => System.Math.Abs(floorY - targetY) <= System.Math.Max(24, System.Math.Min(36, rangeY - 12)) ? floorY : targetY;
+
+        private int ComputeClusterStandXForMob(Mob primary, int anchorX, int anchorY, int rx, int ry, UpSmQuest quest, long nowMs)
+        {
+            clusterScratch.Clear();
+            if (GameScr.vMob != null)
+            {
+                bool filter = quest != null && (quest.PreferredMobTemplateIds != null || !string.IsNullOrEmpty(quest.PreferredMobKeyword));
+                for (int i = 0; i < GameScr.vMob.size(); i++)
+                {
+                    if (GameScr.vMob.elementAt(i) is not Mob om || om == primary) continue;
+                    if (!UpSmCombatHelper.IsMobAliveForCombat(om)) continue;
+                    if (filter && quest.StrictPreferredMob && !quest.MatchesPreferredMob(om)) continue;
+                    if (hitWatchdog.IsBlacklisted(om.mobId, nowMs)) continue;
+                    int ox = om.xFirst > 0 ? om.xFirst : om.x;
+                    int oy = om.yFirst > 0 ? om.yFirst : om.y;
+                    clusterScratch.Add((ox, oy));
+                }
+            }
+            return UpSmCombatHelper.ComputeClusterStandX(anchorX, anchorY, rx, ry, clusterScratch);
+        }
+
+        private MyVector BuildAttackTargets(Char me, Mob primary, Skill skill, UpSmQuest quest, int rangeX, int rangeY, long nowMs)
+        {
+            var targets = new MyVector();
+            targets.addElement(primary);
+            int maxFight = System.Math.Clamp(skill != null ? skill.maxFight : 1, 1, 5);
+            if (maxFight <= 1 || GameScr.vMob == null) return targets;
+            bool filter = quest != null && (quest.PreferredMobTemplateIds != null || !string.IsNullOrEmpty(quest.PreferredMobKeyword));
+            for (int i = 0; i < GameScr.vMob.size() && targets.size() < maxFight; i++)
+            {
+                Mob m = GameScr.vMob.elementAt(i) as Mob;
+                if (m == null || m == primary || !UpSmCombatHelper.IsMobAliveForCombat(m)) continue;
+                if (filter && quest.StrictPreferredMob && !quest.MatchesPreferredMob(m)) continue;
+                if (hitWatchdog.IsBlacklisted(m.mobId, nowMs)) continue;
+                int mx = m.xFirst > 0 ? m.xFirst : m.x;
+                int my = m.yFirst > 0 ? m.yFirst : m.y;
+                if (System.Math.Abs(me.cx - mx) <= rangeX + 8 && System.Math.Abs(me.cy - my) <= rangeY + 6)
+                    targets.addElement(m);
+            }
+            return targets;
+        }
 
         private Mob PickTargetMob(Char me, UpSmQuest quest, long nowMs)
         {
             if (GameScr.vMob == null) return null;
             bool filter = quest != null && (quest.PreferredMobTemplateIds != null || !string.IsNullOrEmpty(quest.PreferredMobKeyword));
-            Mob best = null, fallback = null;
-            int bestDist = int.MaxValue, fbDist = int.MaxValue;
+            Mob best = null, lockedCand = null, fallback = null;
+            int bestTier = int.MaxValue, bestDist = int.MaxValue, fbDist = int.MaxValue;
             for (int i = 0; i < GameScr.vMob.size(); i++)
             {
                 Mob m = GameScr.vMob.elementAt(i) as Mob;
-                if (m == null || m.isDie || m.hp <= 0 || m.status == 0 || m.status == 1 || m.isMobMe) continue;
+                if (!UpSmCombatHelper.IsMobAliveForCombat(m)) continue;
                 if (filter && !quest.MatchesPreferredMob(m)) continue;
-                int d = System.Math.Abs(me.cx - m.x) + System.Math.Abs(me.cy - m.y);
+                int mx = m.xFirst > 0 ? m.xFirst : m.x;
+                int my = m.yFirst > 0 ? m.yFirst : m.y;
+                int d = System.Math.Abs(me.cx - mx) + System.Math.Abs(me.cy - my);
                 if (hitWatchdog.IsBlacklisted(m.mobId, nowMs))
                 {
                     if (d < fbDist) { fbDist = d; fallback = m; }
                     continue;
                 }
-                if (d < bestDist) { bestDist = d; best = m; }
+                // Khóa cứng mục tiêu đang đánh tới khi server xác nhận chết (Luật #11: cấm đổi target sớm gây bỏ quái 1 máu)
+                if (m.mobId == lockedMobId) { lockedCand = m; continue; }
+                int tier = GetMobPriorityTier(m.hp, m.maxHp);
+                if (tier < bestTier || (tier == bestTier && d < bestDist))
+                {
+                    bestTier = tier;
+                    bestDist = d;
+                    best = m;
+                }
             }
+            if (lockedCand != null) return lockedCand;
             if (best != null) return best;
             if (fallback != null) return fallback;
             if (filter && !quest.StrictPreferredMob) return GameOps.FindNearestAliveMob();
             return null;
         }
 
-        private static Skill SelectCombatSkill(Char me, UpSmProfile prof)
-        {
-            if (me?.vSkill == null) return me?.myskill;
-            string mode = prof.AttackSkillMode ?? "auto_all";
-            Skill best = null;
-            for (int i = 0; i < me.vSkill.size(); i++)
-            {
-                Skill s = me.vSkill.elementAt(i) as Skill;
-                if (s?.template == null || s.template.type == 2 || s.template.type == 3 || s.template.type == 4) continue;
-                if (mode == "punch_only" && i > 0) continue;
-                if (mode == "slots" && prof.AttackSkillSlots != null && !prof.AttackSkillSlots.Contains(i + 1)) continue;
-                if (!GameOps.IsSkillReady(s)) continue;
-                if (best == null || s.damage > best.damage) best = s;
-            }
-            return best ?? me.myskill;
-        }
-
-        private static bool TryPickLootItem(Char me, UpSmProfile prof, long nowMs)
+        private bool TryPickLootItem(Char me, UpSmProfile prof, long nowMs)
         {
             if (GameScr.vItemMap == null || GameOps.IsBagFull()) return false;
+            if (lagLootSkipUntil.Count > 64) lagLootSkipUntil.Clear();
             for (int i = 0; i < GameScr.vItemMap.size(); i++)
             {
                 ItemMap it = GameScr.vItemMap.elementAt(i) as ItemMap;
                 if (it?.template == null) continue;
+                if (lagLootSkipUntil.TryGetValue(it.itemMapID, out long skipUntil) && nowMs < skipUntil) continue;
                 if (it.playerId != -1 && it.playerId != me.charID && it.playerId != -me.charID) continue;
                 int tid = it.template.id;
                 bool want = prof.PickAll || (it.template.type >= 0 && it.template.type <= 4)
@@ -408,6 +594,20 @@ namespace Mod.UpSm
                 if (dist > 180) continue;
                 if (ActionGate.TryPass(ActionChannel.Item, nowMs))
                 {
+                    if (it.itemMapID == lastLootPickId)
+                    {
+                        if (++lastLootPickTries >= 4)
+                        {
+                            lagLootSkipUntil[it.itemMapID] = nowMs + 30000L;
+                            lastLootPickId = -1;
+                            lastLootPickTries = 0;
+                        }
+                    }
+                    else
+                    {
+                        lastLootPickId = it.itemMapID;
+                        lastLootPickTries = 1;
+                    }
                     Service.gI().pickItem(it.itemMapID);
                     return true;
                 }
@@ -415,22 +615,20 @@ namespace Mod.UpSm
             return false;
         }
 
-        private static int PickSafeBestZone(int maxPlayers, UpSmSurvival surv, long nowMs)
+        private static int PickSafeBestZone(int maxPlayers, int curOthers, bool forcedSwitch, UpSmSurvival surv, long nowMs)
         {
             GameScr gs = GameScr.instance;
             if (gs?.zones == null || gs.numPlayer == null) return -1;
-            int best = -1, bestCnt = int.MaxValue;
             int len = System.Math.Min(gs.zones.Length, gs.numPlayer.Length);
+            var list = new List<(int zoneId, int numPlayers, int cap, bool blacklisted)>(len);
             for (int i = 0; i < len; i++)
             {
                 int z = gs.zones[i];
-                if (z == TileMap.zoneID || surv.IsZoneBlacklisted(TileMap.mapID, z, nowMs)) continue;
-                int cnt = gs.numPlayer[i];
                 int cap = (gs.maxPlayer != null && i < gs.maxPlayer.Length) ? gs.maxPlayer[i] : 15;
-                if (cnt >= cap || (maxPlayers > 0 && cnt > maxPlayers)) continue;
-                if (cnt < bestCnt) { bestCnt = cnt; best = z; }
+                bool bl = surv != null && surv.IsZoneBlacklisted(TileMap.mapID, z, nowMs);
+                list.Add((z, gs.numPlayer[i], cap, bl));
             }
-            return best;
+            return UpSmCombatHelper.PickSafeBestZonePure(TileMap.zoneID, maxPlayers, curOthers, forcedSwitch, list);
         }
 
         private static int CountOtherPlayers(Char me)
@@ -440,7 +638,7 @@ namespace Mod.UpSm
             for (int i = 0; i < GameScr.vCharInMap.size(); i++)
             {
                 Char ch = GameScr.vCharInMap.elementAt(i) as Char;
-                if (ch != null && ch != me && ch.charID > 0) c++;
+                if (ch != null && ch != me && ch.charID > 0 && !ch.isDie) c++;
             }
             return c;
         }

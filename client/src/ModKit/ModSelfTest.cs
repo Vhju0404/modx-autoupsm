@@ -34,7 +34,7 @@ namespace ModKit
             Check("ParseLaunchJson core fields + ecoMode", parsed && ModConfig.ManagedMode && ModConfig.AccountId == "acc1"
                 && ModConfig.Username == "u01" && ModConfig.Password == "sec!9" && ModConfig.ServerIndex == 5
                 && System.Math.Abs(ModConfig.GameSpeed - 2.5) < 0.01 && ModConfig.TargetFps == 45
-                && EcoRender.Mode == EcoMode.Grid && !EcoRender.DrawMobs && !EcoRender.AllowAudio);
+                && EcoRender.Mode == EcoMode.Grid && !EcoRender.DrawOtherCharacters && !EcoRender.DrawParallaxBackground && EcoRender.DrawMobs && !EcoRender.AllowAudio);
             Check("ParseLaunchJson extra mod keys", ModConfig.GetExtra("mode") == "skh" && ModConfig.GetExtraInt("maxTask") == 12);
 
             // 3. ModProxy FAIL-CLOSED

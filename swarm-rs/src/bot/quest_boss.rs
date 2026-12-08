@@ -1,3 +1,4 @@
+use crate::bot::combat::{compute_effective_skill_cooldown_ms, MIN_GLOBAL_ATTACK_GAP_MS};
 use crate::bot::potential::{find_gift_capsule, tick_auto_equip};
 use crate::bot::quest::{QuestEngine, STARTER_GIFTCODE};
 use crate::bot::quest_catalog::{home_elder_npc_id, is_current_quest_target_boss, is_pay_pay_encounter_step, is_promo_menu};
@@ -53,12 +54,12 @@ impl QuestEngine {
             if (dst_x - st.cx).abs() <= 4 && (boss.y - st.cy).abs() <= 4 {
                 dst_x = boss.x;
             }
-            move_toward(st, dst_x, boss.y, 180, true, now_ms, &mut self.last_move_ms, out);
+            move_toward(st, dst_x, boss.y, 84, true, now_ms, &mut self.last_move_ms, out);
             if (st.cx - boss.x).abs() > 52 || (st.cy - boss.y).abs() > 52 {
                 return Some(format!("Áp sát Boss: {}", boss.name));
             }
         }
-        if now_ms - self.last_action_ms >= 260 {
+        if now_ms - self.last_action_ms >= MIN_GLOBAL_ATTACK_GAP_MS {
             if let Some(sk_tpl) = pick_best_attack_skill(st, world, now_ms) {
                 self.last_action_ms = now_ms;
                 if st.selected_skill_tpl != sk_tpl {
@@ -98,10 +99,10 @@ impl QuestEngine {
         if self.pay_pay_armor_start_ms == 0 {
             self.pay_pay_armor_start_ms = now_ms;
         }
-        if now_ms - self.pay_pay_armor_start_ms >= 2600 {
+        if now_ms - self.pay_pay_armor_start_ms >= 1400 {
             return None;
         }
-        if now_ms - self.pay_pay_last_act_ms >= 550 {
+        if now_ms - self.pay_pay_last_act_ms >= 400 {
             self.pay_pay_last_act_ms = now_ms;
             out.push(tx::get_item(5, 0));
         }
@@ -129,7 +130,7 @@ impl QuestEngine {
             self.pay_pay_removed_armor_id = -1;
             return None;
         }
-        let ready = st.map_id != 47 || find_tau_pay_pay(st).is_some() || now_ms - st.map_entered_ms >= 1600;
+        let ready = st.map_id != 47 || find_tau_pay_pay(st).is_some() || now_ms - st.map_entered_ms >= 6500;
         if !ready {
             return None;
         }
@@ -143,15 +144,12 @@ impl QuestEngine {
             self.hold_armor_off_for_pay_pay = false;
             return None;
         };
-        if now_ms - self.pay_pay_last_act_ms >= 450 {
+        if now_ms - self.pay_pay_last_act_ms >= 850 {
             self.pay_pay_last_act_ms = now_ms;
             out.push(tx::get_item(4, armor.index_ui));
         }
-        if st.map_id == 47 {
-            Some("Mặc lại Áo chiến Tàu 77...".into())
-        } else {
-            None
-        }
+        // Non-blocking: equip in parallel without delaying boss combat on Map 47!
+        None
     }
 
     pub fn track_pick_attempt(&mut self, item_map_id: i16, now_ms: i64) {
@@ -383,7 +381,8 @@ pub fn pick_best_attack_skill(st: &SessionState, world: &SharedWorld, now_ms: i6
             continue;
         }
         let last = st.skill_last_use_ms.get(&(sk.template_id as i16)).copied().unwrap_or(0);
-        if now_ms - last < (sk.cooldown_ms as i64).max(300) {
+        let eff_cd = compute_effective_skill_cooldown_ms(sk.cooldown_ms, sk.skill_type, sk.template_id);
+        if now_ms - last < eff_cd {
             continue;
         }
         let need_mp = if sk.mana_use_type == 1 {

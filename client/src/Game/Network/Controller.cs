@@ -9,6 +9,24 @@ public class Controller : IMessageHandler
 	protected static Controller me2;
 
 	public Message messWait;
+	public int messWaitMapId = -1;
+	private int pendingMapTemplateId = -1;
+	private long pendingMapTemplateAtMs;
+
+	public static bool ShouldProcessMapTemplate(Message pendingMsg)
+		=> pendingMsg != null && pendingMsg.reader() != null;
+
+	public static bool ShouldRequestMapTemplate(int mapId, int lastRequestedId, long lastRequestedAtMs, long nowMs)
+		=> mapId != lastRequestedId || lastRequestedAtMs <= 0 || nowMs - lastRequestedAtMs >= 3000L;
+
+	public void ResetPendingMapTemplate()
+	{
+		messWait?.cleanup();
+		messWait = null;
+		messWaitMapId = -1;
+		pendingMapTemplateId = -1;
+		pendingMapTemplateAtMs = 0;
+	}
 
 	public static bool isLoadingData = false;
 
@@ -19,6 +37,12 @@ public class Controller : IMessageHandler
 	public static bool isDisconnected;
 
 	public static bool isMain;
+
+	public static volatile bool isMainConnectOK;
+
+	public static volatile bool isMainConnectionFail;
+
+	public static volatile bool isMainDisconnected;
 
 	private float demCount;
 
@@ -65,18 +89,21 @@ public class Controller : IMessageHandler
 	public void onConnectOK(bool isMain1)
 	{
 		isMain = isMain1;
+		if (isMain1) isMainConnectOK = true;
 		mSystem.onConnectOK();
 	}
 
 	public void onConnectionFail(bool isMain1)
 	{
 		isMain = isMain1;
+		if (isMain1) isMainConnectionFail = true;
 		mSystem.onConnectionFail();
 	}
 
 	public void onDisconnected(bool isMain1)
 	{
 		isMain = isMain1;
+		if (isMain1) isMainDisconnected = true;
 		mSystem.onDisconnected();
 	}
 
@@ -1316,6 +1343,7 @@ public class Controller : IMessageHandler
 					SplashScr.imgLogo = null;
 					ServerListScreen.bigOk = true;
 					ServerListScreen.loadScreen = true;
+					ServerListScreen.isGetData = false;
 					GameScr.gI().loadGameScr();
 					GameScr.isLoadAllData = false;
 					Service.gI().updateData();
@@ -1372,18 +1400,35 @@ public class Controller : IMessageHandler
 				}
 				if (Char.myCharz().charID == num67)
 				{
-					isStopReadMessage = true;
-					GameScr.lockTick = 500;
 					GameScr.gI().center = null;
-					if (b29 == 0 || b29 == 1 || b29 == 3)
+					if (Teleport.SkipSpaceship)
 					{
-						Teleport p = new Teleport(Char.myCharz().cx, Char.myCharz().cy, Char.myCharz().head, Char.myCharz().cdir, 0, isMe: true, (b29 != 1) ? b29 : Char.myCharz().cgender);
-						Teleport.addTeleport(p);
+						isStopReadMessage = false;
+						GameScr.lockTick = 0;
+						Char.myCharz().isTeleport = false;
+						if (b29 == 1 || b29 == 3)
+						{
+							Char.ischangingMap = true;
+						}
+						if (b29 == 2)
+						{
+							Char.myCharz().hide();
+						}
 					}
-					if (b29 == 2)
+					else
 					{
-						GameScr.lockTick = 50;
-						Char.myCharz().hide();
+						isStopReadMessage = true;
+						GameScr.lockTick = 500;
+						if (b29 == 0 || b29 == 1 || b29 == 3)
+						{
+							Teleport p = new Teleport(Char.myCharz().cx, Char.myCharz().cy, Char.myCharz().head, Char.myCharz().cdir, 0, isMe: true, (b29 != 1) ? b29 : Char.myCharz().cgender);
+							Teleport.addTeleport(p);
+						}
+						if (b29 == 2)
+						{
+							GameScr.lockTick = 50;
+							Char.myCharz().hide();
+						}
 					}
 				}
 				else
@@ -1391,12 +1436,20 @@ public class Controller : IMessageHandler
 					Char char5 = GameScr.findCharInMap(num67);
 					if ((b29 == 0 || b29 == 1 || b29 == 3) && char5 != null)
 					{
-						char5.isUsePlane = true;
-						Teleport teleport = new Teleport(char5.cx, char5.cy, char5.head, char5.cdir, 0, isMe: false, (b29 != 1) ? b29 : char5.cgender);
-						teleport.id = num67;
-						Teleport.addTeleport(teleport);
+						if (Teleport.SkipSpaceship)
+						{
+							GameScr.ReleaseDepartedChar(char5);
+							GameScr.vCharInMap.removeElement(char5);
+						}
+						else
+						{
+							char5.isUsePlane = true;
+							Teleport teleport = new Teleport(char5.cx, char5.cy, char5.head, char5.cdir, 0, isMe: false, (b29 != 1) ? b29 : char5.cgender);
+							teleport.id = num67;
+							Teleport.addTeleport(teleport);
+						}
 					}
-					if (b29 == 2)
+					if (b29 == 2 && char5 != null)
 					{
 						char5.hide();
 					}
@@ -3482,6 +3535,7 @@ public class Controller : IMessageHandler
 			case -24:
 				messWait?.cleanup();
 				messWait = null;
+				messWaitMapId = -1;
 				Res.outz("***************MAP_INFO**************");
 				GameScr.isPickNgocRong = false;
 				Char.isLoadingMap = true;
@@ -3507,11 +3561,20 @@ public class Controller : IMessageHandler
 				}
 				catch (Exception)
 				{
-					Service.gI().requestMaptemplate(TileMap.mapID);
+					long nowReqMs = Environment.TickCount64;
+					if (ShouldRequestMapTemplate(TileMap.mapID, pendingMapTemplateId, pendingMapTemplateAtMs, nowReqMs))
+					{
+						pendingMapTemplateId = TileMap.mapID;
+						pendingMapTemplateAtMs = nowReqMs;
+						Service.gI().requestMaptemplate(TileMap.mapID);
+					}
 					msg.RetainIncoming();
 					messWait = msg;
+					messWaitMapId = TileMap.mapID;
 					break;
 				}
+				pendingMapTemplateId = -1;
+				pendingMapTemplateAtMs = 0;
 				loadInfoMap(msg);
 				try
 				{
@@ -3938,11 +4001,20 @@ public class Controller : IMessageHandler
 					sbyte b73 = msg.reader().readByte();
 					if (char16.cy <= 10 && b73 != 0 && b73 != 2)
 					{
-						Res.outz("nhân vật bay trên trời xuống x= " + char16.cx + " y= " + char16.cy);
-						Teleport teleport2 = new Teleport(char16.cx, char16.cy, char16.head, char16.cdir, 1, isMe: false, (b73 != 1) ? b73 : char16.cgender);
-						teleport2.id = char16.charID;
-						char16.isTeleport = true;
-						Teleport.addTeleport(teleport2);
+						if (Teleport.SkipSpaceship)
+						{
+							char16.cy = Teleport.FindLandingY(char16.cx, char16.cy);
+							char16.isTeleport = false;
+							char16.statusMe = 1;
+						}
+						else
+						{
+							Res.outz("nhân vật bay trên trời xuống x= " + char16.cx + " y= " + char16.cy);
+							Teleport teleport2 = new Teleport(char16.cx, char16.cy, char16.head, char16.cdir, 1, isMe: false, (b73 != 1) ? b73 : char16.cgender);
+							teleport2.id = char16.charID;
+							char16.isTeleport = true;
+							Teleport.addTeleport(teleport2);
+						}
 					}
 					if (b73 == 2)
 					{
@@ -4721,9 +4793,24 @@ public class Controller : IMessageHandler
 		GameScr.gI().switchToMe();
 		if (Char.myCharz().cy <= 10 && teleport3 != 0 && teleport3 != 2)
 		{
-			Teleport p = new Teleport(Char.myCharz().cx, Char.myCharz().cy, Char.myCharz().head, Char.myCharz().cdir, 1, isMe: true, (teleport3 != 1) ? teleport3 : Char.myCharz().cgender);
-			Teleport.addTeleport(p);
-			Char.myCharz().isTeleport = true;
+			if (Teleport.SkipSpaceship)
+			{
+				int landY = Teleport.FindLandingY(Char.myCharz().cx, Char.myCharz().cy);
+				Char.myCharz().cy = landY;
+				Char.myCharz().isTeleport = false;
+				Char.myCharz().statusMe = 1;
+				Char.myCharz().cvx = 0;
+				Char.myCharz().cvy = 0;
+				GameScr.info1.isUpdate = true;
+				GameScr.loadCamera(fullmScreen: false, Char.myCharz().cx, landY);
+				Service.gI().charMove();
+			}
+			else
+			{
+				Teleport p = new Teleport(Char.myCharz().cx, Char.myCharz().cy, Char.myCharz().head, Char.myCharz().cdir, 1, isMe: true, (teleport3 != 1) ? teleport3 : Char.myCharz().cgender);
+				Teleport.addTeleport(p);
+				Char.myCharz().isTeleport = true;
+			}
 		}
 		if (teleport3 == 2)
 		{
@@ -4757,6 +4844,10 @@ public class Controller : IMessageHandler
 	{
 		try
 		{
+			if (!ShouldProcessMapTemplate(msg))
+			{
+				return;
+			}
 			if (mGraphics.zoomLevel == 1)
 			{
 				SmallImage.clearHastable();
@@ -4923,7 +5014,9 @@ public class Controller : IMessageHandler
 			}
 			Res.err("sl item on map " + empty + "\n");
 			TileMap.vCurrItem.removeAllElements();
-			if (!GameCanvas.lowGraphic || (GameCanvas.lowGraphic && TileMap.isVoDaiMap()) || TileMap.mapID == 45 || TileMap.mapID == 46 || TileMap.mapID == 47 || TileMap.mapID == 48 || TileMap.mapID == 120 || TileMap.mapID == 128 || TileMap.mapID == 170 || TileMap.mapID == 49)
+			bool loadFullDecor = !GameCanvas.lowGraphic || (GameCanvas.lowGraphic && TileMap.isVoDaiMap()) || TileMap.mapID == 45 || TileMap.mapID == 46 || TileMap.mapID == 47 || TileMap.mapID == 48 || TileMap.mapID == 120 || TileMap.mapID == 128 || TileMap.mapID == 170 || TileMap.mapID == 49;
+			bool loadBgItems = loadFullDecor || (PresentationState.Active && ModKit.EcoRender.Mode < ModKit.EcoMode.Blackout);
+			if (loadBgItems)
 			{
 				short num6 = msg.reader().readShort();
 				empty = "item high graphic: ";
@@ -4965,7 +5058,8 @@ public class Controller : IMessageHandler
 				{
 					string key = msg.reader().readUTF();
 					string value = msg.reader().readUTF();
-					keyValueAction(key, value);
+					if (loadFullDecor)
+						keyValueAction(key, value);
 				}
 			}
 			else
@@ -4989,9 +5083,11 @@ public class Controller : IMessageHandler
 			loadCurrMap(teleport);
 			GameCanvas.debug("SA75x8", 2);
 		}
-		catch (Exception)
+		catch (Exception ex)
 		{
 			Res.err(">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> Loadmap khong thanh cong");
+			if (ModKit.ModConfig.ManagedMode)
+				CrashDiagnostics.Mark("loadInfoMap-err map=" + TileMap.mapID + " " + ex.GetType().Name + ": " + ex.Message);
 			GameCanvas.instance.doResetToLoginScr(GameCanvas.serverScreen);
 			ServerListScreen.waitToLogin = true;
 			GameCanvas.endDlg();
@@ -5250,6 +5346,10 @@ public class Controller : IMessageHandler
 				createItemNew(msg.reader());
 				break;
 			case 10:
+				if (!ShouldProcessMapTemplate(messWait))
+				{
+					break;
+				}
 				try
 				{
 					Char.isLoadingMap = true;
@@ -5271,6 +5371,12 @@ public class Controller : IMessageHandler
 						}
 						TileMap.maps[i] = (ushort)num;
 					}
+					if (messWaitMapId >= 0)
+					{
+						TileMap.CacheMapTemplate(messWaitMapId, TileMap.tmw, TileMap.tmh, TileMap.maps);
+					}
+					pendingMapTemplateId = -1;
+					pendingMapTemplateAtMs = 0;
 					TileMap.types = new int[TileMap.maps.Length];
 					msg = messWait;
 					loadInfoMap(msg);
@@ -5291,6 +5397,7 @@ public class Controller : IMessageHandler
 				msg?.cleanup();
 				messWait?.cleanup();
 				msg = (messWait = null);
+				messWaitMapId = -1;
 				GameScr.gI().switchToMe();
 				break;
 			case 9:

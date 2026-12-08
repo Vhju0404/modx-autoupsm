@@ -1,14 +1,22 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.1" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.8" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.1
+# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.8
 
 Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — tích hợp **Tự Tạo Acc User (`-101`)**, **Xuất User Chuẩn cho tool khác**, **Dây Chuyền Bơm Bang 2 Chế Độ (Chủ Bang Tự Duyệt / List Tên Bang)** và **3 Mốc Cày Sức Mạnh**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
 
-## 🔥 Tính Năng Đột Phá Mới Ở v2.5.1
+## 🔥 Nâng Cấp Lớn Ở v2.5.8 (Đồng Bộ C# & Rust 1-1)
+- **Lõi Chiến Đấu Mượt & Không Bỏ Sót Quái 1 Máu (Lock-Until-Dead):** Bỏ hoàn toàn lỗi đứng treo bậc thềm `48px` trên đầu quái đất; bám chuẩn tâm server (`xFirst/yFirst`) & tâm cụm quái, khóa chặt mục tiêu tới khi server xác nhận chết (`cmd=-12`), ưu tiên quét quái `1 HP → mất máu → gần nhất`.
+- **TĐLT `InstantBlinkTo` + Zero-Chase & Tự Mua TĐLT Cửa Hàng Làng:** Khi bật TĐLT, đang hồi chiêu đứng im không rượt, hết hồi chiêu nháy 1 gói thẳng tâm cụm + xả đòn cùng tick (tự lùi hop 108px nếu dính `RESET_POINT`). Tự mua TĐLT tại cửa hàng làng sau NV#7.1 (dùng cả ngọc xanh + hồng ngọc), tự bật Cờ PK (+TNSM) kèm cầu chì tự tắt cờ 10p nếu chết 5 lần/phút.
+- **Nhịp Đánh Sát Trần Server & Fix Chiêu Khởi Đầu Rust (`cmd=-30 sub=23`):** Cooldown chuẩn `max(320ms, cd + 15ms)`, lọc sạch chiêu hỗ trợ, chống spam `selectSkill`, hạ tick FSM Rust xuống `80ms`, nhận chiêu khởi đầu/sách kỹ năng tức thì không cần reconnect, tự đổi khu né KS chuẩn `>= max_players_zone`.
+- **Chống Kẹt Tháp Karin (46→47), Lòng Đất Map 47 & Dẫn Đường BFS:** Rơi đúng cột tâm Tháp Karin (`|cx - 100| <= 96`), leo thuần dọc thoát lòng đất Map 47, TilePathfinder BFS vượt vách núi, watchdog tự gỡ kẹt bước NV phi-combat, RAM cache `MapTemplate` + chế độ hình siêu nhẹ **Eco Grid**.
+
+---
+
+## ⚡ Tính Năng Chủ Lực (Auto-Reg User & Bơm Bang)
 
 ### 1. ⚡ Tự Đăng Ký Hàng Loạt Acc User (`-101`) & Xuất File Chuẩn
 - **1-Click tạo 1 – 500 acc User trắng (`⚡ Tạo Acc User`):** Tự gửi gói `-101`, nhận tên `User...` thật từ server NRO (không cần mật khẩu, tự đăng nhập `type = 1`), tự tạo nhân vật + tự qua xác nhận 18+ + tự nhập mã tân thủ.

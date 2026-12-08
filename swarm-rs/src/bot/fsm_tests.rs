@@ -45,6 +45,7 @@ fn mk_world_with_meta() -> Arc<SharedWorld> {
                 cooldown_ms: 350,
                 dx: 52,
                 dy: 52,
+                max_fight: 1,
                 damage: 100,
             },
         );
@@ -210,7 +211,7 @@ fn quest_combat_runs_zone_switch_and_no_exp_restart_and_single_mob_skip() {
 
     // 13 whiff hits on the ONLY matching quest mob -> immediate SwitchZone pending
     for i in 0..13 {
-        let _ = fsm.tick(&mut st, &graph, &world, 5_000 + i * 400);
+        let _ = fsm.tick(&mut st, &graph, &world, 5_000 + i * 450);
     }
     assert_eq!(fsm.combat.pending_zone, Some(-1), "single-mob SkipMob must escalate to SwitchZone");
 
@@ -266,6 +267,7 @@ fn two_step_shop_sell_opens_npc_quotes_and_confirms_cmd7() {
         npc_id: 7,
         chat: "Chào bạn".into(),
         options: vec!["Nói chuyện".into(), "Cửa hàng".into()],
+        sub_options: Vec::new(),
         is_magic_tree: false,
         use_cmd22: false,
     });
@@ -306,6 +308,7 @@ fn magic_tree_menu_confirms_via_cmd22_and_updates_curr_peas() {
         npc_id: 4,
         chat: String::new(),
         options: vec!["Nâng cấp".into(), "Thu hoạch".into()],
+        sub_options: Vec::new(),
         is_magic_tree: true,
         use_cmd22: true,
     });
@@ -529,4 +532,240 @@ fn target_task_override_zero_preserves_profile_and_override12_works() {
     prof.target_power = 1_500_000;
     assert!(crate::bot::profile::evaluate_milestone_with_overrides(&prof, 10, 0, 200_000, 10, false, "", ""));
     assert!(!crate::bot::profile::evaluate_milestone_with_overrides(&prof, 10, 340_000, 200_000, 10, false, "", ""));
+}
+
+#[test]
+fn combat_server_cooldown_lock_until_dead_aoe_and_parallel_loot() {
+    use crate::bot::combat::{compute_effective_skill_cooldown_ms, estimate_conservative_hit_damage};
+    assert_eq!(compute_effective_skill_cooldown_ms(300, 1, 0), 320);
+    assert_eq!(compute_effective_skill_cooldown_ms(400, 1, 0), 415);
+    assert_eq!(compute_effective_skill_cooldown_ms(1000, 1, 1), 1015);
+    assert_eq!(compute_effective_skill_cooldown_ms(2000, 1, 7), 2500);
+    assert_eq!(compute_effective_skill_cooldown_ms(5000, 2, 19), 5500);
+    assert_eq!(estimate_conservative_hit_damage(500, 100), 275);
+
+    let world = mk_world_with_meta();
+    {
+        let mut m = world.meta.write().unwrap();
+        m.skills.insert(
+            200,
+            SkillMeta {
+                skill_id: 200,
+                template_id: 1,
+                name: "Kamejoko".into(),
+                skill_type: 1,
+                mana_use_type: 0,
+                mana_use: 10,
+                cooldown_ms: 1000,
+                dx: 200,
+                dy: 100,
+                max_fight: 3,
+                damage: 150,
+            },
+        );
+    }
+    let graph = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_td = 1;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+    prof.pick_all = true;
+
+    let mut st = base_in_world(0, 1);
+    st.task.task_id = 5;
+    st.cx = 200;
+    st.cy = 336;
+    st.dam_goc = 500;
+    st.mp = 500;
+    st.mp_max = 500;
+    st.skill_ids = vec![100, 200];
+    st.bag = vec![None; 10];
+    st.mobs = vec![
+        MobState { mob_id: 1, template_id: 3, hp: 100, max_hp: 200, x: 210, y: 336, x_first: 210, y_first: 336, status: 5, level_boss: 0, is_boss: false, is_die: false },
+        MobState { mob_id: 2, template_id: 3, hp: 2000, max_hp: 2000, x: 240, y: 336, x_first: 240, y_first: 336, status: 5, level_boss: 0, is_boss: false, is_die: false },
+    ];
+    st.items = vec![crate::state::ItemMapState { item_map_id: 77, template_id: 74, x: 205, y: 336, player_id: st.char_id }];
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+    // Tick 1: picks loot AND attacks in the same tick, chooses punch (100) since mob#1 hp=100 <= safe 55% punch est 275
+    let (pkts1, _) = fsm.tick(&mut st, &graph, &world, 2000);
+    assert!(pkts1.iter().any(|p| p.cmd == -20), "loot pick must run in parallel");
+    assert!(pkts1.iter().any(|p| p.cmd == 54), "attack must not be blocked by loot pick");
+
+    // Tick 2 at +33ms (before server reply arrives): MUST stay locked on mob#1, NEVER jump early to mob#2!
+    let (pkts_mid, _) = fsm.tick(&mut st, &graph, &world, 2033);
+    assert!(!pkts_mid.iter().any(|p| p.cmd == 54), "sub-415ms attack must be gated");
+    assert_eq!(fsm.combat.locked_mob_id, Some(1), "must NOT abandon mob#1 before server confirms death");
+
+    // Server confirms mob#1 died (cmd=-12) -> Tick 3 at +450ms cleanly switches to mob#2 with Kamejoko
+    st.mobs[0].hp = 0;
+    st.mobs[0].is_die = true;
+    st.mobs[0].status = 0;
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 2450);
+    let atk3 = pkts3.iter().find(|p| p.cmd == 54).expect("must attack mob#2 at >= 415ms after mob#1 dies");
+    assert_eq!(atk3.data[0], 2u8, "must switch cleanly to mob#2 only after server confirms mob#1 dead");
+}
+
+#[test]
+fn tdlt_auto_use_stand_still_and_auto_flag_pk() {
+    use crate::state::{ItemOption, ItemSlot};
+    let world = mk_world_with_meta();
+    let graph = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.farm_mode = "sp_tdlt".into();
+    prof.auto_buy_tdlt = true;
+    prof.tdlt_item_id = 521;
+    prof.tele_to_mob_tdlt = false;
+    prof.auto_flag_type = 8;
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_td = 1;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+
+    let mut st = base_in_world(0, 1);
+    st.task.task_id = 7;
+    st.cx = 100;
+    st.cy = 336;
+    st.dam_goc = 500;
+    st.mp = 500;
+    st.mp_max = 500;
+    st.skill_ids = vec![100];
+    st.bag = vec![Some(ItemSlot {
+        template_id: 521,
+        quantity: 1,
+        index_ui: 0,
+        options: vec![ItemOption { id: 9, param: 30 }],
+    })];
+    st.mobs = vec![MobState {
+        mob_id: 4, template_id: 3, hp: 500, max_hp: 500,
+        x: 280, y: 220, x_first: 280, y_first: 220,
+        status: 5, level_boss: 0, is_boss: false, is_die: false,
+    }];
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+
+    let (pkts1, _) = fsm.tick(&mut st, &graph, &world, 5000);
+    assert!(pkts1.iter().any(|p| p.cmd == -43), "must auto-use TDLT 521 from bag");
+    assert!(pkts1.iter().any(|p| p.cmd == -103 && p.data == vec![1, 8]), "must auto-enable black flag 8");
+
+    st.can_auto_play = true;
+    st.c_flag = 8;
+
+    // Punch (rx=44, ry=38) vs mob 180px away: MUST NOT punch air standing still -> 1-packet InstantBlinkTo + attack same tick!
+    let (pkts2, _) = fsm.tick(&mut st, &graph, &world, 5500);
+    let blink_moves = pkts2.iter().filter(|p| p.cmd == -7).count();
+    assert_eq!(blink_moves, 1, "TDLT melee out-of-range must 1-packet InstantBlinkTo mob center");
+    assert_eq!((st.cx, st.cy), (280, 220), "InstantBlinkTo must land directly on mob anchor");
+    assert!(pkts2.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT must blink & attack mob in the same tick");
+    assert!(!pkts2.iter().any(|p| p.cmd == -103), "must not re-send flag once c_flag == 8");
+
+    // Once already inside punch range (dx=20 <= 44, dy=0 <= 38): stands still with 0 charMove packets!
+    st.mobs[0].x = 300;
+    st.mobs[0].x_first = 300;
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 6000);
+    assert!(!pkts3.iter().any(|p| p.cmd == -7), "TDLT within real skill range must stand still");
+    assert!(pkts3.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT within real range must attack directly");
+}
+
+#[test]
+fn tdlt_auto_buy_uses_village_shop_with_ruby_and_respects_santa_nv11_gate() {
+    use crate::bot::survival::SurvivalEngine;
+    use crate::state::NpcState;
+    let world = mk_world_with_meta();
+    let graph = MapGraph::nro_default();
+
+    // Pure route check: NV<=11 always home village; NV>11 picks Santa only if strictly closer
+    assert_eq!(SurvivalEngine::resolve_tdlt_shop_target_pure(0, 3, 9, Some(2), Some(1)), (0, 7, false));
+    assert_eq!(SurvivalEngine::resolve_tdlt_shop_target_pure(1, 11, 11, Some(2), Some(1)), (7, 8, false));
+    assert_eq!(SurvivalEngine::resolve_tdlt_shop_target_pure(2, 18, 12, Some(2), Some(5)), (14, 9, false));
+    assert_eq!(SurvivalEngine::resolve_tdlt_shop_target_pure(0, 27, 12, Some(4), Some(1)), (5, 39, true));
+
+    let mut prof = FarmProfile::default();
+    prof.farm_mode = "sp_tdlt".into();
+    prof.auto_buy_tdlt = true;
+    prof.tdlt_item_id = 1523;
+    prof.tdlt_min_minutes = 60;
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_nm = 9;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+    let mut st = base_in_world(1, 9); // Namek -> home village Map 7 (Dende NPC 8)
+    st.power = 100_000;
+    st.task.task_id = 8;
+    st.luong = 0;
+    st.luong_khoa = 20; // Pink gems only!
+    st.bag = vec![None; 10];
+
+    // Step 1: starts traveling to Map 7 (NOT Map 5 Santa!)
+    let (_pkts1, _) = fsm.tick(&mut st, &graph, &world, 10_000);
+    assert_eq!(fsm.nav.target_map, Some(7), "Namek NV#8 must travel to village Map 7, not Kame Map 5");
+    assert_eq!(fsm.survival.tdlt_arrived_shop_ms, 0, "shop timeout must not start while still traveling");
+
+    // Step 2: arrive at Map 7 with Dende NPC 8 -> approaches & opens NPC menu
+    st.map_id = 7;
+    fsm.on_map_loaded(7, 45_000); // 35s travel (> old 22s bug, < new 60s travel cap!)
+    st.cx = 200;
+    st.cy = 336;
+    st.npcs.push(NpcState { template_id: 8, x: 210, y: 336, status: 1 });
+    let (pkts2, _) = fsm.tick(&mut st, &graph, &world, 46_000);
+    assert!(pkts2.iter().any(|p| p.cmd == 33), "must open village NPC Dende (8)");
+    assert_eq!(fsm.survival.tdlt_arrived_shop_ms, 46_000);
+
+    // Step 3: shop opens -> buys TDLT 1 (521) first when bag has 0 TDLT
+    st.shop_open = true;
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 47_500);
+    assert!(pkts3.iter().any(|p| p.cmd == 6 && p.data == vec![1, 0x02, 0x09]), "must send buyItem(1, 521, 0) via cmd=6");
+}
+
+#[test]
+fn pk_flag_death_circuit_breaker_pauses_flag_after_5_deaths_in_60s() {
+    let world = mk_world_with_meta();
+    let graph = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.auto_flag_type = 8;
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_td = 1;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+    let mut st = base_in_world(0, 1);
+    st.power = 50_000;
+    st.task.task_id = 4;
+    st.c_flag = 8;
+
+    // Simulate 5 deaths within 50 seconds
+    for i in 0..5i64 {
+        st.is_die = true;
+        st.hp = 0;
+        let _ = fsm.tick(&mut st, &graph, &world, 10_000 + i * 10_000);
+        st.is_die = false;
+        st.hp = 500;
+        let _ = fsm.tick(&mut st, &graph, &world, 12_000 + i * 10_000);
+    }
+    assert!(fsm.survival.flag_pause_until_ms > 50_000, "5 deaths in 60s must trip 10m flag pause");
+
+    // Next tick alive: must send getFlag(1, 0) to turn OFF flag during 10m cooldown
+    let (pkts_off, _) = fsm.tick(&mut st, &graph, &world, 65_000);
+    assert!(pkts_off.iter().any(|p| p.cmd == -103 && p.data == vec![1, 0]), "must turn off PK flag during 10m pause");
+    st.c_flag = 0;
+
+    // After 10m expires: must automatically re-enable black flag (8)
+    let (pkts_on, _) = fsm.tick(&mut st, &graph, &world, 700_000);
+    assert!(pkts_on.iter().any(|p| p.cmd == -103 && p.data == vec![1, 8]), "must re-enable black flag after 10m pause");
 }

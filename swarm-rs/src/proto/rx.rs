@@ -161,6 +161,7 @@ fn dispatch_inner(
                         npc_id: 4,
                         chat: String::new(),
                         options: opts,
+                        sub_options: Vec::new(),
                         is_magic_tree: true,
                         use_cmd22: true,
                     });
@@ -173,6 +174,27 @@ fn dispatch_inner(
         -44 => {
             st.shop_open = true;
             st.menu = None;
+        }
+        -116 => {
+            st.can_auto_play = rd.read_i8()? == 1;
+        }
+        -106 => {
+            let icon_id = rd.read_i16()?;
+            let secs = rd.read_i16()? as i32;
+            if icon_id == 4387 {
+                st.tdlt_item_time_sec = secs.max(0);
+                st.tdlt_item_time_at_ms = now_ms;
+            }
+        }
+        -103 => {
+            let act = rd.read_i8()?;
+            if act == 1 {
+                let cid = rd.read_i32()?;
+                let new_flag = rd.read_i8()?;
+                if cid == st.char_id {
+                    st.c_flag = new_flag;
+                }
+            }
         }
         7 => {
             let sale_type = rd.read_i8()?;
@@ -230,6 +252,7 @@ fn dispatch_inner(
             st.cx_send = rx;
             st.cy_send = ry;
             st.reset_point_count += 1;
+            st.last_reset_point_ms = now_ms;
         }
         38 => {
             let npc_id = rd.read_i16()?;
@@ -248,17 +271,30 @@ fn dispatch_inner(
                 npc_id,
                 chat,
                 options: opts,
+                sub_options: Vec::new(),
                 is_magic_tree: false,
                 use_cmd22: false,
             });
         }
         33 => {
             let mut opts = Vec::new();
+            let mut sub_options: Vec<Vec<String>> = Vec::new();
             while rd.remaining() >= 2 {
                 if let Ok(s) = rd.read_utf() {
                     opts.push(s);
+                    sub_options.push(Vec::new());
                 } else {
                     break;
+                }
+            }
+            // Mirror Controller.cs:3052-3056: append static NpcTemplate.menu entries after dynamic strings
+            // (crucial for Thần Mèo Karin #18 & static NPCs which send cmd=33 len=0!).
+            if st.last_opened_npc_id >= 0 {
+                for row in world.npc_menus(st.last_opened_npc_id as i8) {
+                    if let Some((head, tail)) = row.split_first() {
+                        opts.push(head.clone());
+                        sub_options.push(tail.to_vec());
+                    }
                 }
             }
             if !opts.is_empty() && st.last_opened_npc_id >= 0 {
@@ -266,6 +302,7 @@ fn dispatch_inner(
                     npc_id: st.last_opened_npc_id,
                     chat: String::new(),
                     options: opts,
+                    sub_options,
                     is_magic_tree: false,
                     use_cmd22: true,
                 });
@@ -389,7 +426,7 @@ fn dispatch_inner(
                 let id = rd.read_i32()?;
                 let name = rd.read_utf()?;
                 let _slogan = rd.read_utf()?;
-                let _img = rd.read_u8()?;
+                let _img = rd.read_i16()?;
                 let _pow = rd.read_utf()?;
                 let _leader = rd.read_utf()?;
                 let cur_mem = rd.read_u8()? as i32;
@@ -583,4 +620,65 @@ fn read_clan_msg_entry(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put_utf(buf: &mut Vec<u8>, s: &str) {
+        let b = s.as_bytes();
+        buf.extend_from_slice(&(b.len() as u16).to_be_bytes());
+        buf.extend_from_slice(b);
+    }
+
+    #[test]
+    fn decodes_cmd_neg47_search_clan_with_2byte_img_id() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut st = SessionState::default();
+        let mut data = Vec::new();
+        data.push(2u8); // 2 clans
+        for (id, name, img_id, cur, max) in [(101i32, "BangAlpha", 512i16, 4u8, 10u8), (202, "BangBeta", 1024, 9, 10)] {
+            data.extend_from_slice(&id.to_be_bytes());
+            put_utf(&mut data, name);
+            put_utf(&mut data, "slogan");
+            data.extend_from_slice(&img_id.to_be_bytes()); // i16 (2 bytes!) per Controller.cs:1650
+            put_utf(&mut data, "10M");
+            put_utf(&mut data, "Leader");
+            data.push(cur);
+            data.push(max);
+            data.extend_from_slice(&123456i32.to_be_bytes());
+        }
+        let pkt = Packet { cmd: -47, data };
+        let _ = handle_packet(&pkt, &mut st, &world, 1000);
+        assert_eq!(st.clan_candidates.len(), 2);
+        assert_eq!(st.clan_candidates[0], (101, "BangAlpha".into(), 4, 10));
+        assert_eq!(st.clan_candidates[1], (202, "BangBeta".into(), 9, 10));
+    }
+
+    #[test]
+    fn cmd33_empty_payload_loads_static_npc_template_menus_for_karin() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        if let Ok(mut m) = world.meta.write() {
+            m.npcs.insert(
+                18,
+                crate::world::shared::NpcTemplateMeta {
+                    id: 18,
+                    name: "Thần Mèo Karin".into(),
+                    menus: vec![
+                        vec!["Nói chuyện".into()],
+                        vec!["Tập luyện".into(), "Tập luyện với Thần Mèo".into(), "Thách đấu Thần Mèo".into()],
+                    ],
+                },
+            );
+        }
+        let mut st = SessionState::default();
+        st.last_opened_npc_id = 18;
+        let _ = handle_packet(&Packet { cmd: 33, data: Vec::new() }, &mut st, &world, 1000);
+        let menu = st.menu.expect("cmd=33 len=0 must load static NpcTemplate[18] menus");
+        assert_eq!(menu.npc_id, 18);
+        assert!(menu.use_cmd22);
+        assert_eq!(menu.options, vec!["Nói chuyện", "Tập luyện"]);
+        assert_eq!(menu.sub_options[1], vec!["Tập luyện với Thần Mèo", "Thách đấu Thần Mèo"]);
+    }
 }

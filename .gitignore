@@ -1,5 +1,8 @@
 # Sensitive local data - NEVER commit
 /data/
+/auto-up-sm-web-v250/
+/devpilot/
+GEMINI.md
 .env
 .env.*
 .vault.key
@@ -12,6 +15,8 @@
 accounts.json
 proxies.json
 settings.json
+registered_users.txt
+reg_backup/
 rms/
 
 # Game runtime binaries & sprite assets (~200MB) - shipped in Release ZIP only

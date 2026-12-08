@@ -40,9 +40,11 @@ type Manager struct {
 	fatalErrors        map[string]string      // Chặn auto-reopen khi sai mật khẩu / bị khóa acc
 	knownLootCounts    map[string]map[string]int
 	ramHighSince       map[string]time.Time // Mốc bắt đầu vượt ngưỡng RAM liên tục (chốt chặn 3 phút chống tắt oan)
+	loginStuckSince    map[string]time.Time // Mốc bắt đầu kẹt trạng thái LOGIN liên tục dù vẫn còn nhịp tim IPC
 	ramLastTrimAt      map[string]time.Time // Mốc gần nhất đã xả RAM nhẹ cho tab
 	headlessLastTrimAt map[string]time.Time // Mốc gần nhất trim nhẹ WorkingSet cho tab Headless (mỗi 90s)
 	launchModeOverride  map[string]string    // Ghi đè tạm chế độ mở tab: "headless" | "visible" (giữ xuyên Watchdog tới khi bấm Dừng)
+	peekReturnHeadless  map[string]bool      // Acc đang soi nhanh 1 tab từ Headless -> đóng cửa sổ X tự lặn lại về Rust ngầm
 	blackScreenCmdAt    map[string]time.Time // Mốc Go vừa chủ động ẩn/hiện cửa sổ (chặn telemetry trễ ghi đè ngược)
 	launching           map[string]bool      // Khóa chống mở trùng 2 tiến trình cho cùng 1 acc (double-click / chuyển chế độ / Watchdog)
 	startBatchPending   map[string]bool      // Acc đã nhận slot mở ngay trong lượt bấm hàng loạt (tránh Watchdog mở trùng)
@@ -77,6 +79,8 @@ type Manager struct {
 	clanCoordMu        sync.Mutex
 	clanReadyPool      map[string]int64
 	leaderCloseGen     map[string]uint64
+	leaderIDs          map[string]bool
+	lastClanAssignAt   map[string]int64
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -93,9 +97,11 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 		fatalErrors:        make(map[string]string),
 		knownLootCounts:    make(map[string]map[string]int),
 		ramHighSince:       make(map[string]time.Time),
+		loginStuckSince:    make(map[string]time.Time),
 		ramLastTrimAt:      make(map[string]time.Time),
 		headlessLastTrimAt: make(map[string]time.Time),
 		launchModeOverride:  make(map[string]string),
+		peekReturnHeadless:  make(map[string]bool),
 		blackScreenCmdAt:    make(map[string]time.Time),
 		launching:           make(map[string]bool),
 		startBatchPending:   make(map[string]bool),
@@ -108,6 +114,8 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 		zoneSpreadAt:        make(map[string]time.Time),
 		clanReadyPool:       make(map[string]int64),
 		leaderCloseGen:      make(map[string]uint64),
+		leaderIDs:           make(map[string]bool),
+		lastClanAssignAt:    make(map[string]int64),
 		logs:                make([]model.LogEntry, 0, maxLogEntries),
 		onStateChanged: onStateChanged,
 		ctx:            ctx,
@@ -263,22 +271,22 @@ func (m *Manager) handleSwarmAccountExit(accountID, reason string) {
 func (m *Manager) activeSlotsLocked() int {
 	seen := make(map[string]bool, len(m.runtimes)+len(m.desiredRunning)+len(m.startBatchPending))
 	for id, rt := range m.runtimes {
-		if rt != nil && rt.Running {
+		if rt != nil && rt.Running && !m.leaderIDs[id] {
 			seen[id] = true
 		}
 	}
 	for id, on := range m.launching {
-		if on {
+		if on && !m.leaderIDs[id] {
 			seen[id] = true
 		}
 	}
 	for id, on := range m.desiredRunning {
-		if on {
+		if on && !m.leaderIDs[id] {
 			seen[id] = true
 		}
 	}
 	for id, on := range m.startBatchPending {
-		if on {
+		if on && !m.leaderIDs[id] {
 			seen[id] = true
 		}
 	}
@@ -514,6 +522,7 @@ func (m *Manager) StartHeadless(ids []string) {
 			}
 			m.launching[id] = true
 			m.launchModeOverride[id] = "headless"
+			delete(m.peekReturnHeadless, id)
 			m.desiredRunning[id] = true
 			m.mu.Unlock()
 
@@ -552,8 +561,21 @@ func (m *Manager) StartHeadless(ids []string) {
 	}()
 }
 
+// PeekAccount mở nhanh 1 acc đang chạy ngầm Headless lên cửa sổ 30FPS để soi/cầm tay;
+// khi người dùng bấm X đóng cửa sổ game, Watchdog tự cho acc lặn lại về Rust IOCP ngầm.
+func (m *Manager) PeekAccount(id string) {
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	m.startVisibleInternal([]string{id}, true)
+}
+
 // StartVisible mở (hoặc khôi phục/khởi động lại từ Headless) 1 hoặc nhiều tài khoản ở chế độ CÓ CỬA SỔ để người dùng cầm tay.
 func (m *Manager) StartVisible(ids []string) {
+	m.startVisibleInternal(ids, false)
+}
+
+func (m *Manager) startVisibleInternal(ids []string, isPeek bool) {
 	immediate, _ := m.planBatchStart(ids, "visible")
 	if len(immediate) == 0 {
 		return
@@ -588,6 +610,10 @@ func (m *Manager) StartVisible(ids []string) {
 			}
 			m.launching[id] = true
 			m.launchModeOverride[id] = "visible"
+			armPeekReturn := isPeek && wasHeadlessRunning
+			// Chưa gắn cờ peekReturnHeadless trước khi stopOneInternal tắt bản Headless,
+			// tránh handleDisconnect của phiên Rust cũ kích hoạt nhầm returnToHeadless.
+			delete(m.peekReturnHeadless, id)
 			curPID := 0
 			curHWND := uintptr(0)
 			curStartedAt := int64(0)
@@ -600,7 +626,7 @@ func (m *Manager) StartVisible(ids []string) {
 			m.mu.Unlock()
 
 			wg.Add(1)
-			go func(accID string, wasHeadless, wasVisible bool, pid int, hwnd uintptr, startedAt int64) {
+			go func(accID string, wasHeadless, wasVisible, shouldArmPeek bool, pid int, hwnd uintptr, startedAt int64) {
 				defer wg.Done()
 				defer func() {
 					m.mu.Lock()
@@ -662,8 +688,14 @@ func (m *Manager) StartVisible(ids []string) {
 				m.ResetCircuitBreaker([]string{accID})
 				if err := m.startOneInternal(accID, true); err != nil {
 					m.addLog("ERROR", accID, err.Error())
+				} else if shouldArmPeek {
+					m.mu.Lock()
+					if m.desiredRunning[accID] {
+						m.peekReturnHeadless[accID] = true
+					}
+					m.mu.Unlock()
 				}
-			}(id, wasHeadlessRunning, wasVisibleRunning, curPID, curHWND, curStartedAt)
+			}(id, wasHeadlessRunning, wasVisibleRunning, armPeekReturn, curPID, curHWND, curStartedAt)
 		}
 		wg.Wait()
 		if cfg.AutoArrangeGrid {
@@ -726,6 +758,11 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	nowPre := model.NowUnixMs()
 	delete(m.fatalErrors, accountID)
 	m.desiredRunning[accountID] = true
+	if acc.AccountRole == "clan_leader" {
+		m.leaderIDs[accountID] = true
+	} else {
+		delete(m.leaderIDs, accountID)
+	}
 	// Xóa sạch trạng thái phiên cũ TRƯỚC khi mở process (để nếu client kết nối Socket cực nhanh trước khi quét xong HWND cũng không bị ghi đè!)
 	rt.Running = true
 	rt.Connected = false
@@ -1194,6 +1231,7 @@ func (m *Manager) PurgeAccounts(ids []string) {
 		delete(m.blackScreenCmdAt, id)
 		delete(m.launching, id)
 		delete(m.clanReadyPool, id)
+		delete(m.leaderIDs, id)
 	}
 	m.mu.Unlock()
 	m.notifyUI()
@@ -1258,6 +1296,7 @@ func (m *Manager) stopOneNoNotify(accountID string, reason string, keepDesired b
 	if !keepDesired {
 		delete(m.desiredRunning, accountID)
 		delete(m.launchModeOverride, accountID)
+		delete(m.peekReturnHeadless, accountID)
 		m.removeFromQueueLocked(accountID)
 	}
 	delete(m.headlessLastTrimAt, accountID)
@@ -1328,6 +1367,7 @@ func (m *Manager) stopAllTabsInternal(reason string, keepDesired bool) {
 		m.mu.Lock()
 		m.desiredRunning = make(map[string]bool)
 		m.launchModeOverride = make(map[string]string)
+		m.peekReturnHeadless = make(map[string]bool)
 		m.clearQueueLocked()
 		m.mu.Unlock()
 	}
@@ -2195,6 +2235,7 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.GemLock = t.GemLock
 	rt.TDLTMinutes = t.TDLTMinutes
 	rt.HasTDLTActive = t.HasTDLTActive
+	rt.CFlag = t.CFlag
 	rt.HasLuckyGrass = t.HasLuckyGrass
 	rt.IsNewMember = t.IsNewMember
 	rt.MamRemain = t.MamRemain
@@ -2601,6 +2642,7 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 func (m *Manager) handleDisconnect(accountID string) {
 	_, exists := m.store.GetAccountByID(accountID)
 	stoppedVisible := false
+	returnToHeadless := false
 	m.mu.Lock()
 	if !exists {
 		if rt, ok := m.runtimes[accountID]; ok && !rt.Headless && (rt.PID > 0 || rt.HWND != 0) {
@@ -2608,12 +2650,14 @@ func (m *Manager) handleDisconnect(accountID string) {
 		}
 		delete(m.runtimes, accountID)
 		delete(m.desiredRunning, accountID)
+		delete(m.peekReturnHeadless, accountID)
 		delete(m.restartTimes, accountID)
 		delete(m.fatalErrors, accountID)
 		delete(m.knownLootCounts, accountID)
 	} else if rt, ok := m.runtimes[accountID]; ok {
 		rt.Connected = false
 		if !m.isAccountAliveLocked(accountID, rt) {
+			wasVisibleRunning := rt.Running && !rt.Headless
 			if !rt.Headless && (rt.PID > 0 || rt.HWND != 0) {
 				stoppedVisible = true
 			}
@@ -2621,7 +2665,15 @@ func (m *Manager) handleDisconnect(accountID string) {
 			rt.PID = 0
 			rt.HWND = 0
 			rt.LaunchSeq = 0
-			if rt.FSMState != "DONE" {
+			if wasVisibleRunning && !m.launching[accountID] && m.peekReturnHeadless[accountID] && m.desiredRunning[accountID] {
+				delete(m.peekReturnHeadless, accountID)
+				m.launchModeOverride[accountID] = "headless"
+				returnToHeadless = true
+				if rt.FSMState != "DONE" {
+					rt.FSMState = "IDLE"
+					rt.StatusText = "Đóng cửa sổ soi → tự lặn lại Rust ngầm..."
+				}
+			} else if rt.FSMState != "DONE" {
 				rt.FSMState = "IDLE"
 				rt.StatusText = "Đã ngắt kết nối"
 			}
@@ -2632,6 +2684,14 @@ func (m *Manager) handleDisconnect(accountID string) {
 	m.notifyUI()
 	if stoppedVisible {
 		m.triggerAutoArrange(250 * time.Millisecond)
+	}
+	if returnToHeadless {
+		go func(id string) {
+			time.Sleep(350 * time.Millisecond)
+			if err := m.StartOne(id); err != nil {
+				m.addLog("ERROR", id, "Không thể tự lặn lại Rust ngầm sau khi soi: "+err.Error())
+			}
+		}(accountID)
 	}
 }
 
@@ -2927,10 +2987,12 @@ func (m *Manager) tickSupervisor() {
 			m.removeFromQueueLocked(id)
 			delete(m.runtimes, id)
 			delete(m.desiredRunning, id)
+			delete(m.peekReturnHeadless, id)
 			delete(m.restartTimes, id)
 			delete(m.fatalErrors, id)
 			delete(m.knownLootCounts, id)
 			delete(m.ramHighSince, id)
+			delete(m.loginStuckSince, id)
 			delete(m.ramLastTrimAt, id)
 			delete(m.headlessLastTrimAt, id)
 			delete(m.launchModeOverride, id)
@@ -2943,6 +3005,7 @@ func (m *Manager) tickSupervisor() {
 			rt.RamKB = 0
 			rt.SwarmTotalKB = 0
 			delete(m.ramHighSince, id)
+			delete(m.loginStuckSince, id)
 			continue
 		}
 		if rt.PID > 0 && !m.isAccountAliveLocked(id, rt) {
@@ -2960,7 +3023,12 @@ func (m *Manager) tickSupervisor() {
 			delete(m.ramHighSince, id)
 			if rt.FSMState != "DONE" && rt.FSMState != "ERROR" {
 				rt.FSMState = "IDLE"
-				if m.desiredRunning[id] {
+				if !rt.Headless && !m.launching[id] && m.peekReturnHeadless[id] && m.desiredRunning[id] {
+					delete(m.peekReturnHeadless, id)
+					m.launchModeOverride[id] = "headless"
+					rt.StatusText = "Đóng cửa sổ soi → tự lặn lại Rust ngầm..."
+					exitedUnexpectedly = append(exitedUnexpectedly, id)
+				} else if m.desiredRunning[id] {
 					rt.StatusText = "Tab vừa thoát — Watchdog chuẩn bị mở lại..."
 					exitedUnexpectedly = append(exitedUnexpectedly, id)
 				} else {
@@ -2981,8 +3049,22 @@ func (m *Manager) tickSupervisor() {
 		}
 		// Mất nhịp tim quá 75s
 		if rt.Connected && now-rt.LastHeartbeat > 75000 {
+			delete(m.loginStuckSince, id)
 			deadOrHung = append(deadOrHung, id)
 			continue
+		}
+		// Chống treo kẹt màn LOGIN vĩnh viễn dù IPC heartbeat vẫn đều (bỏ qua bảo trì / tạo NV / khai báo 18+ / cooldown server)
+		if rt.Connected && isStuckLoginCandidate(rt.FSMState, rt.StatusText) {
+			since, ok := m.loginStuckSince[id]
+			if !ok {
+				m.loginStuckSince[id] = nowTime
+			} else if nowTime.Sub(since) >= 150*time.Second {
+				delete(m.loginStuckSince, id)
+				deadOrHung = append(deadOrHung, id)
+				continue
+			}
+		} else {
+			delete(m.loginStuckSince, id)
 		}
 
 		// Trim nhẹ WorkingSet mỗi 90s cho tab Headless C# (bỏ qua daemon Rust IOCP dùng ~45KB/acc)
@@ -3786,4 +3868,19 @@ func ProbeNROHandshakeOnConn(conn net.Conn, timeout time.Duration) bool {
 	}
 	keyLen := int(body[0])
 	return keyLen >= 1 && keyLen <= bodyLen-1
+}
+
+// isStuckLoginCandidate trả true khi tab đang kẹt ở trạng thái LOGIN (không phải bảo trì / tạo nhân vật / khai báo 18+ / chờ cooldown server).
+func isStuckLoginCandidate(fsmState, statusText string) bool {
+	if !strings.EqualFold(strings.TrimSpace(fsmState), "LOGIN") {
+		return false
+	}
+	low := strings.ToLower(statusText)
+	if strings.Contains(low, "bảo trì") || strings.Contains(low, "bao tri") ||
+		strings.Contains(low, "tạo nhân vật") || strings.Contains(low, "18+") ||
+		strings.Contains(low, "khai báo") || strings.Contains(low, "cooldown") ||
+		strings.Contains(low, "tải dữ liệu") {
+		return false
+	}
+	return true
 }

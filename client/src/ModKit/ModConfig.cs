@@ -143,6 +143,10 @@ namespace ModKit
             EcoRender.Mode = EcoMode.Full;
             EcoRender.MuteAudio = false;
             EcoRender.MaskCredentials = false;
+            EcoRender.ShowMobsOverride = true;
+            EcoRender.ShowCharsOverride = true;
+            EcoRender.ShowParallaxBg = true;
+            EcoRender.IsWindowFocused = true;
             lock (ExtraLock) Extra.Clear();
         }
 
@@ -167,7 +171,7 @@ namespace ModKit
                 else if (a == "--title" && i + 1 < args.Length) WindowTitle = args[++i];
                 else if (a == "--eco-ms" && i + 1 < args.Length) EcoHiddenTickMs = System.Math.Clamp(ParseInt(args[++i], 55), 16, 250);
                 else if (a == "--speed" && i + 1 < args.Length) GameSpeed = System.Math.Clamp(ParseDouble(args[++i], 1.0), 1.0, 4.0);
-                else if (a == "--fps" && i + 1 < args.Length) TargetFps = System.Math.Clamp(ParseInt(args[++i], 30), 10, 60);
+                else if (a == "--fps" && i + 1 < args.Length) TargetFps = System.Math.Clamp(ParseInt(args[++i], 30), 6, 60);
                 else if (a == "--low-gfx" && i + 1 < args.Length) LowGraphic = ParseBool(args[++i], false);
                 else if (a == "--hud" && i + 1 < args.Length) ShowHud = ParseBool(args[++i], true);
                 else if (a == "--eco-mode" && i + 1 < args.Length) InitialEcoMode = EcoRender.Parse(args[++i], EcoMode.Full);
@@ -237,7 +241,7 @@ namespace ModKit
                 else if (k.Equals("hidden", StringComparison.OrdinalIgnoreCase) || k.Equals("startHidden", StringComparison.OrdinalIgnoreCase)) StartHidden = ParseBool(v, StartHidden);
                 else if (k.Equals("ecoMs", StringComparison.OrdinalIgnoreCase) || k.Equals("ecoHiddenTickMs", StringComparison.OrdinalIgnoreCase)) EcoHiddenTickMs = System.Math.Clamp(ParseInt(v, EcoHiddenTickMs), 16, 250);
                 else if (k.Equals("speed", StringComparison.OrdinalIgnoreCase) || k.Equals("gameSpeed", StringComparison.OrdinalIgnoreCase)) GameSpeed = System.Math.Clamp(ParseDouble(v, GameSpeed), 1.0, 4.0);
-                else if (k.Equals("fps", StringComparison.OrdinalIgnoreCase) || k.Equals("targetFps", StringComparison.OrdinalIgnoreCase)) TargetFps = System.Math.Clamp(ParseInt(v, TargetFps), 10, 60);
+                else if (k.Equals("fps", StringComparison.OrdinalIgnoreCase) || k.Equals("targetFps", StringComparison.OrdinalIgnoreCase)) TargetFps = System.Math.Clamp(ParseInt(v, TargetFps), 6, 60);
                 else if (k.Equals("lowGraphic", StringComparison.OrdinalIgnoreCase) || k.Equals("lowGfx", StringComparison.OrdinalIgnoreCase)) LowGraphic = ParseBool(v, LowGraphic);
                 else if (k.Equals("showHud", StringComparison.OrdinalIgnoreCase) || k.Equals("hud", StringComparison.OrdinalIgnoreCase)) ShowHud = ParseBool(v, ShowHud);
                 else if (k.Equals("ecoMode", StringComparison.OrdinalIgnoreCase)) { InitialEcoMode = EcoRender.Parse(v, InitialEcoMode); EcoRender.Apply(InitialEcoMode); }

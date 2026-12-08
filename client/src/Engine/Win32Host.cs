@@ -46,6 +46,7 @@ public sealed class Win32Host
 	private bool pointerMoved = true;
 	private bool pendingVisualEvent;
 	public bool HasPendingVisualEvent => pendingVisualEvent;
+	public bool IsFocused => window != IntPtr.Zero && GetForegroundWindow() == window;
 	public void ClearVisualEvent() => pendingVisualEvent = false;
     private readonly List<int[]> clicks = new List<int[]>();
     private readonly List<int[]> keys = new List<int[]>();
@@ -128,11 +129,14 @@ public sealed class Win32Host
         if (!directSurface) Frame.AllocatePresenterStorage();
 		if (BeginRender()) { try { Frame.Clear(0); } finally { EndRender(); } }
 
-		AudioEngine = new WaveAudioEngine();
-		if (!AudioEngine.Initialize(SettingsStore.ResolveInitialVolume(), openDevice: false))
+		if (!ModKit.ModConfig.ManagedMode || ModKit.EcoRender.AllowAudio)
 		{
-			AudioEngine.Dispose();
-			AudioEngine = null;
+			AudioEngine = new WaveAudioEngine();
+			if (!AudioEngine.Initialize(SettingsStore.ResolveInitialVolume(), openDevice: false))
+			{
+				AudioEngine.Dispose();
+				AudioEngine = null;
+			}
 		}
 
         return true;
@@ -200,9 +204,17 @@ public sealed class Win32Host
 
     private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
-        pendingVisualEvent = true;
         switch (msg)
         {
+            case 0x0006:
+                pendingVisualEvent = true;
+                return DefWindowProcW(hWnd, msg, wParam, lParam);
+            case 0x0007:
+                pendingVisualEvent = true;
+                return IntPtr.Zero;
+            case 0x0008:
+                return IntPtr.Zero;
+
             case 0x0010:
                 quit = true;
                 OnQuit?.Invoke();
@@ -215,6 +227,7 @@ public sealed class Win32Host
                 return IntPtr.Zero;
 
             case 0x000F:
+                pendingVisualEvent = true;
                 BeginPaint(hWnd, out PAINTSTRUCT ps);
                 EndPaint(hWnd, ref ps);
                 return IntPtr.Zero;
@@ -223,6 +236,7 @@ public sealed class Win32Host
                 return (IntPtr)1;
 
             case 0x0005:
+                pendingVisualEvent = true;
                 int sizeType = (int)wParam.ToInt64();
                 if (sizeType == 1)
                 {
@@ -242,6 +256,7 @@ public sealed class Win32Host
                 return IntPtr.Zero;
 
             case 0x0201:
+                pendingVisualEvent = true;
                 MapClientToFrame((short)(lParam.ToInt64() & 0xFFFF), (short)((lParam.ToInt64() >> 16) & 0xFFFF), out mouseX, out mouseY);
                 mouseDown = true; pointerMoved = true;
                 SetCapture(hWnd);
@@ -249,6 +264,7 @@ public sealed class Win32Host
                 return IntPtr.Zero;
 
             case 0x0202:
+                pendingVisualEvent = true;
                 MapClientToFrame((short)(lParam.ToInt64() & 0xFFFF), (short)((lParam.ToInt64() >> 16) & 0xFFFF), out mouseX, out mouseY);
                 mouseDown = false; pointerMoved = true;
                 ReleaseCapture();
@@ -260,16 +276,19 @@ public sealed class Win32Host
                 if (nx != mouseX || ny != mouseY)
                 {
                     mouseX = nx; mouseY = ny; pointerMoved = true;
+                    if (mouseDown) pendingVisualEvent = true;
                 }
                 return IntPtr.Zero;
 
             case 0x020A:
+                pendingVisualEvent = true;
                 short wheelDelta = (short)((wParam.ToInt64() >> 16) & 0xFFFF);
                 OnScroll?.Invoke((wheelDelta / 120) * 10);
                 return IntPtr.Zero;
 
             case 0x0100:
             case 0x0104:
+                pendingVisualEvent = true;
                 int vk = (int)wParam.ToInt64();
                 int gameKey = MapVirtualKeyToGameKey(vk);
                 bool ctrl = (GetKeyState(0x11) & 0x8000) != 0;
@@ -294,6 +313,7 @@ public sealed class Win32Host
 
             case 0x0101:
             case 0x0105:
+                pendingVisualEvent = true;
                 int vkUp = (int)wParam.ToInt64();
                 int gameKeyUp = MapVirtualKeyToGameKey(vkUp);
                 if (!IsPrintableTextKey(gameKeyUp) && !IsTextEditingKey(gameKeyUp))
@@ -301,6 +321,7 @@ public sealed class Win32Host
                 return IntPtr.Zero;
 
             case 0x0102:
+                pendingVisualEvent = true;
                 char ch = (char)wParam.ToInt64();
                 if (ch >= 32 && ch != 127 && TField.ActiveTextField != null)
                 {
@@ -717,6 +738,9 @@ public sealed class Win32Host
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern short GetKeyState(int nVirtKey);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    private static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);

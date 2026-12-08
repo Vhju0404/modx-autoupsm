@@ -25,6 +25,13 @@ internal static class HiddenMemoryCleanup
     }
     internal static void Cancel() => Interlocked.Exchange(ref pendingGeneration, -1);
 
+    internal static void TrimWorkingSetOnly()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        try { EmptyWorkingSet(GetCurrentProcess()); }
+        catch { }
+    }
+
     internal static void CompactAndTrimWorkingSet()
     {
         if (!OperatingSystem.IsWindows()) return;

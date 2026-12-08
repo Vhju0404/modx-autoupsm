@@ -45,9 +45,17 @@ namespace Mod.Core
         private SessionPhase phase = SessionPhase.Standby;
         private long nextActionAtMs;
         private long enteredPhaseAtMs;
+        private long mapLoadingSinceMs;
+        private int lastDownloadCount = -1;
+        private long lastDownloadProgressAtMs;
         private int consecutiveFailures;
         private string lastReason = "";
         private bool createCharNotified;
+
+        public const long MapLoadTimeoutMs = 12000L;
+        public const long AuthStallTimeoutMs = 15000L;
+        public const long BootStallTimeoutMs = 18000L;
+        public const long DownloadStallTimeoutMs = 30000L;
 
         public override string Name => "Core.SessionGuard";
         public SessionPhase Phase => phase;
@@ -63,6 +71,9 @@ namespace Mod.Core
             phase = SessionPhase.Standby;
             nextActionAtMs = 0;
             enteredPhaseAtMs = 0;
+            mapLoadingSinceMs = 0;
+            lastDownloadCount = -1;
+            lastDownloadProgressAtMs = 0;
             consecutiveFailures = 0;
             lastReason = "";
             createCharNotified = false;
@@ -118,10 +129,37 @@ namespace Mod.Core
         /// </summary>
         public static bool IsInWorldScreen(mScreen currentScreen, bool hasLoadedChar, bool isLoadingMap, bool isConnected)
         {
-            if (currentScreen == null || !hasLoadedChar || isLoadingMap) return false;
-            if (currentScreen == GameScr.instance) return true;
-            return isConnected && currentScreen is Assets.src.g.ClientInput;
+            if (currentScreen == null || !hasLoadedChar || isLoadingMap || !isConnected) return false;
+            if (GameScr.instance != null && currentScreen == GameScr.instance) return true;
+            return currentScreen is Assets.src.g.ClientInput;
         }
+
+        /// <summary>
+        /// Màn hình không thuộc cụm đăng nhập (ví dụ kẹt lại ở GameScr/TransportScr/ServerScr/SelectCharScr sau khi đứt mạng)
+        /// cần được đưa về ServerListScreen/LoginScr để SessionGuard nối lại sạch.
+        /// </summary>
+        public static bool NeedsResetToLoginScreen(mScreen currentScreen)
+            => currentScreen != null
+                && !(currentScreen is SplashScr)
+                && !(currentScreen is ServerListScreen)
+                && !(currentScreen is LoginScr)
+                && !IsYieldLoginScreen(currentScreen);
+
+        /// <summary>
+        /// Đang chuyển map hoặc đi tàu vũ trụ khi socket chính vẫn thông — KHÔNG phải mất kết nối (tránh báo giả left-world).
+        /// </summary>
+        public static bool IsTransitioningWorldMap(mScreen currentScreen, bool hasLoadedChar, bool isLoadingMap, bool isConnected)
+        {
+            if (!isConnected || !hasLoadedChar || currentScreen == null) return false;
+            if (currentScreen is TransportScr) return true;
+            return isLoadingMap && currentScreen == GameScr.instance;
+        }
+
+        public static bool ShouldAbortStalledAuth(SessionPhase currentPhase, long enteredAtMs, long nowMs)
+            => currentPhase == SessionPhase.Authenticating && enteredAtMs > 0 && nowMs - enteredAtMs >= AuthStallTimeoutMs;
+
+        public static bool NeedsInitialDataDownload(bool loadScreen, bool bigOk, bool isGetData)
+            => !loadScreen && !bigOk && !isGetData;
 
         public static bool IsYieldLoginScreenType(Type screenType)
             => screenType == typeof(CreateCharScr) || screenType == typeof(Assets.src.g.RegisterScreen);
@@ -136,10 +174,12 @@ namespace Mod.Core
 
             Char me = Char.myCharz();
             bool hasChar = me != null && !string.IsNullOrEmpty(me.cName);
+            bool isConnected = Session_ME.gI().isConnected();
             bool currentlyInGame = GameOps.InGame
-                || IsInWorldScreen(GameCanvas.currentScreen, hasChar, Char.isLoadingMap, Session_ME.gI().isConnected());
+                || IsInWorldScreen(GameCanvas.currentScreen, hasChar, Char.isLoadingMap, isConnected);
             if (currentlyInGame)
             {
+                mapLoadingSinceMs = 0;
                 createCharNotified = false;
                 if (phase != SessionPhase.InGame)
                 {
@@ -151,6 +191,17 @@ namespace Mod.Core
                 }
                 return;
             }
+
+            if (phase == SessionPhase.InGame && IsTransitioningWorldMap(GameCanvas.currentScreen, hasChar, Char.isLoadingMap, isConnected))
+            {
+                if (mapLoadingSinceMs == 0) mapLoadingSinceMs = nowMs;
+                if (nowMs - mapLoadingSinceMs < MapLoadTimeoutMs)
+                    return;
+                mapLoadingSinceMs = 0;
+                ForceRelog("map-load-timeout");
+                return;
+            }
+            mapLoadingSinceMs = 0;
 
             if (IsYieldLoginScreen(GameCanvas.currentScreen))
             {
@@ -172,7 +223,7 @@ namespace Mod.Core
 
             if (phase == SessionPhase.InGame && !currentlyInGame)
             {
-                ScheduleBackoff(nowMs, "left-world");
+                ScheduleBackoff(nowMs, isConnected ? "left-world" : "socket-lost");
                 return;
             }
 
@@ -229,7 +280,7 @@ namespace Mod.Core
         public void ForceRelog(string reason = "relog")
         {
             long now = Environment.TickCount64;
-            try { Session_ME.gI().close(); } catch { }
+            try { Session_ME.gI().close("SG.forceRelog:" + (reason ?? "")); } catch { }
             try { Session_ME2.gI().close(); } catch { }
             if (IsAutomated)
                 Transition(SessionPhase.Cooldown, now, 3000, reason);
@@ -351,23 +402,95 @@ namespace Mod.Core
             if (GameCanvas.currentDialog != null)
                 GameCanvas.endDlg();
 
+            if (NeedsResetToLoginScreen(GameCanvas.currentScreen))
+            {
+                if (ActionGate.TryPass(ActionChannel.Login, nowMs))
+                {
+                    CloseStaleSockets();
+                    ServerListScreen.isGetData = false;
+                    ServerListScreen.waitToLogin = false;
+                    if (GameCanvas.instance != null)
+                        GameCanvas.instance.doResetToLoginScr(GameCanvas.serverScreen);
+                    else
+                    {
+                        if (GameCanvas.serverScreen == null) GameCanvas.serverScreen = new ServerListScreen();
+                        GameCanvas.serverScreen.switchToMe();
+                    }
+                    enteredPhaseAtMs = nowMs;
+                    ModHost.HudStatus = "Resetting session...";
+                }
+                return;
+            }
+
             if (GameCanvas.currentScreen is SplashScr)
             {
+                if (phase == SessionPhase.Booting && enteredPhaseAtMs > 0 && nowMs - enteredPhaseAtMs >= BootStallTimeoutMs)
+                {
+                    CloseStaleSockets();
+                    if (GameCanvas.serverScreen == null) GameCanvas.serverScreen = new ServerListScreen();
+                    GameCanvas.serverScreen.switchToMe();
+                    enteredPhaseAtMs = nowMs;
+                    return;
+                }
                 ModHost.HudStatus = "Splash...";
                 return;
             }
 
-            if (GameCanvas.currentScreen is ServerListScreen)
+            if (GameCanvas.currentScreen is ServerListScreen server)
             {
-                if (!ServerListScreen.isGetData && ActionGate.TryPass(ActionChannel.Login, nowMs))
+                if (ServerListScreen.isGetData && ServerListScreen.bigOk && ServerListScreen.loadScreen)
+                    ServerListScreen.isGetData = false;
+                if (ServerListScreen.isGetData)
+                {
+                    int curCount = ServerListScreen.demPercent;
+                    if (curCount != lastDownloadCount || lastDownloadProgressAtMs == 0)
+                    {
+                        lastDownloadCount = curCount;
+                        lastDownloadProgressAtMs = nowMs;
+                        enteredPhaseAtMs = nowMs;
+                    }
+                    if (nowMs - lastDownloadProgressAtMs >= DownloadStallTimeoutMs)
+                    {
+                        CloseStaleSockets();
+                        ServerListScreen.isGetData = false;
+                        lastDownloadCount = -1;
+                        lastDownloadProgressAtMs = 0;
+                        ScheduleBackoff(nowMs, "download-timeout");
+                        return;
+                    }
+                    ModHost.HudStatus = $"Đang tải dữ liệu ({ServerListScreen.percent}%)";
+                    return;
+                }
+                lastDownloadCount = -1;
+                lastDownloadProgressAtMs = 0;
+
+                if (phase == SessionPhase.Booting && enteredPhaseAtMs > 0 && nowMs - enteredPhaseAtMs >= BootStallTimeoutMs)
+                {
+                    CloseStaleSockets();
+                    ServerListScreen.isGetData = false;
+                    ScheduleBackoff(nowMs, "serverlist-timeout");
+                    return;
+                }
+                if (ActionGate.TryPass(ActionChannel.Login, nowMs))
                 {
                     ModHost.ApplyTargetServer();
                     if (!Session_ME.gI().isConnected())
                         ConnectTargetServerSafe();
                     else if (Session_ME.HandshakeComplete && !Controller.isConnectOK)
                     {
-                        if (GameCanvas.loginScr == null) GameCanvas.loginScr = new LoginScr();
-                        GameCanvas.loginScr.switchToMe();
+                        if (NeedsInitialDataDownload(ServerListScreen.loadScreen, ServerListScreen.bigOk, ServerListScreen.isGetData))
+                        {
+                            server.perform(2, null);
+                            enteredPhaseAtMs = nowMs;
+                            lastDownloadCount = ServerListScreen.demPercent;
+                            lastDownloadProgressAtMs = nowMs;
+                            ModHost.HudStatus = "Đang tải dữ liệu game...";
+                        }
+                        else
+                        {
+                            if (GameCanvas.loginScr == null) GameCanvas.loginScr = new LoginScr();
+                            GameCanvas.loginScr.switchToMe();
+                        }
                     }
                 }
                 return;
@@ -375,8 +498,21 @@ namespace Mod.Core
 
             if (GameCanvas.currentScreen is LoginScr login)
             {
-                if (phase == SessionPhase.Authenticating && nowMs - enteredPhaseAtMs < 12000)
+                if (ShouldAbortStalledAuth(phase, enteredPhaseAtMs, nowMs))
+                {
+                    CloseStaleSockets();
+                    ScheduleBackoff(nowMs, "auth-timeout");
                     return;
+                }
+                if (phase == SessionPhase.Authenticating)
+                    return;
+
+                if (phase == SessionPhase.Booting && enteredPhaseAtMs > 0 && nowMs - enteredPhaseAtMs >= BootStallTimeoutMs)
+                {
+                    CloseStaleSockets();
+                    ScheduleBackoff(nowMs, "handshake-timeout");
+                    return;
+                }
 
                 if (!ActionGate.TryPass(ActionChannel.Login, nowMs))
                     return;
@@ -430,6 +566,18 @@ namespace Mod.Core
                     login.doLogin();
                 }
             }
+        }
+
+        private static void CloseStaleSockets()
+        {
+            Controller.isConnectOK = false;
+            Controller.isMainConnectOK = false;
+            Controller.isLoadingData = false;
+            Controller.isStopReadMessage = false;
+            Char.isLoadingMap = false;
+            GameCanvas.isLoading = false;
+            try { Session_ME.gI().close("SG.closeStale"); } catch { }
+            try { Session_ME2.gI().close(); } catch { }
         }
 
         private static void ConnectTargetServerSafe()

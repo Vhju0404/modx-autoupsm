@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::bot::profile::FarmProfile;
 use crate::bot::quest_catalog::is_current_quest_target_boss;
@@ -23,6 +23,23 @@ pub struct SurvivalEngine {
     pub last_move_ms: i64,
     pub last_bean_use_ms: i64,
     pub last_revive_ms: i64,
+    pub last_tdlt_use_ms: i64,
+    pub last_flag_req_ms: i64,
+    pub manual_flag_override: Option<i8>,
+    pub was_dead_flag_track: bool,
+    pub flag_death_times: VecDeque<i64>,
+    pub flag_pause_until_ms: i64,
+
+    pub tdlt_travel_started_ms: i64,
+    pub tdlt_arrived_shop_ms: i64,
+    pub tdlt_last_buy_ms: i64,
+    pub tdlt_last_npc_ms: i64,
+    pub tdlt_shop_map_id: u16,
+    pub tdlt_shop_npc_id: i16,
+    pub tdlt_shop_is_santa: bool,
+    pub tdlt_buy_attempts: u32,
+    pub tdlt_gems_before_buy: i32,
+    pub tdlt_buy_backoff_until_ms: i64,
 
     pub was_dead_last_tick: bool,
     pub last_death_at_ms: i64,
@@ -79,12 +96,12 @@ impl SurvivalEngine {
     }
 
     pub fn select_dynamic_power_map(&mut self, gender: i8, power: i64, task_id: i32) -> u16 {
-        let ladder: [u16; 7] = match gender {
-            1 => [7, 8, 9, 11, 12, 33, 34],
-            2 => [14, 15, 16, 17, 18, 37, 38],
-            _ => [0, 1, 2, 3, 4, 29, 30],
+        let ladder: [u16; 9] = match gender {
+            1 => [7, 8, 9, 11, 12, 33, 34, 10, 68],
+            2 => [14, 15, 16, 17, 18, 37, 38, 19, 68],
+            _ => [0, 1, 2, 3, 4, 29, 30, 6, 68],
         };
-        let min_task: [i32; 7] = [0, 2, 4, 7, 8, 9, 15];
+        let min_task: [i32; 9] = [0, 2, 4, 7, 8, 9, 15, 17, 21];
 
         let mut tier: i32 = if power < 1_600 {
             0
@@ -98,8 +115,12 @@ impl SurvivalEngine {
             4
         } else if power < 950_000 {
             5
-        } else {
+        } else if power < 2_500_000 {
             6
+        } else if power < 7_000_000 {
+            7
+        } else {
+            8
         };
         tier = (tier - self.map_tier_penalty.max(0)).max(0);
         if power >= 1_600 && tier == 0 && task_id >= 2 {
@@ -351,6 +372,13 @@ impl SurvivalEngine {
             return None;
         }
         let boss = find_dangerous_wild_boss(st)?.clone();
+        // On NV#11 master maps (5 Đảo Kamê / 13 Đảo Guru / 20 Vách núi đen), don't abandon NPC talk for distant Broly.
+        if st.task.task_id == 11 && matches!(st.map_id, 5 | 13 | 20) {
+            let boss_dist = (st.cx - boss.x).abs() + (st.cy - boss.y).abs();
+            if st.menu.is_some() || boss_dist > 220 {
+                return None;
+            }
+        }
         if st.task.task_id >= 2 {
             self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 300_000);
             let want_switch = now_ms - self.last_boss_switch_ms >= 6000;

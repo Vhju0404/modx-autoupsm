@@ -9723,7 +9723,7 @@ public class Panel : IActionListener, IChatable
 		}
 		if (idAction == 10019)
 		{
-			Session_ME.gI().close();
+			Session_ME.gI().close("Panel.10019");
 			Rms.saveRMSString(Rms.RMS_acc, string.Empty);
 			Rms.saveRMSString(Rms.RMS_pass, string.Empty);
 			GameCanvas.loginScr.tfPass.setText(string.Empty);
@@ -9744,7 +9744,7 @@ public class Panel : IActionListener, IChatable
 		}
 		if (idAction == 10031)
 		{
-			Session_ME.gI().close();
+			Session_ME.gI().close("Panel.10031");
 		}
 		if (idAction == 11000)
 		{

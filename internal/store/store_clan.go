@@ -10,6 +10,8 @@ func DefaultClanPipelineConfig() model.ClanPipelineConfig {
 	return model.ClanPipelineConfig{
 		Enabled:                false,
 		ClonesPerClan:          3,
+		MaxInflightPerClan:     2,
+		JoinStaggerSec:         2,
 		LeaderHeadless:         true,
 		LeaderAcceptAll:        false,
 		ManualWaitAccept:       false,
@@ -24,6 +26,12 @@ func (s *Store) loadClanDataLocked() {
 	if err := readJSON(filepath.Join(s.dataDir, "clan_config.json"), &s.ClanConfig); err != nil || s.ClanConfig.ClonesPerClan <= 0 {
 		s.ClanConfig = DefaultClanPipelineConfig()
 	} else {
+		if s.ClanConfig.MaxInflightPerClan <= 0 {
+			s.ClanConfig.MaxInflightPerClan = 2
+		}
+		if s.ClanConfig.JoinStaggerSec < 0 {
+			s.ClanConfig.JoinStaggerSec = 2
+		}
 		if s.ClanConfig.LeaderAcceptTimeoutSec < 20 {
 			s.ClanConfig.LeaderAcceptTimeoutSec = 90
 		}
@@ -64,6 +72,12 @@ func (s *Store) GetClanConfig() model.ClanPipelineConfig {
 	if cfg.ClonesPerClan <= 0 {
 		cfg.ClonesPerClan = 3
 	}
+	if cfg.MaxInflightPerClan <= 0 {
+		cfg.MaxInflightPerClan = 2
+	}
+	if cfg.JoinStaggerSec < 0 {
+		cfg.JoinStaggerSec = 0
+	}
 	if cfg.LeaderAcceptTimeoutSec < 20 {
 		cfg.LeaderAcceptTimeoutSec = 90
 	}
@@ -75,6 +89,16 @@ func (s *Store) SaveClanConfig(cfg model.ClanPipelineConfig) error {
 		cfg.ClonesPerClan = 1
 	} else if cfg.ClonesPerClan > 20 {
 		cfg.ClonesPerClan = 20
+	}
+	if cfg.MaxInflightPerClan < 1 {
+		cfg.MaxInflightPerClan = 1
+	} else if cfg.MaxInflightPerClan > 20 {
+		cfg.MaxInflightPerClan = 20
+	}
+	if cfg.JoinStaggerSec < 0 {
+		cfg.JoinStaggerSec = 0
+	} else if cfg.JoinStaggerSec > 30 {
+		cfg.JoinStaggerSec = 30
 	}
 	if cfg.LeaderAcceptTimeoutSec < 20 {
 		cfg.LeaderAcceptTimeoutSec = 20
@@ -182,4 +206,67 @@ func (s *Store) DeleteClans(ids []string) ([]string, error) {
 		}
 	}
 	return leaderAccIDs, nil
+}
+
+// ReleaseClonesFromClans gỡ gắn bang & trả lại AssignedCount cho các clone bị xóa hoặc đổi server.
+func (s *Store) ReleaseClonesFromClans(accountIDs []string) error {
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	targets := make(map[string]bool, len(accountIDs))
+	for _, id := range accountIDs {
+		targets[id] = true
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	releaseByClan := make(map[string][]string)
+	accDirty := false
+	for i := range s.Accounts {
+		a := &s.Accounts[i]
+		if !targets[a.ID] || a.AssignedClanKey == "" {
+			continue
+		}
+		releaseByClan[a.AssignedClanKey] = append(releaseByClan[a.AssignedClanKey], a.ID)
+		a.AssignedClanKey = ""
+		a.AssignedClanName = ""
+		a.AssignedClanID = 0
+		accDirty = true
+	}
+	if len(releaseByClan) == 0 {
+		return nil
+	}
+
+	clanDirty := false
+	for i := range s.Clans {
+		c := &s.Clans[i]
+		relIDs, ok := releaseByClan[c.ID]
+		if !ok || len(relIDs) == 0 {
+			continue
+		}
+		joinedSet := make(map[string]bool, len(c.JoinedAccountIDs))
+		for _, jid := range c.JoinedAccountIDs {
+			joinedSet[jid] = true
+		}
+		for _, aid := range relIDs {
+			if !joinedSet[aid] && c.AssignedCount > c.JoinedCount && c.AssignedCount > 0 {
+				c.AssignedCount--
+				clanDirty = true
+			}
+		}
+		if c.Status == "accepting" && c.AssignedCount <= c.JoinedCount {
+			c.Status = "ready"
+			clanDirty = true
+		}
+	}
+	if clanDirty {
+		if err := writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans); err != nil {
+			return err
+		}
+	}
+	if accDirty {
+		return s.persistAccountsLocked()
+	}
+	return nil
 }

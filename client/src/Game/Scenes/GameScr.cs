@@ -5151,6 +5151,10 @@ public class GameScr : mScreen, IChatable
 
 	public void paintBgItem(mGraphics g, int layer)
 	{
+		if (!ModKit.EcoRender.DrawBgItems)
+		{
+			return;
+		}
 		for (int i = 0; i < TileMap.vCurrItem.size(); i++)
 		{
 			BgItem bgItem = (BgItem)TileMap.vCurrItem.elementAt(i);

@@ -25,6 +25,7 @@ if not "%SELFRC%"=="0" exit /b %SELFRC%
 
 echo === [2/5] Build Clean-Room Rust IOCP Swarm (game\nro-swarm.exe) ===
 set "PATH=%USERPROFILE%\.cargo\bin;%PATH%"
+if exist "C:\Tools\mingw64\bin" set "PATH=C:\Tools\mingw64\bin;%PATH%"
 pushd swarm-rs
 set "UP_ESC=%USERPROFILE:\=\\%"
 set "CD_ESC=%CD:\=\\%"

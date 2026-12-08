@@ -1,8 +1,8 @@
 use crate::bot::clan::ClanCoordinator;
-use crate::bot::combat::CombatEngine;
+use crate::bot::combat::{effective_no_exp_restart_sec, should_run_zone_watchdog, CombatEngine};
 use crate::bot::potential::{choose_next_stat, compute_potential_batch, tick_auto_equip};
 use crate::bot::profile::{evaluate_milestone_with_overrides, is_clan_quest_reached, FarmProfile};
-use crate::bot::quest::QuestEngine;
+use crate::bot::quest::{should_restart_stalled_quest_step, QuestEngine};
 use crate::bot::quest_catalog::task_title;
 use crate::bot::survival::SurvivalEngine;
 use crate::proto::codec::Packet;
@@ -105,10 +105,16 @@ impl BotFsm {
         self.combat.last_zone_switch_ms = 0;
         self.combat.sell_started_ms = 0;
         self.combat.sell_quoted_idx = None;
+        self.combat.locked_mob_id = None;
         self.combat.watchdog.reset();
+        self.quest.last_step_sig.clear();
+        self.quest.step_entered_ms = 0;
         self.survival.need_home_recovery = false;
         self.survival.home_recovery_start_ms = 0;
         self.survival.home_arrived_at_ms = 0;
+        self.survival.tdlt_travel_started_ms = 0;
+        self.survival.tdlt_arrived_shop_ms = 0;
+        self.survival.tdlt_buy_attempts = 0;
     }
 
     pub fn on_server_notice(&mut self, text: &str, st: &SessionState, now_ms: i64, events: &mut Vec<BotEvent>) {
@@ -195,6 +201,9 @@ impl BotFsm {
         if let Some(dmsg) = self.survival.track_death_and_penalty(st, now_ms, self.quest.was_fighting_quest_boss) {
             events.push(BotEvent::QuestInfo(dmsg));
         }
+        if let Some(fmsg) = self.survival.track_flag_death(st, now_ms, self.quest.was_fighting_quest_boss) {
+            events.push(BotEvent::QuestInfo(fmsg));
+        }
 
         // Dead -> free return town
         if self.survival.try_auto_revive(st, now_ms, &mut out) {
@@ -214,6 +223,7 @@ impl BotFsm {
             let main = st.task.name.to_lowercase();
             if is_clan_quest_reached(st.task.task_id as i32, 12, &sub, &main) {
                 if let Some(cmsg) = self.clan.tick_clone(st, now_ms, &mut out, &mut events) {
+                    self.combat.last_exp_ms = now_ms;
                     self.set_state("CLAN", &cmsg);
                     return (out, events);
                 }
@@ -225,9 +235,15 @@ impl BotFsm {
             return (out, events);
         }
 
-        // Beans & home pea
+        // Beans, home pea, Auto TDLT & Auto PK Flag
         self.survival.try_eat_bean(st, &self.profile, world, now_ms, &mut out);
         self.survival.try_silent_harvest_home_pea(st, &self.profile, now_ms, &mut out);
+        if let Some(tmsg) = self.survival.try_auto_use_tdlt(st, &self.profile, now_ms, &mut out) {
+            events.push(BotEvent::QuestInfo(tmsg));
+        }
+        if let Some(fmsg) = self.survival.try_auto_enable_flag(st, &self.profile, now_ms, &mut out) {
+            events.push(BotEvent::QuestInfo(fmsg));
+        }
 
         // Zero-gem home recovery
         if let Some(label) = self.survival.handle_zero_gem_home_recovery(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
@@ -283,6 +299,11 @@ impl BotFsm {
             }
         }
 
+        // Abort stalled TĐLT shop travel > 60s before nav early-return
+        if let Some(ev) = self.survival.abort_timed_out_tdlt_travel(st, &mut self.nav, now_ms) {
+            events.push(BotEvent::QuestInfo(ev));
+        }
+
         // Active Xmap travel
         if self.nav.is_busy() {
             let dst = self.nav.target_map.unwrap_or(st.map_id);
@@ -300,6 +321,18 @@ impl BotFsm {
             return (out, events);
         }
 
+        // Auto-buy TĐLT at home village shop (or Santa if NV > 11 & strictly closer)
+        if let Some((label, ev_opt)) = self.survival.handle_auto_buy_tdlt(st, &self.profile, graph, &mut self.nav, now_ms, &mut out) {
+            if let Some(ev) = ev_opt {
+                events.push(BotEvent::QuestInfo(ev));
+            }
+            if self.nav.is_busy() {
+                out.extend(self.nav.tick(st, graph, world, now_ms));
+            }
+            self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "BUFF" }, &label);
+            return (out, events);
+        }
+
         // Main Quest Engine
         if self.quest.should_run_quest_now_with_override(st, &self.profile, self.target_task_override) {
             let (handled, want_combat, label, want_sw) =
@@ -311,9 +344,20 @@ impl BotFsm {
                 if self.nav.is_busy() {
                     out.extend(self.nav.tick(st, graph, world, now_ms));
                 } else {
-                    if want_combat {
+                    if want_combat
+                        && should_run_zone_watchdog(
+                            st.task.task_id as i32,
+                            st.map_id,
+                            st.gender as u16 + 21,
+                            st.is_training_map(),
+                        )
+                    {
                         let no_exp = self.combat.last_exp_sec(now_ms);
-                        if self.profile.no_exp_restart_sec > 30 && no_exp >= self.profile.no_exp_restart_sec {
+                        let eff_restart = effective_no_exp_restart_sec(
+                            st.task.task_id as i32,
+                            self.profile.no_exp_restart_sec,
+                        );
+                        if eff_restart > 30 && no_exp >= eff_restart {
                             events.push(BotEvent::StuckRestart(format!(
                                 "Không nhảy TN {}s tại map {} K{} ({})",
                                 no_exp, st.map_id, st.zone_id, label
@@ -331,6 +375,21 @@ impl BotFsm {
                     }
                     if want_combat {
                         let _ = self.combat.tick_combat(st, &self.profile, &self.quest, world, now_ms, &mut out);
+                    } else if self.quest.step_entered_ms > 0
+                        && should_restart_stalled_quest_step(
+                            now_ms - self.quest.step_entered_ms,
+                            self.combat.last_exp_sec(now_ms),
+                            st.reset_point_count,
+                            self.quest.was_fighting_quest_boss,
+                            st.captcha.is_some(),
+                        )
+                    {
+                        let stuck_s = (now_ms - self.quest.step_entered_ms).max(0) / 1000;
+                        events.push(BotEvent::StuckRestart(format!(
+                            "Kẹt bước NV {}s tại map {} (RP={}: {})",
+                            stuck_s, st.map_id, st.reset_point_count, label
+                        )));
+                        return (out, events);
                     }
                 }
                 self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "QUEST" }, &label);
@@ -347,14 +406,25 @@ impl BotFsm {
             return (out, events);
         }
 
-        // No-EXP hard restart watchdog
-        let no_exp = self.combat.last_exp_sec(now_ms);
-        if self.profile.no_exp_restart_sec > 30 && no_exp >= self.profile.no_exp_restart_sec {
-            events.push(BotEvent::StuckRestart(format!(
-                "Không nhảy TN {}s tại map {} K{}",
-                no_exp, st.map_id, st.zone_id
-            )));
-            return (out, events);
+        // No-EXP hard restart watchdog (includes NV#1.0 Mộc nhân post-KYC capped at 90s)
+        if should_run_zone_watchdog(
+            st.task.task_id as i32,
+            st.map_id,
+            st.gender as u16 + 21,
+            st.is_training_map(),
+        ) {
+            let no_exp = self.combat.last_exp_sec(now_ms);
+            let eff_restart = effective_no_exp_restart_sec(
+                st.task.task_id as i32,
+                self.profile.no_exp_restart_sec,
+            );
+            if eff_restart > 30 && no_exp >= eff_restart {
+                events.push(BotEvent::StuckRestart(format!(
+                    "Không nhảy TN {}s tại map {} K{}",
+                    no_exp, st.map_id, st.zone_id
+                )));
+                return (out, events);
+            }
         }
 
         // Zone switch
@@ -415,13 +485,15 @@ impl BotFsm {
         }
         let sub = st.task.current_sub_name().to_lowercase();
         let main = st.task.name.to_lowercase();
+        let effective_has_clan = st.has_clan()
+            || (self.clan.is_clone_pipeline_active() && self.clan.is_clone_pipeline_done(st));
         if !evaluate_milestone_with_overrides(
             &self.profile,
             self.target_task_override,
             self.target_power_override,
             st.power,
             st.task.task_id as i32,
-            st.has_clan(),
+            effective_has_clan,
             &sub,
             &main,
         ) {

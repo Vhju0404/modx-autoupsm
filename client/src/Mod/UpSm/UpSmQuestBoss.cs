@@ -12,6 +12,7 @@ namespace Mod.UpSm
     public sealed partial class UpSmQuest
     {
         private bool needReequipArmorAtKarin;
+        private bool payPayReequipLogged;
         private int payPayRemovedArmorId = -1;
         private long payPayArmorStartMs;
         private long payPayLastActMs;
@@ -43,7 +44,7 @@ namespace Mod.UpSm
 
             if (System.Math.Abs(me.cx - boss.cx) > 52 || System.Math.Abs(me.cy - boss.cy) > 52)
             {
-                GameOps.MoveToward(boss.cx + (me.cx < boss.cx ? -22 : 22), boss.cy, 180, snapFloor: false);
+                GameOps.TeleportTo(boss.cx + (me.cx < boss.cx ? -22 : 22), boss.cy, snapFloor: false, maxHopPx: 84);
                 if (boss.cy < GameOps.FindFloorY(me.cx, boss.cy) - 12) me.cvy = 0;
                 if (System.Math.Abs(me.cx - boss.cx) > 52 || System.Math.Abs(me.cy - boss.cy) > 52)
                 {
@@ -52,14 +53,15 @@ namespace Mod.UpSm
                 }
             }
             if (boss.cy < GameOps.FindFloorY(me.cx, boss.cy) - 12) me.cvy = 0;
-            if (best != null && nowMs - lastActionMs >= 240L && ActionGate.TryPass(ActionChannel.Combat, nowMs))
+            if (best != null && GameOps.CanFireGlobalAttack(nowMs) && ActionGate.TryPass(ActionChannel.Combat, nowMs))
             {
                 lastActionMs = nowMs;
-                if (me.myskill != best) { me.myskill = best; Service.gI().selectSkill(best.template.id); }
+                GameOps.SelectSkillDirect(best, nowMs);
                 var vc = new MyVector();
                 vc.addElement(boss);
                 Service.gI().sendPlayerAttack(new MyVector(), vc, 2);
                 best.lastTimeUseThisSkill = mSystem.currentTimeMillis();
+                GameOps.MarkGlobalAttackSent(nowMs);
             }
             setStatus?.Invoke("QUEST", $"Giao chiến Boss: {boss.cName} ({boss.cHP} HP)");
             return true;
@@ -68,7 +70,7 @@ namespace Mod.UpSm
         public static bool ShouldReequipPayPayArmorNow(int mapId, bool hasTauPayPay, long elapsedSinceMapEnterMs)
         {
             if (mapId == 46) return false;
-            if (mapId == 47) return hasTauPayPay || elapsedSinceMapEnterMs >= 1600L;
+            if (mapId == 47) return hasTauPayPay || elapsedSinceMapEnterMs >= 6500L;
             return true;
         }
 
@@ -76,14 +78,15 @@ namespace Mod.UpSm
         {
             Item[] body = me.arrItemBody;
             int idx = (body != null && body.Length > 0 && body[0]?.template?.type == 0) ? 0 : -1;
-            if (idx < 0) { HoldArmorOffForPayPay = true; needReequipArmorAtKarin = true; return false; }
+            if (idx < 0) { HoldArmorOffForPayPay = true; needReequipArmorAtKarin = true; payPayReequipLogged = false; return false; }
             HoldArmorOffForPayPay = true;
             needReequipArmorAtKarin = true;
+            payPayReequipLogged = false;
             payPayRemovedArmorId = body[0].template.id;
             if (GameOps.FreeBagSlots() < 1) return false;
             if (payPayArmorStartMs == 0) payPayArmorStartMs = nowMs;
-            if (nowMs - payPayArmorStartMs >= 2600L) return false;
-            if (nowMs - payPayLastActMs >= 550L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+            if (nowMs - payPayArmorStartMs >= 1400L) return false;
+            if (nowMs - payPayLastActMs >= 400L && ActionGate.TryPass(ActionChannel.Item, nowMs))
             {
                 payPayLastActMs = nowMs;
                 logEvent?.Invoke("Tháo Áo trên Tháp Karin trước khi xuống đánh Tàu Pảy Pảy");
@@ -97,18 +100,18 @@ namespace Mod.UpSm
         {
             if (TileMap.mapID != 46) payPayArmorStartMs = 0;
             if (TileMap.mapID != 46 && TileMap.mapID != 47) HoldArmorOffForPayPay = false;
-            if (!needReequipArmorAtKarin || TileMap.mapID == 46 || Char.ischangingMap) return false;
+            if (!needReequipArmorAtKarin || TileMap.mapID == 46 || Char.ischangingMap || Char.isLockKey) return false;
             if (me.arrItemBody != null && me.arrItemBody.Length > 0 && me.arrItemBody[0]?.template?.type == 0)
             {
                 needReequipArmorAtKarin = false;
+                payPayReequipLogged = false;
                 HoldArmorOffForPayPay = false;
                 payPayRemovedArmorId = -1;
                 return false;
             }
-            long elapsed = mapEnteredAtMs > 0 ? nowMs - mapEnteredAtMs : 2000L;
+            long elapsed = mapEnteredAtMs > 0 ? nowMs - mapEnteredAtMs : 7000L;
             if (!ShouldReequipPayPayArmorNow(TileMap.mapID, FindTauPayPay(me) != null, elapsed))
             {
-                setStatus?.Invoke("QUEST", "Chờ Tàu 77 xuất hiện rồi mặc lại Áo...");
                 return false;
             }
             Item found = null;
@@ -117,19 +120,26 @@ namespace Mod.UpSm
                 for (int i = 0; i < me.arrItemBag.Length; i++)
                 {
                     Item it = me.arrItemBag[i];
-                    if (it?.template != null && it.template.type == 0 && (payPayRemovedArmorId < 0 || it.template.id == payPayRemovedArmorId))
+                    if (it?.template == null || it.template.type != 0) continue;
+                    if (it.template.gender != 3 && it.template.gender != me.cgender) continue;
+                    if (it.template.strRequire > me.cPower) continue;
+                    if (payPayRemovedArmorId < 0 || it.template.id == payPayRemovedArmorId)
                     { found = it; break; }
                 }
             }
-            if (found == null) { needReequipArmorAtKarin = false; HoldArmorOffForPayPay = false; return false; }
-            if (nowMs - payPayLastActMs >= 450L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+            if (found == null) { needReequipArmorAtKarin = false; payPayReequipLogged = false; HoldArmorOffForPayPay = false; return false; }
+            if (nowMs - payPayLastActMs >= 850L && ActionGate.TryPass(ActionChannel.Item, nowMs))
             {
                 payPayLastActMs = nowMs;
-                logEvent?.Invoke($"Mặc lại {found.template.name} chiến Tàu Pảy Pảy (0 mất máu)");
+                if (!payPayReequipLogged)
+                {
+                    payPayReequipLogged = true;
+                    logEvent?.Invoke($"Mặc lại {found.template.name} chiến Tàu Pảy Pảy (0 mất máu)");
+                }
                 Service.gI().getItem(4, (sbyte)found.indexUI);
             }
-            setStatus?.Invoke("QUEST", "Mặc lại Áo chiến Tàu 77...");
-            return TileMap.mapID == 47;
+            // Non-blocking: mặc áo song song, không làm chậm nhịp đánh Tàu 77
+            return false;
         }
 
         private void TrackPickAttempt(int itemMapId, long nowMs)

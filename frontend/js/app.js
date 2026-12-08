@@ -544,6 +544,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
+  const hideTrayBtn = document.getElementById('btn-hide-ui-tray');
+  if (hideTrayBtn) {
+    hideTrayBtn.onclick = () => {
+      window.MX.toast('🪫 Đang thu giao diện về khay hệ thống (xả RAM Edge) — bấm icon MOD X ở góc phải Taskbar để mở lại!', 'ok');
+      setTimeout(() => window.close(), 280);
+    };
+  }
+
   const quitBtn = document.getElementById('btn-quit-app');
   if (quitBtn) {
     quitBtn.onclick = async () => {

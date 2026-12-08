@@ -18,6 +18,7 @@ window.MX.ProfilesTab = (function () {
     moc_1_karin: '🥇 Mốc 1: Đến Nhiệm Vụ Thần Mèo là ngưng',
     moc_2_clan: '🥈 Mốc 2: Đến Nhiệm Vụ Vào 1 Bang Hội (sau giao truyện) là ngưng',
     moc_3_1m5: '🥉 Mốc 3: Train Quái Tới 1.500.000 SM là ngưng',
+    moc_nappa: '🔥 Mốc Nappa: Zero → Qua Bang → Săn Boss Nappa (NV #22)',
     custom: '⚙️ Mốc Tự Chỉnh (Tự đặt Sức Mạnh & Nhiệm vụ dừng)',
   };
 
@@ -146,8 +147,11 @@ window.MX.ProfilesTab = (function () {
             <input type="number" id="p-tpow" value="${numOr(p.target_power, 0)}" min="0" step="10000" />
           </div>
           <div class="field">
-            <label>🧭 Nhiệm vụ cần tới (10 = NV Thần Mèo, 12 = Vào 1 Bang, 0 = Chỉ train quái)</label>
-            <input type="number" id="p-ttask" value="${numOr(p.target_task_id, 0)}" min="0" max="40" />
+            <label>🧭 Mốc Nhiệm Vụ chuẩn TeaMobi (Zero → Boss Nappa)</label>
+            <div style="display:flex;gap:6px;">
+              <select id="p-ttask-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(numOr(p.target_task_id, 0), '0 — Chỉ train quái (không dừng theo NV)')}</select>
+              <input type="number" id="p-ttask" value="${numOr(p.target_task_id, 0)}" min="0" max="50" style="width:68px;" title="Số NV dừng" />
+            </div>
           </div>
           <div class="field">
             <label>Khi Đạt Mốc Xong Sẽ Làm Gì?</label>
@@ -182,14 +186,33 @@ window.MX.ProfilesTab = (function () {
           <label class="check-row"><input type="checkbox" id="p-uppea2" ${p.auto_upgrade_pea_lv2 ? 'checked' : ''} /> 🌱 <b>Tự nâng Cây Đậu Thần lên Lv2</b> (Về nhà đủ vàng tự nâng cây đậu Lv2 — tùy chọn bật/tắt)</label>
         </div>
 
+        <div class="form-grid" style="margin-top:10px;">
+          <div class="field" style="grid-column:span 2;">
+            <label>🚩 Tự động Bật Cờ PK (+Tiềm Năng / Sức Mạnh khi đánh quái)</label>
+            <select id="p-autoflag">
+              <option value="0" ${!p.auto_flag_type ? 'selected' : ''}>🏳 Không tự bật cờ (mặc định)</option>
+              <option value="8" ${p.auto_flag_type === 8 ? 'selected' : ''}>🏴 Cờ Đen (+10% TNSM · cày nhanh nhất)</option>
+              <option value="1" ${p.auto_flag_type === 1 ? 'selected' : ''}>🟦 Cờ Xanh dương (+5% TNSM)</option>
+              <option value="2" ${p.auto_flag_type === 2 ? 'selected' : ''}>🟥 Cờ Đỏ (+5% TNSM)</option>
+              <option value="3" ${p.auto_flag_type === 3 ? 'selected' : ''}>🟪 Cờ Tím (+5% TNSM)</option>
+              <option value="4" ${p.auto_flag_type === 4 ? 'selected' : ''}>🟨 Cờ Vàng (+5% TNSM)</option>
+              <option value="5" ${p.auto_flag_type === 5 ? 'selected' : ''}>🟩 Cờ Xanh lá (+5% TNSM)</option>
+              <option value="6" ${p.auto_flag_type === 6 ? 'selected' : ''}>🩷 Cờ Hồng (+5% TNSM)</option>
+              <option value="7" ${p.auto_flag_type === 7 ? 'selected' : ''}>🟧 Cờ Cam (+5% TNSM)</option>
+            </select>
+          </div>
+        </div>
+
         <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
           <div class="form-grid">
             <div class="field">
-              <label class="check-row"><input type="checkbox" id="p-joinclan" ${p.auto_join_clan ? 'checked' : ''} /> 🏰 Tự động Tìm &amp; Xin Vào Bang (cho Mốc 2)</label>
+              <label class="check-row"><input type="checkbox" id="p-joinclan" ${p.auto_join_clan ? 'checked' : ''} /> 🏰 Tự động Tìm &amp; Xin Vào Bang (tự xoay vòng chống nổ bang)</label>
+              <label style="margin-top:8px;">🛡 Số acc tối đa xin vào 1 Bang (1–20, chống nổ bang)</label>
+              <input type="number" id="p-maxclan" value="${numOr(p.max_clones_per_clan, 3) || 3}" min="1" max="20" />
             </div>
             <div class="field">
-              <label>Tên Bang hội muốn xin vào (để trống = dừng ngay khi mở khóa NV Vào Bang)</label>
-              <input type="text" id="p-clanname" value="${esc(p.target_clan_name || '')}" placeholder="Vd: bangclone01" />
+              <label>Danh sách Tên Bang muốn xin vào (mỗi dòng 1 tên bang — để trống = dừng ở NV #12)</label>
+              <textarea id="p-clanname" rows="3" placeholder="BangClone01&#10;BangClone02&#10;BangClone03">${esc(p.target_clan_name || '')}</textarea>
             </div>
           </div>
         </div>
@@ -289,14 +312,14 @@ window.MX.ProfilesTab = (function () {
                   <option value="melee_only" ${p.attack_skill_mode === 'melee_only' ? 'selected' : ''}>🥊 Đấm + Liên Hoàn (Bỏ Chưởng)</option>
                   <option value="slots" ${p.attack_skill_mode === 'slots' ? 'selected' : ''}>🔢 Đánh theo các Ô Kỹ Năng chọn (1–5)</option>
                 </select>
-                <div style="display:flex;gap:10px;margin-top:6px;align-items:center;">
+                <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;align-items:center;">
                   <span class="small-sub">Ô kỹ năng (khi chọn Đánh theo Ô):</span>
                   ${[1, 2, 3, 4, 5].map((sl) => `<label class="check-row"><input type="checkbox" class="chk-skillslot" value="${sl}" ${(p.attack_skill_slots || [1]).includes(sl) ? 'checked' : ''} /> Ô ${sl}</label>`).join('')}
                 </div>
               </div>
               <div class="field"><label>Tốc độ game (TimeScale)</label><input type="number" step="0.5" id="p-gspeed" value="${p.game_speed || 2}" min="1" max="5" /></div>
               <div class="field"><label>Tốc độ chạy (cspeed)</label><input type="number" id="p-cspeed" value="${p.char_speed || 7}" min="4" max="12" /></div>
-              <div class="field"><label>Khóa FPS nền (8–30)</label><input type="number" id="p-fps" value="${p.target_fps || 15}" min="8" max="60" /></div>
+              <div class="field"><label>Khóa FPS tab nền (6–30 · Tab bấm xem tự lên 30 FPS)</label><input type="number" id="p-fps" value="${p.target_fps || 12}" min="6" max="60" /></div>
             </div>
             <div class="check-grid">
               <label class="check-row"><input type="checkbox" id="p-fastatk" ${p.fast_attack_no_anim !== false ? 'checked' : ''} /> ⚡ Đánh quái xóa anim (0 frame trễ)</label>
@@ -313,25 +336,35 @@ window.MX.ProfilesTab = (function () {
   }
 
   function bindEditorEvents(cur) {
+    window.MX.Milestones.bindPresetInput('p-ttask-preset', 'p-ttask');
     const mileSel = document.getElementById('p-milemode');
     if (mileSel) {
       mileSel.onchange = () => {
         const v = mileSel.value;
         const powEl = document.getElementById('p-tpow');
         const taskEl = document.getElementById('p-ttask');
+        const taskPreEl = document.getElementById('p-ttask-preset');
         const doQEl = document.getElementById('p-doquest');
         if (v === 'moc_1_karin') {
           powEl.value = 0;
           taskEl.value = 10;
+          if (taskPreEl) taskPreEl.value = '10';
           doQEl.checked = true;
         } else if (v === 'moc_2_clan') {
           powEl.value = 0;
           taskEl.value = 12;
+          if (taskPreEl) taskPreEl.value = '12';
           doQEl.checked = true;
         } else if (v === 'moc_3_1m5') {
           powEl.value = 1500000;
           taskEl.value = 0;
+          if (taskPreEl) taskPreEl.value = '0';
           doQEl.checked = false;
+        } else if (v === 'moc_nappa') {
+          powEl.value = 0;
+          taskEl.value = 22;
+          if (taskPreEl) taskPreEl.value = '22';
+          doQEl.checked = true;
         }
       };
     }
@@ -359,6 +392,7 @@ window.MX.ProfilesTab = (function () {
           auto_upgrade_pea_lv2: document.getElementById('p-uppea2').checked,
           auto_join_clan: document.getElementById('p-joinclan').checked,
           target_clan_name: document.getElementById('p-clanname').value.trim(),
+          max_clones_per_clan: Math.max(1, Math.min(20, intInput('p-maxclan', 3))),
           auto_up_potential: document.getElementById('p-uppot').checked,
           potential_mode: document.getElementById('p-potmode').value,
           target_hp: intInput('p-thp', 0),
@@ -382,6 +416,7 @@ window.MX.ProfilesTab = (function () {
           auto_store_house: document.getElementById('p-store').checked,
           auto_sell_trash: document.getElementById('p-sell').checked,
           auto_ask_clan_bean: document.getElementById('p-askbean').checked,
+          auto_flag_type: Math.max(0, Math.min(8, intInput('p-autoflag', 0))),
           auto_buy_charm: document.getElementById('p-buycharm').checked,
           charm_duration: document.getElementById('p-charmdur').value || '1h',
           charm_ids: charmIds,

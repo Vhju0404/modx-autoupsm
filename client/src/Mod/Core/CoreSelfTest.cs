@@ -98,12 +98,13 @@ namespace Mod.Core
                 && detour != null && detour.Count == 2 && detour[0].ToMap == 3
                 && recovered != null && recovered[0].ToMap == 2);
 
-            // 9. MapRouter.ComputePortalTarget: mep trai/phai + cong treo cao khong bi snapFloor lap vo han
+            // 9. MapRouter.ComputePortalTarget: mep trai/phai (maxX-4 / minX+4) + cong treo cao khong bi snapFloor lap vo han
             var leftPt = MapRouter.ComputePortalTarget(0, 200, 24, 360, false, false, 1200, 360);
             var rightPt = MapRouter.ComputePortalTarget(1176, 200, 1200, 360, false, false, 1200, 360);
+            var offEdgePt = MapRouter.ComputePortalTarget(744, 360, 768, 384, false, true, 768, 384);
             var airPt = MapRouter.ComputePortalTarget(500, 40, 560, 120, false, false, 1200, 360);
             check("MapRouter vat ly cong mep trai/phai & cong treo cao",
-                leftPt.x == 12 && rightPt.x == 1188 && airPt.y == 120);
+                leftPt.x == 20 && leftPt.y == 360 && rightPt.x == 1180 && offEdgePt.x == 748 && offEdgePt.y == 384 && airPt.y == 80 && airPt.y >= 40 && airPt.y <= 120);
 
             // 10. GameOps.ComputeStep chia buoc toi da 180px & hoi tu
             int cx = 100, cy = 300, hops = 0;

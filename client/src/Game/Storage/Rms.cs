@@ -88,7 +88,7 @@ public class Rms
 			PixelRaster.Compile(png, temporary, data.Length - offset, prefix);
 			return CommitImageFile(temporary, filename, generation);
 		}
-		finally { if (File.Exists(temporary)) File.Delete(temporary); }
+		finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
 	}
 
 	internal static void SaveResource(string filename, sbyte[] data, int offset = 0, int prefix = -1)
@@ -112,13 +112,47 @@ public class Rms
 		else saveRMS(filename, data);
 	}
 
+	internal static bool MoveFileSafe(string source, string dest)
+	{
+		if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(dest)) return false;
+		int[] delays = { 15, 35, 75 };
+		for (int attempt = 0; attempt <= delays.Length; attempt++)
+		{
+			try
+			{
+				File.Move(source, dest, overwrite: true);
+				return true;
+			}
+			catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+			{
+				if (attempt < delays.Length)
+				{
+					System.Threading.Thread.Sleep(delays[attempt]);
+					continue;
+				}
+				try
+				{
+					var info = new FileInfo(dest);
+					if (info.Exists && info.Length > 0)
+					{
+						try { if (File.Exists(source)) File.Delete(source); } catch { }
+						return true;
+					}
+				}
+				catch { }
+				try { if (File.Exists(source)) File.Delete(source); } catch { }
+				return false;
+			}
+		}
+		return false;
+	}
+
 	internal static bool CommitImageFile(string temporary, string filename, int generation)
 	{
 		lock (CacheLock)
 		{
 			if (generation != imageGeneration) return false;
-			File.Move(temporary, Path.Combine(GetCachePath(), filename), overwrite: true);
-			return true;
+			return MoveFileSafe(temporary, Path.Combine(GetCachePath(), filename));
 		}
 	}
 
@@ -250,7 +284,7 @@ public class Rms
 			{
 				stream.Write(MemoryMarshal.AsBytes(data.AsSpan()));
 			}
-			File.Move(tmpPath, path, true);
+			MoveFileSafe(tmpPath, path);
 		}
 		catch (IOException)
 		{
@@ -293,8 +327,13 @@ public class Rms
 				if (fileInfo.Name != GameConfig.Version && fileInfo.Name != ServerListScreen.RMS_svselect &&
 					fileInfo.Name != RMS_acc && fileInfo.Name != RMS_pass && fileInfo.Name != RMS_check)
 				{
-					fileInfo.Delete();
-					Image.RmsChanged(fileInfo.Name, deleted: true);
+					try
+					{
+						fileInfo.Delete();
+						Image.RmsChanged(fileInfo.Name, deleted: true);
+					}
+					catch (IOException) { }
+					catch (UnauthorizedAccessException) { }
 				}
 			}
 		}

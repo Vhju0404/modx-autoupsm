@@ -1,6 +1,23 @@
 public class Teleport
 {
 	public static MyVector vTeleport = new MyVector();
+	public static bool SkipSpaceship = true;
+
+	public static int FindLandingY(int x, int startY)
+	{
+		int y2 = startY;
+		for (int num = 0; num < 100; num++)
+		{
+			y2 += 12;
+			if (TileMap.tileTypeAt(x, y2, 2))
+			{
+				if (y2 % 24 != 0) y2 -= y2 % 24;
+				return y2;
+			}
+		}
+		int maxFloor = TileMap.pxh > 48 ? TileMap.pxh - 24 : 240;
+		return y2 > 24 ? System.Math.Min(y2, maxFloor) : maxFloor;
+	}
 
 	public int x;
 

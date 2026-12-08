@@ -45,7 +45,7 @@ type AutoReplenishClanResult struct {
 	Message      string         `json:"message"`
 }
 
-func normalizeServerToken(raw, fallback string) string {
+func normalizeServerToken(raw, fallback string, servers ...[]model.ServerConfig) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return fallback
@@ -53,7 +53,40 @@ func normalizeServerToken(raw, fallback string) string {
 	if n, err := strconv.Atoi(s); err == nil && n >= 1 && n <= 15 {
 		return fmt.Sprintf("sv%d", n)
 	}
-	return strings.ToLower(s)
+	low := strings.ToLower(s)
+	compact := strings.ReplaceAll(strings.ReplaceAll(low, " ", ""), "_", "")
+	if len(servers) > 0 {
+		for _, sv := range servers[0] {
+			if strings.EqualFold(sv.ID, low) || strings.EqualFold(sv.ID, compact) {
+				return sv.ID
+			}
+			svCompact := strings.ReplaceAll(strings.ReplaceAll(strings.ToLower(sv.Name), " ", ""), "_", "")
+			if svCompact == compact {
+				return sv.ID
+			}
+		}
+	}
+	switch compact {
+	case "super1", "s1":
+		return "super1"
+	case "super2", "s2":
+		return "super2"
+	case "super3", "s3":
+		return "super3"
+	case "vip2", "v2":
+		return "vip2"
+	case "universe1", "u1":
+		return "u1"
+	case "naga":
+		return "naga"
+	}
+	if strings.HasPrefix(compact, "vutru") || strings.HasPrefix(compact, "vũtrụ") {
+		rest := strings.TrimPrefix(strings.TrimPrefix(compact, "vutru"), "vũtrụ")
+		if n, err := strconv.Atoi(rest); err == nil && n >= 1 && n <= 15 {
+			return fmt.Sprintf("sv%d", n)
+		}
+	}
+	return compact
 }
 
 func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult, error) {
@@ -133,7 +166,7 @@ func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult
 
 		svID := req.ServerID
 		if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-			svID = normalizeServerToken(parts[2], req.ServerID)
+			svID = normalizeServerToken(parts[2], req.ServerID, a.store.GetServers())
 		}
 		quota := defQuota
 		if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
@@ -235,7 +268,7 @@ func (a *App) ImportManualClans(req ImportManualClansRequest) (ImportClansResult
 		}
 		svID := req.ServerID
 		if len(parts) >= 2 && strings.TrimSpace(parts[1]) != "" {
-			svID = normalizeServerToken(parts[1], req.ServerID)
+			svID = normalizeServerToken(parts[1], req.ServerID, a.store.GetServers())
 		}
 		quota := defQuota
 		if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
@@ -284,6 +317,7 @@ func (a *App) DeleteClans(ids []string) error {
 		a.mgr.PurgeAccounts(leaderAccIDs)
 		_ = a.store.DeleteAccounts(leaderAccIDs)
 	}
+	a.mgr.SyncClanPipelineToConnectedClones()
 	a.bumpAndEmitNow()
 	return nil
 }
@@ -302,6 +336,7 @@ func (a *App) ResetClans(ids []string) error {
 			}
 			clans[i].AssignedCount = 0
 			clans[i].JoinedCount = 0
+			clans[i].JoinedAccountIDs = nil
 			clans[i].ErrorMsg = ""
 			if clans[i].Mode == "leader_acc" && clans[i].ClanName == "" {
 				clans[i].Status = "pending_probe"
@@ -327,6 +362,7 @@ func (a *App) ResetClans(ids []string) error {
 	if accDirty {
 		_ = a.store.SaveAccounts(accs)
 	}
+	a.mgr.SyncClanPipelineToConnectedClones()
 	a.bumpAndEmitNow()
 	return nil
 }
@@ -335,9 +371,7 @@ func (a *App) SaveClanPipelineConfig(cfg model.ClanPipelineConfig) error {
 	if err := a.store.SaveClanConfig(cfg); err != nil {
 		return err
 	}
-	if cfg.Enabled {
-		go a.mgr.CoordinateClanPoolNow()
-	}
+	a.mgr.SyncClanPipelineToConnectedClones()
 	a.bumpAndEmitNow()
 	return nil
 }

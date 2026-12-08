@@ -285,12 +285,12 @@ namespace Mod.UpSm
                 && UpSmCombatAndZone.ComputeApproachY(408, 408, 60) == 408
                 && UpSmCombatAndZone.ComputeApproachY(390, 408, 60) == 408);
 
-            // 24. Hoi quy Live-Run #12: meo thao ao Thap Karin (46) -> mac lai khi Tau 77 xuat hien / >=1.6s o Rung Karin (47)
+            // 24. Hoi quy Live-Run #12 + v255: meo thao ao Thap Karin (46) -> mac lai khi Tau 77 xuat hien / >=6.5s o Rung Karin (47) (tranh spam cutscene)
             check("Hoi quy Live-Run #12: ShouldReequipPayPayArmorNow giu thao ao 46 & mac lai dung luc o 47",
                 !UpSmQuest.ShouldReequipPayPayArmorNow(46, true, 5000L)
-                && !UpSmQuest.ShouldReequipPayPayArmorNow(47, false, 400L)
+                && !UpSmQuest.ShouldReequipPayPayArmorNow(47, false, 1800L)
                 && UpSmQuest.ShouldReequipPayPayArmorNow(47, true, 400L)
-                && UpSmQuest.ShouldReequipPayPayArmorNow(47, false, 1800L)
+                && UpSmQuest.ShouldReequipPayPayArmorNow(47, false, 6800L)
                 && UpSmQuest.ShouldReequipPayPayArmorNow(14, false, 100L));
 
             // 25. Hoi quy Live-Run #13: bao tri truoc 30p/2p -> AdvanceWarning (khong tat tab), <=1p/30s -> Imminent, dang bao tri -> Active
@@ -361,7 +361,234 @@ namespace Mod.UpSm
                 && !UpSmTelemetry.EvaluateMilestoneWithOverrides(ovProf, 0, 0, 100000, 12, false, "", "");
             check("Auto-Reg Guest (-101) RMS/SessionGuard + ClanCoordinator exact/leader + TaskOverride",
                 regularMissingPass && guestEmptyPassOk && autoRegOk && allowOk && exactHit?.ID == 2 && ovOk);
+
+            // 29. Hoi quy v252: ClanCoordinator OnReconnect/ApplyPipelineSync/false-full guard + Nappa milestones + TilePathfinder
+            var cc2 = new UpSmClanCoordinator();
+            cc2.Configure("clone", 55, "BangVip", "wait_accept");
+            cc2.OnServerFeedback("Bạn đã đủ tiềm năng để cộng");
+            cc2.ApplyPipelineSync(0, "", "");
+            bool pipeDisabled = !cc2.IsClonePipelineActive && cc2.IsClonePipelineDone(null);
+            cc2.Configure("clan_leader", 0, "", "");
+            cc2.OnReconnect();
+            var mClanOv = new UpSmProfile { MilestoneMode = "moc_2_clan", AutoJoinClan = true, TargetClanName = "BangVip" };
+            bool clanOvGuard = !UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 12, false, "vào 1 bang hội", "")
+                && UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 12, true, "vào 1 bang hội", "");
+            bool nappaOk = UpSmTelemetry.IsMilestoneTaskReached(21, 22, "Tiêu diệt Kuku", "")
+                && UpSmTelemetry.IsMilestoneTaskReached(16, 17, "Tiêu diệt Akkuman", "")
+                && !UpSmTelemetry.IsMilestoneTaskReached(15, 22, "Bulon", "");
+            var cliffTypes = new int[20 * 20];
+            for (int y = 14; y < 20; y++) for (int x = 0; x <= 10; x++) cliffTypes[y * 20 + x] = TileMap.T_SOLIDGROUND | TileMap.T_TOP;
+            bool bfsOk = TilePathfinder.TryComputeNextHop(20, 20, cliffTypes, 228, 336, 276, 432, 96, out int bnx, out int bny, out bool bDone)
+                && !bDone && bny == 336 && bnx > 228;
+            check("Hoi quy v252: Clan sync/reconnect + Nappa milestones + TilePathfinder BFS",
+                pipeDisabled && clanOvGuard && nappaOk && bfsOk);
+
+            // 30. Hoi quy v253+v259: Cooldown server 320ms/cd+15ms + Global Attack Gap + Safe Punch 55% + Active-Focus FPS + Eco Grid
+            bool cdFormulaOk = GameOps.ComputeEffectiveSkillCooldownMs(300, 1, 0) == 320L
+                && GameOps.ComputeEffectiveSkillCooldownMs(400, 1, 0) == 415L
+                && GameOps.ComputeEffectiveSkillCooldownMs(1000, 1, 1) == 1015L
+                && GameOps.ComputeEffectiveSkillCooldownMs(2000, 1, 7) == 2500L
+                && GameOps.ComputeEffectiveSkillCooldownMs(5000, 2, 19) == 5500L;
+            GameOps.ResetAttackCadenceForTest();
+            bool globalGapOk = GameOps.CanFireGlobalAttack(1000L);
+            GameOps.MarkGlobalAttackSent(1000L);
+            globalGapOk = globalGapOk && !GameOps.CanFireGlobalAttack(1280L) && GameOps.CanFireGlobalAttack(1320L);
+            GameOps.ResetAttackCadenceForTest();
+            long estDmg = UpSmCombatAndZone.EstimateConservativeHitDamage(500, 100);
+            bool lockFinishOk = estDmg == 275L
+                && UpSmCombatAndZone.GetMobPriorityTier(1, 500) == 0
+                && UpSmCombatAndZone.GetMobPriorityTier(120, 500) == 1
+                && UpSmCombatAndZone.GetMobPriorityTier(500, 500) == 2;
+            bool fpsSmartOk = GameRuntime.ComputeEffectiveRenderFps(12, true, false, true) == 30
+                && GameRuntime.ComputeEffectiveRenderFps(12, false, false, true) == 12
+                && GameRuntime.ComputeEffectiveRenderFps(30, false, false, true) == 12
+                && GameRuntime.ComputeEffectiveRenderFps(15, true, true, true) == 8
+                && GameRuntime.ComputeLogicTickMs(true, true, false, true, 2.0, false, false, 55) == 40
+                && GameRuntime.ComputeLogicTickMs(true, true, true, true, 2.0, false, false, 55) == 16;
+            ModConfig.ResetForTest();
+            EcoRender.Apply(EcoMode.Grid);
+            bool ecoGridOk = EcoRender.DrawMobs && EcoRender.DrawNpcs && !EcoRender.DrawParallaxBackground && !EcoRender.DrawOtherCharacters;
+            ModConfig.ResetForTest();
+            check("Hoi quy v253: Cooldown 415ms + Safe Punch 55% + Active-Focus 30/12FPS + Eco Grid",
+                cdFormulaOk && globalGapOk && lockFinishOk && fpsSmartOk && ecoGridOk);
+
+            // 31. Hoi quy v254: Euclidean hop clamp + SkipSpaceship + Auto TDLT + Auto Flag + Eco RAM diet
+            var (ehx, ehy, eArr) = GameOps.ComputeClampedHop(100, 100, 300, 300, 96, 1200, 600);
+            double eDist = System.Math.Sqrt((ehx - 100) * (ehx - 100) + (ehy - 100) * (ehy - 100));
+            bool hopEuclidOk = !eArr && eDist <= 97.5 && ehx > 100 && ehy > 100;
+            var (tId1, tCost1) = UpSmBuffAndFlag.ResolveAffordableTDLTItem(1523, 5, 0);
+            var (tId2, tCost2) = UpSmBuffAndFlag.ResolveAffordableTDLTItem(1523, 12, 2);
+            var (tId3, _) = UpSmBuffAndFlag.ResolveAffordableTDLTItem(521, 2, 2);
+            bool tdltBudgetOk = tId1 == 521 && tCost1 == 1 && tId2 == 1523 && tCost2 == 9 && tId3 == 0;
+            bool flagGateOk = UpSmBuffAndFlag.ShouldRequestFlagChange(0, 8, 7, false, false, false, 10000L, 0L)
+                && !UpSmBuffAndFlag.ShouldRequestFlagChange(8, 8, 7, false, false, false, 10000L, 0L)
+                && !UpSmBuffAndFlag.ShouldRequestFlagChange(0, 8, 7, true, false, false, 10000L, 0L)
+                && !UpSmBuffAndFlag.ShouldRequestFlagChange(0, 8, 7, false, false, false, 12000L, 10000L)
+                && UpSmBuffAndFlag.ShouldRequestFlagChange(8, 0, 7, true, false, false, 20000L, 10000L);
+            EcoRender.Apply(EcoMode.Lite);
+            bool ecoLiteDietOk = EcoRender.DrawParallaxBackground && EcoRender.DrawBgItems && !EcoRender.DrawSkillEffects && !EcoRender.DrawOtherCharacters && EcoRender.DrawMobs;
+            ModConfig.ResetForTest();
+            UpSmProfile flagProf = UpSmProfile.ParseFromJson("{\"auto_flag_type\":8}");
+            check("Hoi quy v254: Hop Euclidean + SkipSpaceship + TDLT/Flag + Eco Lite giu map",
+                hopEuclidOk && Teleport.SkipSpaceship && tdltBudgetOk && flagGateOk && ecoLiteDietOk && flagProf.AutoFlagType == 8);
+
+            // 32. Hoi quy v255: Map-load transition grace + Auth stall abort + Village shop TDLT + checkLuong + Flag 5-death breaker + Wireframe Grid
+            var trScr = new TransportScr();
+            bool mapGraceOk = SessionGuard.IsTransitioningWorldMap(trScr, true, false, true)
+                && !SessionGuard.IsTransitioningWorldMap(trScr, true, false, false)
+                && !SessionGuard.ShouldAbortStalledAuth(SessionPhase.Authenticating, 1000L, 12000L)
+                && SessionGuard.ShouldAbortStalledAuth(SessionPhase.Authenticating, 1000L, 16500L);
+            var vTd = UpSmBuffAndFlag.ResolveTDLTShopTargetPure(0, 3, 9, 2, 1);
+            var vNm = UpSmBuffAndFlag.ResolveTDLTShopTargetPure(1, 11, 11, 2, 1);
+            var vXd = UpSmBuffAndFlag.ResolveTDLTShopTargetPure(2, 18, 12, 2, 5);
+            var vSanta = UpSmBuffAndFlag.ResolveTDLTShopTargetPure(0, 27, 12, 4, 1);
+            bool shopRouteOk = vTd == (0, 7, false) && vNm == (7, 8, false) && vXd == (14, 9, false) && vSanta == (5, 39, true);
+            var gemChar = new Char { luong = 0, luongKhoa = 20 };
+            bool gemSumOk = UpSmBuffAndFlag.GetAvailableGems(gemChar) == 20;
+            var dRing = new Queue<long>();
+            bool breakerOk = !UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 10000L)
+                && !UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 20000L)
+                && !UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 30000L)
+                && !UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 40000L)
+                && UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 50000L);
+            EcoRender.Apply(EcoMode.Grid);
+            bool wireOk = EcoRender.UseWireframeTiles && EcoRender.DrawMobs && !EcoRender.DrawBgItems && !EcoRender.DrawParallaxBackground;
+            TileMap.lastTileID = 5;
+            TileMap.lastBgID = 3;
+            EcoRender.Apply(EcoMode.Lite);
+            wireOk = wireOk && !EcoRender.UseWireframeTiles && EcoRender.DrawBgItems && EcoRender.DrawParallaxBackground
+                && TileMap.lastTileID == -1 && TileMap.lastBgID == -1;
+            ModConfig.ResetForTest();
+            check("Hoi quy v255: Map-load grace + Auth timeout + Village TDLT + Ruby + Flag breaker + Wireframe Grid",
+                mapGraceOk && shopRouteOk && gemSumOk && breakerOk && wireOk);
+
+            // 33. Hoi quy v256: NeedsResetToLoginScreen chong treo GameScr/TransportScr + IsInWorldScreen doi isConnected + MoveFileSafe
+            var dummyWorld = new DummyScreenProbe();
+            bool resetScrOk = SessionGuard.NeedsResetToLoginScreen(trScr)
+                && SessionGuard.NeedsResetToLoginScreen(dummyWorld)
+                && !SessionGuard.NeedsResetToLoginScreen(new SplashScr())
+                && !SessionGuard.NeedsResetToLoginScreen(null);
+            bool discNotInWorld = !SessionGuard.IsInWorldScreen(ciScreen, true, false, false)
+                && SessionGuard.IsInWorldScreen(ciScreen, true, false, true);
+            string tmpDir = Path.Combine(Path.GetTempPath(), "nro250_selftest_mv_" + Environment.ProcessId);
+            bool moveSafeOk = false;
+            try
+            {
+                Directory.CreateDirectory(tmpDir);
+                string s1 = Path.Combine(tmpDir, "a.tmp");
+                string d1 = Path.Combine(tmpDir, "a.bin");
+                File.WriteAllBytes(s1, new byte[] { 1, 2, 3, 4 });
+                moveSafeOk = Rms.MoveFileSafe(s1, d1) && File.Exists(d1) && !File.Exists(s1);
+            }
+            catch { moveSafeOk = false; }
+            finally { try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch { } }
+            bool dlGateOk = SessionGuard.NeedsInitialDataDownload(loadScreen: false, bigOk: false, isGetData: false)
+                && !SessionGuard.NeedsInitialDataDownload(loadScreen: true, bigOk: false, isGetData: false)
+                && !SessionGuard.NeedsInitialDataDownload(loadScreen: false, bigOk: false, isGetData: true);
+            check("Hoi quy v256: Reset screen chong treo LOGIN + InWorld isConnected + Rms.MoveFileSafe + Auto Tai Du Lieu",
+                resetScrOk && discNotInWorld && moveSafeOk && dlGateOk);
+
+            // 34. Hoi quy v257: Chong duplicate REQUEST_MAPTEMPLATE null-messWait disconnect + MapTemplate RAM cache
+            var emptyMsg = new Message((sbyte)-24);
+            var payloadMsg = new Message((sbyte)-24, new sbyte[] { 1, 2, 3 });
+            bool tplGuardOk = !Controller.ShouldProcessMapTemplate(null)
+                && !Controller.ShouldProcessMapTemplate(emptyMsg)
+                && Controller.ShouldProcessMapTemplate(payloadMsg)
+                && !Controller.ShouldRequestMapTemplate(15, 15, 10000L, 11500L)
+                && Controller.ShouldRequestMapTemplate(15, 15, 10000L, 13500L)
+                && Controller.ShouldRequestMapTemplate(16, 15, 10000L, 10500L);
+            TileMap.ClearMapTemplateCache();
+            TileMap.CacheMapTemplate(99, 2, 2, new[] { 1, 2, 3, 4 });
+            bool tplCacheOk = TileMap.TryLoadCachedMapTemplate(99)
+                && TileMap.tmw == 2 && TileMap.tmh == 2 && TileMap.maps != null && TileMap.maps.Length == 4 && TileMap.maps[3] == 4;
+            TileMap.ClearMapTemplateCache();
+            tplCacheOk = tplCacheOk && !TileMap.TryLoadCachedMapTemplate(99);
+            check("Hoi quy v257: Chong duplicate REQUEST_MAPTEMPLATE null-messWait disconnect + MapTemplate RAM cache",
+                tplGuardOk && tplCacheOk);
+
+            // 35. Hoi quy v258: Khoa chat muc tieu toi chet (chong bo quai 1 HP ca o tick T+33ms truoc reply) + TDLT range cap + Gate Village Shop sau NV#7.1
+            // Tick T+33ms truoc server reply: mob #1 chua doi HP (120/500) nhung dang locked -> KHONG duoc nhay sang mob #2 gan hon
+            int preReplyPick = UpSmCombatAndZone.PickPreferredMobIndex(200, 336, lockedMobId: 1,
+                new[] { 1, 2 }, new long[] { 120, 500 }, new long[] { 500, 500 }, new[] { 350, 210 }, new[] { 336, 336 });
+            // Tick sau khi server tra cmd=-9 mob #1 con 1 HP -> van giu chat mob #1 de dut diem
+            int survive1HpPick = UpSmCombatAndZone.PickPreferredMobIndex(200, 336, lockedMobId: 1,
+                new[] { 1, 2 }, new long[] { 1, 500 }, new long[] { 500, 500 }, new[] { 350, 210 }, new[] { 336, 336 });
+            // Khi mob #1 da chet (hp=0): uu tien quet mob #3 con 1 HP (du xa hon) truoc mob #2 day mau gan hon, va mob mat mau truoc day mau
+            int sweep1HpPick = UpSmCombatAndZone.PickPreferredMobIndex(200, 336, lockedMobId: 1,
+                new[] { 1, 2, 3 }, new long[] { 0, 500, 1 }, new long[] { 500, 500, 500 }, new[] { 200, 210, 520 }, new[] { 336, 336, 336 });
+            int sweepWoundedPick = UpSmCombatAndZone.PickPreferredMobIndex(200, 336, lockedMobId: -1,
+                new[] { 2, 4 }, new long[] { 500, 220 }, new long[] { 500, 500 }, new[] { 210, 480 }, new[] { 336, 336 });
+            bool no1HpDropOk = preReplyPick == 0 && survive1HpPick == 0 && sweep1HpPick == 2 && sweepWoundedPick == 1
+                && UpSmCombatAndZone.EstimateConservativeHitDamage(200, 100) == 110L;
+            bool tdltRangeOk = UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 0, 150, 48, 186, 84)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 0, 180, 120, 52, 42)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 2, 40, 0, 52, 42);
+            bool shopUnlockOk = !UpSmBuffAndFlag.IsVillageShopUnlocked(6, 0)
+                && !UpSmBuffAndFlag.IsVillageShopUnlocked(7, 1)
+                && UpSmBuffAndFlag.IsVillageShopUnlocked(7, 2)
+                && UpSmBuffAndFlag.IsVillageShopUnlocked(8, 0);
+            bool nv1WatchdogOk = UpSmCombatAndZone.ShouldRunZoneWatchdog(1, 7, 22, false)
+                && !UpSmCombatAndZone.ShouldRunZoneWatchdog(0, 7, 22, false)
+                && !UpSmCombatAndZone.ShouldRunZoneWatchdog(1, 22, 22, false)
+                && !UpSmCombatAndZone.ShouldRunZoneWatchdog(1, 40, 22, true);
+            bool karinDropOk = !MapRouter.IsAtDropThreshold(297, 552, 100, 576, 600, true)
+                && MapRouter.IsAtDropThreshold(100, 576, 100, 576, 600, true)
+                && MapRouter.IsAtDropThreshold(128, 552, 100, 576, 600, true);
+            bool tdltTravelBackoffOk = UpSmBuffAndFlag.ShouldBackoffTdltBuy(0, 0, false, true)
+                && UpSmBuffAndFlag.ShouldBackoffTdltBuy(0, 0, true, false)
+                && UpSmBuffAndFlag.ShouldBackoffTdltBuy(0, 2, false, false)
+                && !UpSmBuffAndFlag.ShouldBackoffTdltBuy(0, 1, false, false)
+                && !UpSmBuffAndFlag.ShouldBackoffTdltBuy(10, 0, false, true);
+            check("Hoi quy v258: Chong bo sot quai 1 HP (NV#8.1) + TDLT range cap + Village Shop sau NV#7.1 + NV#1 watchdog + Karin drop + travelExpired backoff",
+                no1HpDropOk && tdltRangeOk && shopUnlockOk && nv1WatchdogOk && karinDropOk && tdltTravelBackoffOk);
+
+            // 36. Hoi quy v258b: Thoat long dat Map 47 thang dung (sau >3 o gach) + TeleportTo/MoveToward/RP-settle + Watchdog ket buoc NV doi thoai
+            var deepDirt = new int[40 * 20];
+            for (int y = 14; y < 20; y++)
+                for (int x = 0; x < 40; x++)
+                    deepDirt[y * 40 + x] = y == 14 ? (TileMap.T_TOP | TileMap.T_SOLIDGROUND) : TileMap.T_SOLIDGROUND;
+            bool deepClimbOk = TilePathfinder.TryComputeNextHop(40, 20, deepDirt, 139, 478, 520, 336, 48, out int dnx, out int dny, out bool dDone)
+                && !dDone && dnx == 139 && dny == 336;
+            // Mo phong duong di NPC#17 qua GameOps.TryPlanTeleportStep tu (139,558) > maxH=478 -> leo doc len san 336 -> di sang (520,336)
+            int simX = 139, simY = 558;
+            bool step1Vert = GameOps.TryPlanTeleportStep(simX, simY, 520, 336, 120, 958, 478, false, false, 40, 20, deepDirt, (_, _) => 336, false, out int s1x, out int s1y, out bool s1Done)
+                && !s1Done && s1x == 139 && s1y == 438;
+            bool step2Vert = GameOps.TryPlanTeleportStep(s1x, s1y, 520, 336, 120, 958, 478, false, false, 40, 20, deepDirt, (_, _) => 336, false, out int s2x, out int s2y, out bool s2Done)
+                && !s2Done && s2x == 139 && s2y == 336;
+            int wx = s2x, wy = s2y;
+            bool reachedNpc = false, stayedAboveDirt = true;
+            for (int step = 0; step < 8 && !reachedNpc; step++)
+            {
+                GameOps.TryPlanTeleportStep(wx, wy, 520, 336, 120, 958, 478, false, false, 40, 20, deepDirt, (_, _) => 336, false, out wx, out wy, out reachedNpc);
+                if (wy > 336) stayedAboveDirt = false;
+            }
+            bool fallbackVertOk = GameOps.TryPlanTeleportStep(139, 470, 520, 336, 120, 958, 478, false, false, 0, 0, null, (_, _) => 336, false, out int fbx, out int fby, out bool fbDone)
+                && !fbDone && fbx == 139 && fby == 350;
+            GameOps.ResetMapMoveCounters();
+            long rpNow = Environment.TickCount64;
+            bool rpFree = GameOps.CanMoveNow(1, rpNow) && !GameOps.CanMoveNow(16, rpNow);
+            GameOps.NotifyResetPoint();
+            bool rpBlocked = !GameOps.CanMoveNow(1, Environment.TickCount64);
+            GameOps.ResetMapMoveCounters();
+            bool tolOk = GameOps.IsWithinMoveTolerance(500, 336, 520, 336)
+                && !GameOps.IsWithinMoveTolerance(139, 558, 139, 336);
+            bool questStallOk = !UpSmQuest.ShouldRestartStalledQuestStep(150000L, 0, 4, false)
+                && !UpSmQuest.ShouldRestartStalledQuestStep(30000L, 0, 40, false)
+                && !UpSmQuest.ShouldRestartStalledQuestStep(15000L, 25, 25, false)
+                && UpSmQuest.ShouldRestartStalledQuestStep(20000L, 20, 20, false)
+                && !UpSmQuest.ShouldRestartStalledQuestStep(25000L, 25, 25, true)
+                && !UpSmQuest.ShouldRestartStalledQuestStep(85000L, 95, 4, false)
+                && UpSmQuest.ShouldRestartStalledQuestStep(90000L, 90, 4, false)
+                && !UpSmQuest.ShouldRestartStalledQuestStep(95000L, 95, 4, true)
+                && UpSmQuest.ShouldRestartStalledQuestStep(240000L, 90, 0, false);
+            check("Hoi quy v258b: Thoat long dat Map 47 thuan doc (BFS+TeleportTo+RP-settle) + Watchdog ket buoc NV doi thoai",
+                deepClimbOk && step1Vert && step2Vert && reachedNpc && stayedAboveDirt && fallbackVertOk && rpFree && rpBlocked && tolOk && questStallOk);
+
+            // 37. Hoi quy v259: Combat Core (hover 48px, cluster anchor, TDLT blink, skill picker, crowd zone >=)
+            UpSmCombatSelfTest.Run(check);
         }
+
+        private sealed class DummyScreenProbe : mScreen { }
 
         private sealed class MenuActionProbe : IActionListener
         {

@@ -66,4 +66,22 @@ func TestFormatProxyURIAndLaunchPayload(t *testing.T) {
 	if !strings.Contains(string(raw), `"upsmProtocol":"1"`) {
 		t.Fatalf("missing upsmProtocol flag: %s", string(raw))
 	}
+
+	// Visible managed client defaults to ecoMode="lite" & fps=12 when unset
+	visRaw, err := BuildLaunchPayload(LaunchSpec{
+		Account: model.Account{ID: "acc2", Username: "u02", Password: "p2", MapID: -1, ZoneMode: "empty"},
+		Server:  model.ServerConfig{Name: "SV7", Host: "dragon7.teamobi.com", Port: 14445},
+		Profile: model.FarmProfile{TargetFPS: 0, GameSpeed: 2.0, BlackScreenVPS: false},
+		ProxyStr: "home", ProxyType: "http", SocketPort: 20278, Headless: false,
+	}, `data\runtime\profile_acc2.json`, "MODX-SM | u02 | SV7")
+	if err != nil {
+		t.Fatalf("visible BuildLaunchPayload err: %v", err)
+	}
+	var vm map[string]interface{}
+	if err := json.Unmarshal(visRaw, &vm); err != nil {
+		t.Fatalf("invalid visible json: %v", err)
+	}
+	if vm["ecoMode"] != "lite" || vm["fps"] != float64(12) {
+		t.Fatalf("expected visible ecoMode=lite fps=12, got: %s", string(visRaw))
+	}
 }

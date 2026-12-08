@@ -67,9 +67,9 @@ pub fn handle_not_map(
             let tmh = rd.read_u8()? as u16;
             let n = (tmw as usize) * (tmh as usize);
             let maps = rd.read_bytes(n)?.to_vec();
-            let mid = st.pending_map_id;
-            let grid = world.store_map_grid(mid, tmw, tmh, maps);
             if let Some(raw_rest) = st.pending_map_info_raw.take() {
+                let mid = st.pending_map_id;
+                let grid = world.store_map_grid(mid, tmw, tmh, maps);
                 st.map_id = mid;
                 st.tile_id = st.pending_tile_id;
                 st.zone_id = st.pending_zone_id;
@@ -113,7 +113,7 @@ pub fn handle_sub_command(
             let _head = rd.read_i16()?;
             st.char_name = rd.read_utf()?;
             let _pk = rd.read_i8()?;
-            let _type_pk = rd.read_i8()?;
+            st.type_pk = rd.read_i8()?;
             st.power = rd.read_i64()?;
             st.last_power_seen = st.power;
             let _eff5_hp = rd.read_i16()?;
@@ -216,13 +216,37 @@ pub fn handle_sub_command(
                 c.is_die = hp <= 0;
             }
         }
+        23 => {
+            // Controller.cs:6040 (ME_ADD_SKILL): starter punch on new char (0/14/28) or learned skill book
+            let skill_id = rd.read_i16()?;
+            let replaced = if let Ok(meta) = world.meta.read() {
+                if let Some(new_sk) = meta.skills.get(&skill_id) {
+                    let new_tpl = new_sk.template_id;
+                    if let Some(slot) = st.skill_ids.iter_mut().find(|sid| {
+                        meta.skills.get(sid).map(|s| s.template_id == new_tpl).unwrap_or(false)
+                    }) {
+                        *slot = skill_id;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !replaced && !st.skill_ids.contains(&skill_id) {
+                st.skill_ids.push(skill_id);
+            }
+        }
         35 => {
             let cid = rd.read_i32()?;
             let tpk = rd.read_i8()?;
-            if cid != st.char_id {
-                if let Some(c) = st.others.iter_mut().find(|o| o.char_id == cid) {
-                    c.type_pk = tpk;
-                }
+            if cid == st.char_id {
+                st.type_pk = tpk;
+            } else if let Some(c) = st.others.iter_mut().find(|o| o.char_id == cid) {
+                c.type_pk = tpk;
             }
         }
         _ => {}

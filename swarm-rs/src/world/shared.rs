@@ -18,6 +18,7 @@ pub struct SkillMeta {
     pub cooldown_ms: i32,
     pub dx: i16,
     pub dy: i16,
+    pub max_fight: i8,
     pub damage: i16,
 }
 
@@ -45,6 +46,7 @@ pub struct MobTemplateMeta {
 pub struct NpcTemplateMeta {
     pub id: i8,
     pub name: String,
+    pub menus: Vec<Vec<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -131,6 +133,7 @@ impl MapGrid {
 }
 
 /// Mirror `GameOps.ComputeSafeStepY` (Vực maima [12] cliff-clear + exact portal snap + air map).
+#[allow(dead_code)]
 pub fn compute_safe_step_y(raw_y: i16, surface_y: i16, is_final_exact: bool, is_air_map: bool) -> i16 {
     if is_final_exact || is_air_map {
         return raw_y;
@@ -140,6 +143,22 @@ pub fn compute_safe_step_y(raw_y: i16, surface_y: i16, is_final_exact: bool, is_
     } else {
         raw_y
     }
+}
+
+pub fn compute_bounded_step_y(
+    cur_y: i16,
+    raw_y: i16,
+    surface_y: i16,
+    max_step_px: i16,
+    is_final_exact: bool,
+    is_air_map: bool,
+) -> i16 {
+    let step = max_step_px.max(24);
+    let mut y = raw_y;
+    if !is_final_exact && !is_air_map && surface_y > 0 && surface_y < raw_y && cur_y - surface_y <= step {
+        y = surface_y;
+    }
+    y.clamp(cur_y.saturating_sub(step), cur_y.saturating_add(step))
 }
 
 pub fn is_air_map(map_id: u16) -> bool {
@@ -262,12 +281,28 @@ impl SharedWorld {
             .unwrap_or_default()
     }
 
+    pub fn mob_type(&self, tpl_id: i16) -> i8 {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.mobs.get(&tpl_id).map(|t| t.mob_type))
+            .unwrap_or(0)
+    }
+
     pub fn map_name(&self, map_id: u16) -> String {
         self.meta
             .read()
             .ok()
             .and_then(|m| m.map_names.get(map_id as usize).cloned())
             .unwrap_or_else(|| format!("Map#{}", map_id))
+    }
+
+    pub fn npc_menus(&self, tpl_id: i8) -> Vec<Vec<String>> {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.npcs.get(&tpl_id).map(|n| n.menus.clone()))
+            .unwrap_or_default()
     }
 }
 

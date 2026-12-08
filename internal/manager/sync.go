@@ -94,13 +94,13 @@ func (m *Manager) runningCountLocked() int {
 	cnt := 0
 	seen := make(map[string]bool, len(m.runtimes)+len(m.launching))
 	for id, rt := range m.runtimes {
-		if rt != nil && rt.Running {
+		if rt != nil && rt.Running && !m.leaderIDs[id] {
 			seen[id] = true
 			cnt++
 		}
 	}
 	for id, on := range m.launching {
-		if on && !seen[id] {
+		if on && !seen[id] && !m.leaderIDs[id] {
 			seen[id] = true
 			cnt++
 		}

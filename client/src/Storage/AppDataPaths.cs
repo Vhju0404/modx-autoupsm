@@ -16,8 +16,19 @@ internal static class AppDataPaths
         if (!string.IsNullOrWhiteSpace(overridePath))
             return Path.GetFullPath(overridePath);
 
-        return Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "NroClient250");
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local))
+        {
+            string primary = Path.Combine(local, "NroClient250");
+            try
+            {
+                Directory.CreateDirectory(primary);
+                return primary;
+            }
+            catch { }
+        }
+        string fallback = Path.Combine(AppContext.BaseDirectory, "cache_data");
+        try { Directory.CreateDirectory(fallback); } catch { }
+        return fallback;
     }
 }

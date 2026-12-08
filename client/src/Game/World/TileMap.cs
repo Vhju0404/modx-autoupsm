@@ -341,6 +341,10 @@ public class TileMap
 
 	public static void loadTileImage()
 	{
+		if (ModKit.EcoRender.UseWireframeTiles || ModKit.EcoRender.IsBlackout)
+		{
+			return;
+		}
 		if (imgWaterfall == null)
 		{
 			imgWaterfall = GameCanvas.loadImageRMS("/tWater/wtf.png");
@@ -515,8 +519,56 @@ public class TileMap
 		}
 	}
 
+	private static bool IsWireframeSolidTile(int tx, int ty)
+	{
+		if (maps == null || tx < 0 || ty < 0 || tx >= tmw || ty >= tmh) return false;
+		int idx = ty * tmw + tx;
+		if ((uint)idx >= (uint)maps.Length || maps[idx] <= 0) return false;
+		int fl = tileTypeAt(tx, ty);
+		return (fl & 0x100) == 0 && (fl & (0x20 | 0x40 | 0x80)) == 0;
+	}
+
+	private static void PaintWireframeTerrain(mGraphics g)
+	{
+		if (Char.isLoadingMap || maps == null || tmw <= 2 || tmh <= 0) return;
+		int t = size;
+		int x0 = System.Math.Max(1, GameScr.gssx);
+		int x1 = System.Math.Min(tmw - 1, GameScr.gssxe);
+		int y0 = System.Math.Max(0, GameScr.gssy);
+		int y1 = System.Math.Min(tmh, GameScr.gssye);
+		for (int y = y0; y < y1; y++)
+		{
+			int runStart = -1;
+			for (int x = x0; x <= x1; x++)
+			{
+				bool solid = x < x1 && IsWireframeSolidTile(x, y);
+				if (solid)
+				{
+					if (runStart < 0) runStart = x;
+					if (x == x0 || !IsWireframeSolidTile(x - 1, y))
+					{
+						g.setColor(ModKit.EcoRender.WireframeEdgeColor);
+						g.fillRect(x * t, y * t, 1, t);
+					}
+				}
+				else if (runStart >= 0)
+				{
+					int runW = (x - runStart) * t;
+					bool exposedTop = y == 0 || !IsWireframeSolidTile(runStart, y - 1);
+					g.setColor(exposedTop ? ModKit.EcoRender.WireframeTopSurfaceColor : ModKit.EcoRender.WireframeEdgeColor);
+					g.fillRect(runStart * t, y * t, runW, exposedTop ? 2 : 1);
+					g.setColor(ModKit.EcoRender.WireframeEdgeColor);
+					g.fillRect(runStart * t, (y + 1) * t - 1, runW, 1);
+					g.fillRect(x * t - 1, y * t, 1, t);
+					runStart = -1;
+				}
+			}
+		}
+	}
+
 	public static void paintTilemapLOW(mGraphics g)
 	{
+		if (ModKit.EcoRender.UseWireframeTiles) { PaintWireframeTerrain(g); return; }
 		if (imgTile == null) loadMainTile(); if (imgWaterfall == null) loadTileImage(); for (int i = GameScr.gssx; i < GameScr.gssxe; i++)
 		{
 			for (int j = GameScr.gssy; j < GameScr.gssye; j++)
@@ -573,6 +625,11 @@ public class TileMap
 	{
 		if (Char.isLoadingMap)
 		{
+			return;
+		}
+		if (ModKit.EcoRender.UseWireframeTiles)
+		{
+			PaintWireframeTerrain(g);
 			return;
 		}
 		if (imgTile == null) loadMainTile(); if (imgWaterfall == null) loadTileImage(); GameScr.gI().paintBgItem(g, 1);
@@ -754,10 +811,36 @@ public class TileMap
 		BackgroudEffect.paintWaterAll(g);
 	}
 
+	private static readonly System.Collections.Generic.Dictionary<int, (int w, int h, int[] data)> mapTemplateCache = new();
+	private const int MaxCachedMapTemplates = 256;
+
+	public static void CacheMapTemplate(int mapId, int w, int h, int[] mapData)
+	{
+		if (mapId < 0 || w <= 0 || h <= 0 || mapData == null || mapData.Length != w * h) return;
+		if (mapTemplateCache.Count >= MaxCachedMapTemplates && !mapTemplateCache.ContainsKey(mapId))
+			mapTemplateCache.Clear();
+		mapTemplateCache[mapId] = (w, h, (int[])mapData.Clone());
+	}
+
+	public static bool TryLoadCachedMapTemplate(int mapId)
+	{
+		if (!mapTemplateCache.TryGetValue(mapId, out var entry) || entry.data == null) return false;
+		tmw = entry.w;
+		tmh = entry.h;
+		maps = (int[])entry.data.Clone();
+		types = new int[maps.Length];
+		return true;
+	}
+
+	public static void ClearMapTemplateCache() => mapTemplateCache.Clear();
+
 	public static void loadMapFromResource(int mapID)
 	{
-		DataInputStream dataInputStream = null;
-		dataInputStream = MyStream.readFile("/mymap/" + mapID);
+		DataInputStream dataInputStream = MyStream.readFile("/mymap/" + mapID);
+		if (dataInputStream == null)
+		{
+			if (TryLoadCachedMapTemplate(mapID)) return;
+		}
 		tmw = (ushort)dataInputStream.read();
 		tmh = (ushort)dataInputStream.read();
 		maps = new int[dataInputStream.available()];
@@ -843,6 +926,10 @@ public class TileMap
 
 	public static void loadMainTile()
 	{
+		if (ModKit.EcoRender.UseWireframeTiles || ModKit.EcoRender.IsBlackout)
+		{
+			return;
+		}
 		if (lastTileID != tileID || imgTile == null)
 		{
 			getTile();

@@ -19,6 +19,15 @@ namespace Mod.UpSm
         public bool WasFightingQuestBoss { get; private set; }
         public bool HoldArmorOffForPayPay { get; private set; }
         public bool IsForceGiftcodeActive => forceGiftcodeMode;
+        public long StepEnteredAtMs => stepEnteredAtMs;
+
+        public static bool ShouldRestartStalledQuestStep(long stepElapsedMs, int noExpSec, int resetPointCount, bool isFightingBoss)
+        {
+            if (isFightingBoss) return false;
+            if (resetPointCount >= 20 && stepElapsedMs >= 20000L && noExpSec >= 20) return true;
+            if (noExpSec < 90) return false;
+            return (resetPointCount >= 4 && stepElapsedMs >= 90000L) || stepElapsedMs >= 240000L;
+        }
 
         private bool giftcodeDone;
         private bool giftcodeAutoFilled;
@@ -50,7 +59,7 @@ namespace Mod.UpSm
         {
             ClearMobFilter();
             WasFightingQuestBoss = false; HoldArmorOffForPayPay = false;
-            needReequipArmorAtKarin = false; payPayRemovedArmorId = -1;
+            needReequipArmorAtKarin = false; payPayReequipLogged = false; payPayRemovedArmorId = -1;
             payPaySeenAtMs = 0; clanJoinAttempts = 0;
             unpickableUntil.Clear(); lastStepSig = ""; stepEnteredAtMs = 0;
         }
@@ -156,8 +165,12 @@ namespace Mod.UpSm
             string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
             string main = UpSmQuestCatalog.GetCurrentMainNameLower(me);
             if (taskOverride == 10) return !UpSmTelemetry.IsKarinQuestReached(curTask, 10, sub, main);
-            if (taskOverride == 12) return !UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main);
-            return curTask < taskOverride;
+            if (taskOverride == 12)
+            {
+                if (!UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main)) return true;
+                return prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && me.clan == null;
+            }
+            return !UpSmTelemetry.IsMilestoneTaskReached(curTask, taskOverride, sub, main);
         }
 
         public bool ShouldRunQuestNow(Char me, UpSmProfile prof)
@@ -174,11 +187,11 @@ namespace Mod.UpSm
             if (prof.MilestoneMode == "moc_2_clan")
             {
                 if (!UpSmTelemetry.IsClanQuestReached(curTask, prof.GetEffectiveTargetTaskId(), sub, main)) return true;
-                return prof.AutoJoinClan && !string.IsNullOrEmpty(prof.TargetClanName) && me.clan == null;
+                return prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && me.clan == null;
             }
             if (!prof.DoMainQuest) return false;
             int effTask = prof.GetEffectiveTargetTaskId();
-            return effTask > 0 && curTask < effTask;
+            return effTask > 0 && !UpSmTelemetry.IsMilestoneTaskReached(curTask, effTask, sub, main);
         }
 
         public bool RunForcedGiftcodeIfRequested(Char me, UpSmProfile prof, long nowMs, Action<string, string> setStatus, Action<string> logEvent)
@@ -225,7 +238,7 @@ namespace Mod.UpSm
             }
             if (t == null) return false;
 
-            string sig = $"{t.taskId}:{t.index}:{TileMap.mapID}";
+            string sig = $"{t.taskId}:{t.index}:{TileMap.mapID}:{t.count}";
             if (sig != lastStepSig) { lastStepSig = sig; stepEnteredAtMs = nowMs; }
 
             if (t.taskId == 0) { RunTutorialTaskZero(me, t.index, nowMs, setStatus); return true; }

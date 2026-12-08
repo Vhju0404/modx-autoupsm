@@ -63,6 +63,7 @@ type TelemetryPayload struct {
 	GemLock       int              `json:"gem_lock"`
 	TDLTMinutes   int              `json:"tdlt_minutes"`
 	HasTDLTActive bool             `json:"has_tdlt_active"`
+	CFlag         int              `json:"c_flag"`
 	HasLuckyGrass bool             `json:"has_lucky_grass"`
 	IsNewMember   bool             `json:"is_new_member"`
 	MamRemain     string           `json:"mam_remain"`

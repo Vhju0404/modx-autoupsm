@@ -127,6 +127,22 @@ namespace Mod.Core
             lock (graphLock) penaltyUntil.Clear();
         }
 
+        public int OutgoingCount(int mapId, int planet = -1)
+        {
+            lock (graphLock)
+            {
+                if (!adj.TryGetValue(mapId, out var edges)) return 0;
+                int cnt = 0;
+                for (int i = 0; i < edges.Count; i++)
+                {
+                    RouteEdge e = edges[i];
+                    if (e.RequiredPlanet >= 0 && planet >= 0 && e.RequiredPlanet != planet) continue;
+                    cnt++;
+                }
+                return cnt;
+            }
+        }
+
         public List<RouteEdge> FindPath(int startMap, int goalMap, long nowMs, bool allowCapsule = false, int planet = -1)
         {
             if (startMap == goalMap) return new List<RouteEdge>(0);

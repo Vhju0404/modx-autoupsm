@@ -382,8 +382,16 @@ window.MX.ClanTab = (function () {
     const body = `
       <div class="form-grid">
         <div class="field">
-          <label>Số clone mặc định / Bang (K)</label>
+          <label>Tổng số acc xin vào / 1 Bang (Quota K)</label>
           <input type="number" id="ccfg-k" value="${cfg.clones_per_clan || 3}" min="1" max="20" />
+        </div>
+        <div class="field">
+          <label>🛡 Đơn chờ cùng lúc tối đa / 1 Bang (chống nổ)</label>
+          <input type="number" id="ccfg-inflight" value="${cfg.max_inflight_per_clan || 2}" min="1" max="20" />
+        </div>
+        <div class="field">
+          <label>⏱ Giãn nhịp gửi đơn cùng Bang (giây)</label>
+          <input type="number" id="ccfg-stagger" value="${typeof cfg.join_stagger_sec === 'number' ? cfg.join_stagger_sec : 2}" min="0" max="30" />
         </div>
         <div class="field">
           <label>Timeout chờ Chủ Bang duyệt (giây)</label>
@@ -405,14 +413,16 @@ window.MX.ClanTab = (function () {
           try {
             await window.MX.api.SaveClanPipelineConfig({
               enabled: Boolean(cfg.enabled),
-              clones_per_clan: Math.max(1, parseInt(document.getElementById('ccfg-k').value, 10) || 3),
+              clones_per_clan: Math.max(1, Math.min(20, parseInt(document.getElementById('ccfg-k').value, 10) || 3)),
+              max_inflight_per_clan: Math.max(1, Math.min(20, parseInt(document.getElementById('ccfg-inflight').value, 10) || 2)),
+              join_stagger_sec: Math.max(0, Math.min(30, parseInt(document.getElementById('ccfg-stagger').value, 10) || 0)),
               leader_headless: document.getElementById('ccfg-ldr-hl').checked,
               leader_accept_all: document.getElementById('ccfg-ldr-all').checked,
               manual_wait_accept: document.getElementById('ccfg-man-wait').checked,
               leader_accept_timeout_sec: Math.max(20, parseInt(document.getElementById('ccfg-timeout').value, 10) || 90),
             });
             window.MX.modal.close();
-            window.MX.toast('✅ Đã lưu cài đặt Dây Chuyền Bang!', 'ok');
+            window.MX.toast('✅ Đã lưu & đồng bộ cài đặt Dây Chuyền Bang!', 'ok');
             await window.MX.refreshBootstrap();
           } catch (e) { window.MX.toast(String(e), 'err'); }
         },

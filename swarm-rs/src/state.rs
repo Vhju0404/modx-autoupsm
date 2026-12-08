@@ -149,6 +149,7 @@ pub struct MenuState {
     pub npc_id: i16,
     pub chat: String,
     pub options: Vec<String>,
+    pub sub_options: Vec<Vec<String>>,
     pub is_magic_tree: bool,
     pub use_cmd22: bool,
 }
@@ -210,6 +211,11 @@ pub struct SessionState {
     pub cx_send: i16,
     pub cy_send: i16,
     pub is_die: bool,
+    pub type_pk: i8,
+    pub c_flag: i8,
+    pub can_auto_play: bool,
+    pub tdlt_item_time_sec: i32,
+    pub tdlt_item_time_at_ms: i64,
     pub power: i64,
     pub potential: i64,
     pub hp: i64,
@@ -283,6 +289,7 @@ pub struct SessionState {
     pub last_exp_ms: i64,
     pub last_power_seen: i64,
     pub reset_point_count: u32,
+    pub last_reset_point_ms: i64,
 }
 
 impl Default for SessionState {
@@ -310,6 +317,11 @@ impl Default for SessionState {
             cx_send: 0,
             cy_send: 0,
             is_die: false,
+            type_pk: 0,
+            c_flag: 0,
+            can_auto_play: false,
+            tdlt_item_time_sec: 0,
+            tdlt_item_time_at_ms: 0,
             power: 0,
             potential: 0,
             hp: 0,
@@ -375,6 +387,7 @@ impl Default for SessionState {
             last_exp_ms: 0,
             last_power_seen: 0,
             reset_point_count: 0,
+            last_reset_point_ms: 0,
         }
     }
 }

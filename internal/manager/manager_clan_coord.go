@@ -3,6 +3,7 @@ package manager
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"hteam/modx-autoskh/internal/model"
@@ -24,6 +25,23 @@ type leaderWakeAction struct {
 	acceptAll   bool
 }
 
+func isClanPipelineEligible(a model.Account, profByID map[string]model.FarmProfile) bool {
+	if a.TargetTaskOverride > 0 {
+		return a.TargetTaskOverride >= 12
+	}
+	prof, ok := profByID[a.ProfileID]
+	if !ok {
+		return true
+	}
+	if prof.MilestoneMode == "moc_2_clan" {
+		return true
+	}
+	if prof.MilestoneMode == "moc_1_karin" {
+		return prof.TargetTaskID >= 12
+	}
+	return prof.DoMainQuest && prof.TargetTaskID >= 12
+}
+
 // CoordinateClanPoolNow điều phối ghép cặp các clone đang chờ ở NV #12 vào các Bang còn slot cùng server.
 // Luôn tuân thủ khóa 1 chiều: clanCoordMu -> snapshot m.mu -> Store.MutateClans (tuyệt đối không lồng m.mu trong Store.mu!).
 func (m *Manager) CoordinateClanPoolNow() {
@@ -31,16 +49,39 @@ func (m *Manager) CoordinateClanPoolNow() {
 	defer m.clanCoordMu.Unlock()
 
 	cfg := m.store.GetClanConfig()
-	if !cfg.Enabled {
-		return
-	}
+	settings := m.store.GetSettings()
+	maxTabs := effectiveMaxTabs(settings)
+	nowMs := model.NowUnixMs()
 
-	// 1. Snapshot pool clone sẵn sàng dưới m.mu rồi NHẢ m.mu trước khi chạm Store
+	// 1. Snapshot pool clone sẵn sàng & trạng thái active dưới m.mu rồi NHẢ m.mu trước khi chạm Store
 	m.mu.RLock()
 	readyIDs := make([]string, 0, len(m.clanReadyPool))
-	for id := range m.clanReadyPool {
+	readySince := make(map[string]int64, len(m.clanReadyPool))
+	for id, ts := range m.clanReadyPool {
 		if rt, ok := m.runtimes[id]; ok && rt != nil && rt.Running && rt.Connected {
 			readyIDs = append(readyIDs, id)
+			readySince[id] = ts
+		}
+	}
+	activeIDs := make(map[string]bool, len(m.runtimes)+len(m.desiredRunning)+len(m.startQueueSet))
+	for id, rt := range m.runtimes {
+		if rt != nil && rt.Running && m.fatalErrors[id] == "" {
+			activeIDs[id] = true
+		}
+	}
+	for id, on := range m.launching {
+		if on && m.fatalErrors[id] == "" {
+			activeIDs[id] = true
+		}
+	}
+	for id, on := range m.desiredRunning {
+		if on && m.fatalErrors[id] == "" {
+			activeIDs[id] = true
+		}
+	}
+	for id, on := range m.startQueueSet {
+		if on && m.fatalErrors[id] == "" {
+			activeIDs[id] = true
 		}
 	}
 	m.mu.RUnlock()
@@ -49,24 +90,40 @@ func (m *Manager) CoordinateClanPoolNow() {
 	}
 	sort.Strings(readyIDs)
 
-	// 2. Gom clone chưa gắn bang theo từng ServerID
 	accs := m.store.GetAccounts()
+	profs := m.store.GetProfiles()
+	profByID := make(map[string]model.FarmProfile, len(profs))
+	for _, p := range profs {
+		profByID[p.ID] = p
+	}
 	accByID := make(map[string]model.Account, len(accs))
 	inFlightByServer := make(map[string]int)
 	for _, a := range accs {
 		accByID[a.ID] = a
-		if a.AccountRole != "clan_leader" && !a.Done && a.AssignedClanKey == "" {
+		if a.AccountRole != "clan_leader" && !a.Done && a.AssignedClanKey == "" && activeIDs[a.ID] && isClanPipelineEligible(a, profByID) {
 			inFlightByServer[a.ServerID]++
 		}
 	}
 
+	// Chế độ Profile AutoJoinClan khi Dây Chuyền Bang đang TẮT: chống nổ bang bằng MaxClonesPerClan trên từng tên bang!
+	if !cfg.Enabled {
+		m.coordinateProfileClans(readyIDs, accs, accByID, profByID, nowMs)
+		return
+	}
+
 	readyByServer := make(map[string][]string)
+	oldestReadyByServer := make(map[string]int64)
 	for _, id := range readyIDs {
 		a, ok := accByID[id]
 		if !ok || a.AccountRole == "clan_leader" || a.Done || a.AssignedClanKey != "" {
 			continue
 		}
 		readyByServer[a.ServerID] = append(readyByServer[a.ServerID], id)
+		if ts := readySince[id]; ts > 0 {
+			if cur, ex := oldestReadyByServer[a.ServerID]; !ex || ts < cur {
+				oldestReadyByServer[a.ServerID] = ts
+			}
+		}
 	}
 	if len(readyByServer) == 0 {
 		return
@@ -75,7 +132,14 @@ func (m *Manager) CoordinateClanPoolNow() {
 	// 3. Phân bổ nguyên tử dưới Store.MutateClans (ZERO gọi m.mu / network bên trong!)
 	var assigns []clanAssignAction
 	var leadersToWake []leaderWakeAction
-	nowMs := model.NowUnixMs()
+	maxInflight := cfg.MaxInflightPerClan
+	if maxInflight <= 0 {
+		maxInflight = 2
+	}
+	staggerMs := int64(cfg.JoinStaggerSec) * 1000
+	if staggerMs < 0 {
+		staggerMs = 0
+	}
 
 	_ = m.store.MutateClans(func(clans []model.ClanTarget) bool {
 		dirty := false
@@ -88,13 +152,22 @@ func (m *Manager) CoordinateClanPoolNow() {
 			if len(pool) == 0 {
 				continue
 			}
+			if staggerMs > 0 {
+				if lastAt := m.lastClanAssignAt[c.ID]; lastAt > 0 && nowMs-lastAt < staggerMs {
+					continue
+				}
+			}
 			quota := c.Quota
 			if quota <= 0 {
 				quota = cfg.ClonesPerClan
 			}
 			need := quota - c.AssignedCount
+			inflight := c.AssignedCount - c.JoinedCount
+			if inflight < 0 {
+				inflight = 0
+			}
 			if c.MaxMember > 0 {
-				remSlots := c.MaxMember - c.CurrMember - (c.AssignedCount - c.JoinedCount)
+				remSlots := c.MaxMember - c.CurrMember - inflight
 				if remSlots < need {
 					need = remSlots
 				}
@@ -102,16 +175,30 @@ func (m *Manager) CoordinateClanPoolNow() {
 			if need <= 0 {
 				continue
 			}
+			inflightRoom := maxInflight - inflight
+			if inflightRoom <= 0 {
+				continue
+			}
+			takeCap := need
+			if inflightRoom < takeCap {
+				takeCap = inflightRoom
+			}
 
-			// Ở chế độ Chủ Bang (leader_acc), gom đủ batch (hoặc xả hết nếu không còn clone nào đang cày trên SV này)
-			if c.Mode == "leader_acc" && c.Status == "ready" && len(pool) < need {
+			// Ở chế độ Chủ Bang (leader_acc), gom đủ batch (giới hạn bởi maxTabs & inflightRoom; xả sớm sau 25s chống treo!)
+			if c.Mode == "leader_acc" && c.Status == "ready" && len(pool) < takeCap {
+				batchGoal := takeCap
+				if maxTabs > 0 && maxTabs < batchGoal {
+					batchGoal = maxTabs
+				}
+				oldestTs := oldestReadyByServer[c.ServerID]
+				waitedLong := oldestTs > 0 && nowMs-oldestTs >= 25_000
 				otherUnassigned := inFlightByServer[c.ServerID] - len(pool)
-				if otherUnassigned > 0 {
+				if !waitedLong && len(pool) < batchGoal && otherUnassigned > 0 {
 					continue
 				}
 			}
 
-			take := need
+			take := takeCap
 			if len(pool) < take {
 				take = len(pool)
 			}
@@ -133,6 +220,7 @@ func (m *Manager) CoordinateClanPoolNow() {
 			}
 			c.AssignedCount += len(batch)
 			c.UpdatedAt = nowMs
+			m.lastClanAssignAt[c.ID] = nowMs
 			if c.Mode == "leader_acc" && c.LeaderAccountID != "" {
 				c.Status = "accepting"
 				leadersToWake = append(leadersToWake, leaderWakeAction{
@@ -151,20 +239,35 @@ func (m *Manager) CoordinateClanPoolNow() {
 		return
 	}
 
-	// 4. Thực thi side-effects NGOÀI khóa Store.mu
+	// 4. Thực thi side-effects NGOÀI khóa Store.mu (giãn nhịp gửi đơn cùng bang tránh nổ bang)
+	clanBatchIdx := make(map[string]int)
 	for _, a := range assigns {
 		_ = m.store.AssignCloneToClan(a.cloneID, a.clanKey, a.clanName, a.clanID)
 		m.mu.Lock()
 		delete(m.clanReadyPool, a.cloneID)
 		m.mu.Unlock()
-		_ = m.hub.SendTo(a.cloneID, protocol.ServerCmd{
+		idx := clanBatchIdx[a.clanKey]
+		clanBatchIdx[a.clanKey] = idx + 1
+		cmd := protocol.ServerCmd{
 			Cmd: "clan_assign",
 			Data: map[string]interface{}{
 				"clan_id":   a.clanID,
 				"clan_name": a.clanName,
 				"mode":      a.mode,
 			},
-		})
+		}
+		if idx == 0 || staggerMs <= 0 {
+			_ = m.hub.SendTo(a.cloneID, cmd)
+		} else {
+			delay := time.Duration(int64(idx)*staggerMs) * time.Millisecond
+			go func(cloneID string, c protocol.ServerCmd, d time.Duration) {
+				select {
+				case <-time.After(d):
+					_ = m.hub.SendTo(cloneID, c)
+				case <-m.ctx.Done():
+				}
+			}(a.cloneID, cmd, delay)
+		}
 	}
 
 	for _, lw := range leadersToWake {
@@ -189,46 +292,118 @@ func (m *Manager) CoordinateClanPoolNow() {
 	m.notifyUI()
 }
 
+// coordinateProfileClans chia đều acc theo danh sách bang của Profile và chặn cứng <= MaxClonesPerClan/bang (chống nổ bang).
+func (m *Manager) coordinateProfileClans(
+	readyIDs []string,
+	allAccs []model.Account,
+	accByID map[string]model.Account,
+	profByID map[string]model.FarmProfile,
+	nowMs int64,
+) {
+	usedBySvClan := make(map[string]int)
+	for _, a := range allAccs {
+		if a.AccountRole == "clan_leader" || a.AssignedClanName == "" {
+			continue
+		}
+		if strings.HasPrefix(a.AssignedClanKey, "profclan:") {
+			k := a.ServerID + "|" + strings.ToLower(strings.TrimSpace(a.AssignedClanName))
+			usedBySvClan[k]++
+		}
+	}
+	assignedAny := false
+	for _, id := range readyIDs {
+		a, ok := accByID[id]
+		if !ok || a.AccountRole == "clan_leader" || a.Done || a.AssignedClanKey != "" {
+			continue
+		}
+		prof, okP := profByID[a.ProfileID]
+		if !okP || !prof.AutoJoinClan {
+			continue
+		}
+		targets := parseProfileClanTargets(prof.TargetClanName)
+		if len(targets) == 0 {
+			continue
+		}
+		maxCap := prof.MaxClonesPerClan
+		if maxCap <= 0 {
+			maxCap = 3
+		}
+		chosen := ""
+		for _, cname := range targets {
+			k := a.ServerID + "|" + strings.ToLower(cname)
+			if usedBySvClan[k] >= maxCap {
+				continue
+			}
+			if lastAt := m.lastClanAssignAt["prof:"+k]; lastAt > 0 && nowMs-lastAt < 2500 {
+				continue
+			}
+			chosen = cname
+			usedBySvClan[k]++
+			m.lastClanAssignAt["prof:"+k] = nowMs
+			break
+		}
+		if chosen == "" {
+			continue
+		}
+		clanKey := "profclan:" + strings.ToLower(chosen)
+		_ = m.store.AssignCloneToClan(a.ID, clanKey, chosen, 0)
+		m.mu.Lock()
+		delete(m.clanReadyPool, a.ID)
+		m.mu.Unlock()
+		_ = m.hub.SendTo(a.ID, protocol.ServerCmd{
+			Cmd: "clan_assign",
+			Data: map[string]interface{}{
+				"clan_id":   0,
+				"clan_name": chosen,
+				"mode":      "wait_accept",
+			},
+		})
+		assignedAny = true
+	}
+	if assignedAny {
+		m.notifyUI()
+	}
+}
+
 // tickClanCoordinator chạy định kỳ trong supervisorLoop: thu gom timeout chủ bang & ghép pool đang chờ.
 func (m *Manager) tickClanCoordinator() {
 	cfg := m.store.GetClanConfig()
-	if !cfg.Enabled {
-		return
-	}
-	timeoutMs := int64(cfg.LeaderAcceptTimeoutSec) * 1000
-	if timeoutMs < 20000 {
-		timeoutMs = 90000
-	}
-	nowMs := model.NowUnixMs()
-
-	var timedOutLeaders []struct {
-		clanID      string
-		leaderAccID string
-		clanName    string
-	}
-	_ = m.store.MutateClans(func(clans []model.ClanTarget) bool {
-		dirty := false
-		for i := range clans {
-			c := &clans[i]
-			if c.Status == "accepting" && c.UpdatedAt > 0 && nowMs-c.UpdatedAt >= timeoutMs {
-				c.Status = "ready"
-				c.UpdatedAt = nowMs
-				if c.LeaderAccountID != "" {
-					timedOutLeaders = append(timedOutLeaders, struct {
-						clanID      string
-						leaderAccID string
-						clanName    string
-					}{c.ID, c.LeaderAccountID, c.ClanName})
-				}
-				dirty = true
-			}
+	if cfg.Enabled {
+		timeoutMs := int64(cfg.LeaderAcceptTimeoutSec) * 1000
+		if timeoutMs < 20000 {
+			timeoutMs = 90000
 		}
-		return dirty
-	})
+		nowMs := model.NowUnixMs()
 
-	for _, item := range timedOutLeaders {
-		m.addLog("WARN", item.clanName, fmt.Sprintf("🏰 Hết timeout duyệt (%ds) -> tạm đóng Chủ Bang [%s] chờ đợt sau", cfg.LeaderAcceptTimeoutSec, item.clanName))
-		m.scheduleLeaderIdleClose(item.clanID, item.leaderAccID, "Hết thời gian chờ duyệt")
+		var timedOutLeaders []struct {
+			clanID      string
+			leaderAccID string
+			clanName    string
+		}
+		_ = m.store.MutateClans(func(clans []model.ClanTarget) bool {
+			dirty := false
+			for i := range clans {
+				c := &clans[i]
+				if c.Status == "accepting" && c.UpdatedAt > 0 && nowMs-c.UpdatedAt >= timeoutMs {
+					c.Status = "ready"
+					c.UpdatedAt = nowMs
+					if c.LeaderAccountID != "" {
+						timedOutLeaders = append(timedOutLeaders, struct {
+							clanID      string
+							leaderAccID string
+							clanName    string
+						}{c.ID, c.LeaderAccountID, c.ClanName})
+					}
+					dirty = true
+				}
+			}
+			return dirty
+		})
+
+		for _, item := range timedOutLeaders {
+			m.addLog("WARN", item.clanName, fmt.Sprintf("🏰 Hết timeout duyệt (%ds) -> tạm đóng Chủ Bang [%s] chờ đợt sau", cfg.LeaderAcceptTimeoutSec, item.clanName))
+			m.scheduleLeaderIdleClose(item.clanID, item.leaderAccID, "Hết thời gian chờ duyệt")
+		}
 	}
 
 	m.mu.RLock()

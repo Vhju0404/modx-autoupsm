@@ -1,5 +1,15 @@
 use std::collections::VecDeque;
 
+use crate::bot::combat_helper::{
+    choose_combat_skill, compute_cluster_stand_x, compute_combat_stand_y, effective_skill_range,
+    instant_blink_to, is_fly_mob_type, is_mob_alive_for_combat, is_tdlt_blink_paused,
+    pick_safe_best_zone, should_crowd_switch_zone, MIN_SKILL_SWITCH_GAP_MS, SKILL_SWITCH_COOLDOWN_MS,
+};
+#[cfg(test)]
+pub use crate::bot::combat_helper::estimate_conservative_hit_damage;
+pub use crate::bot::combat_helper::{
+    can_tdlt_stand_still, compute_effective_skill_cooldown_ms, MIN_GLOBAL_ATTACK_GAP_MS,
+};
 use crate::bot::potential::should_keep_for_box;
 use crate::bot::profile::FarmProfile;
 use crate::bot::quest::QuestEngine;
@@ -12,6 +22,41 @@ use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
 use crate::world::xmap::{move_toward, Navigator};
 
+/// Target priority tier when picking a new mob after the locked mob dies:
+/// 0 = 1-HP mob, 1 = already wounded mob (e.g. AoE splash), 2 = full-HP mob.
+pub fn mob_priority_tier(hp: i64, max_hp: i64) -> u8 {
+    if hp <= 1 {
+        0
+    } else if max_hp > 0 && hp < max_hp {
+        1
+    } else {
+        2
+    }
+}
+
+pub fn should_run_zone_watchdog(
+    task_id: i32,
+    map_id: u16,
+    home_map_id: u16,
+    is_training_map: bool,
+) -> bool {
+    if task_id < 1 {
+        return false;
+    }
+    if map_id == home_map_id || is_training_map || matches!(map_id, 46 | 47) {
+        return false;
+    }
+    true
+}
+
+pub fn effective_no_exp_restart_sec(task_id: i32, configured_sec: i32) -> i32 {
+    if task_id == 1 && configured_sec > 30 {
+        configured_sec.min(90)
+    } else {
+        configured_sec
+    }
+}
+
 #[derive(Default)]
 pub struct CombatEngine {
     pub watchdog: HitWatchdog,
@@ -22,6 +67,7 @@ pub struct CombatEngine {
     pub last_power_seen: i64,
     pub last_pot_seen: i64,
     pub last_attack_ms: i64,
+    pub last_skill_switch_ms: i64,
     pub last_move_ms: i64,
     pub last_pick_ms: i64,
     pub last_zone_req_ms: i64,
@@ -36,6 +82,9 @@ pub struct CombatEngine {
     pub last_shop_npc_ms: i64,
     pub sell_quoted_idx: Option<i8>,
     pub sell_quoted_at_ms: i64,
+    pub locked_mob_id: Option<u8>,
+    pub last_combat_map_id: u16,
+    pub last_combat_zone_id: i8,
 }
 
 impl CombatEngine {
@@ -221,17 +270,26 @@ impl CombatEngine {
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
-        if st.task.task_id < 2 || st.is_training_map() || matches!(st.map_id, 46 | 47) || st.map_id == (st.gender as u16 + 21) {
+        if !should_run_zone_watchdog(
+            st.task.task_id as i32,
+            st.map_id,
+            st.gender as u16 + 21,
+            st.is_training_map(),
+        ) {
+            return None;
+        }
+        if st.task.task_id < 2 && self.pending_zone.is_none() {
             return None;
         }
         let blacklisted = surv.is_zone_blacklisted(st.map_id, st.zone_id, now_ms);
         let no_exp = self.last_exp_sec(now_ms);
-        let want = self.pending_zone.is_some()
+        let cur_others = st.count_other_players() as i32;
+        let forced_switch = self.pending_zone.is_some()
             || blacklisted
             || (zone_mode == "fixed" && fixed_zone >= 0 && st.zone_id != fixed_zone)
-            || (prof.max_players_in_zone > 0 && st.count_other_players() as i32 > prof.max_players_in_zone)
             || (prof.no_exp_switch_sec > 10 && no_exp >= prof.no_exp_switch_sec);
-        if !want {
+        let crowded = should_crowd_switch_zone(prof.max_players_in_zone, cur_others);
+        if !forced_switch && !crowded {
             return None;
         }
         if let Some(pz) = self.pending_zone {
@@ -258,10 +316,6 @@ impl CombatEngine {
             out.push(tx::request_change_zone(fixed_zone));
             return Some(format!("Chuyển khu cố định K{}", fixed_zone));
         }
-        let forced_switch = self.pending_zone.is_some()
-            || blacklisted
-            || (prof.no_exp_switch_sec > 10 && no_exp >= prof.no_exp_switch_sec);
-        let crowd_only = !forced_switch;
         if now_ms - st.zones_updated_ms > 5000 {
             if self.zone_req_attempts >= 2 && now_ms - self.last_zone_req_ms >= 2500 {
                 self.zone_req_attempts = 0;
@@ -273,7 +327,7 @@ impl CombatEngine {
                     out.push(tx::request_change_zone(next_z));
                     return Some(format!("Chuyển thẳng sang khu K{}", next_z));
                 }
-                self.last_zone_switch_ms = now_ms + 12_000;
+                self.last_zone_switch_ms = now_ms + 8_000;
                 return None;
             }
             if now_ms - self.last_zone_req_ms >= 2500 {
@@ -284,35 +338,30 @@ impl CombatEngine {
             return Some("Đang tải danh sách khu...".into());
         }
         self.zone_req_attempts = 0;
-        let mut best: Option<(i8, i8)> = None;
-        let mut fallback: Option<(i8, i8)> = None;
-        for z in &st.zones {
-            if z.zone_id == st.zone_id || surv.is_zone_blacklisted(st.map_id, z.zone_id, now_ms) {
-                continue;
-            }
-            let cap = if z.max_players > 0 { z.max_players } else { 15 };
-            if z.num_players >= cap {
-                continue;
-            }
-            if fallback.map(|(_, c)| z.num_players < c).unwrap_or(true) {
-                fallback = Some((z.zone_id, z.num_players));
-            }
-            if prof.max_players_in_zone > 0 && z.num_players as i32 > prof.max_players_in_zone {
-                continue;
-            }
-            if best.map(|(_, c)| z.num_players < c).unwrap_or(true) {
-                best = Some((z.zone_id, z.num_players));
-            }
-        }
+        let zone_tuples: Vec<(i8, i8, i8, bool)> = st
+            .zones
+            .iter()
+            .map(|z| {
+                let bl = surv.is_zone_blacklisted(st.map_id, z.zone_id, now_ms);
+                (z.zone_id, z.num_players, z.max_players, bl)
+            })
+            .collect();
         self.pending_zone = None;
-        let picked = best.or_else(|| if crowd_only { None } else { fallback });
-        if let Some((bz, _)) = picked {
+        if let Some(bz) = pick_safe_best_zone(
+            st.zone_id,
+            prof.max_players_in_zone,
+            cur_others,
+            forced_switch,
+            &zone_tuples,
+        ) {
             self.last_zone_switch_ms = now_ms;
             self.last_exp_ms = now_ms;
             out.push(tx::request_change_zone(bz));
             return Some(format!("Đổi sang khu vắng K{}", bz));
         }
-        self.last_zone_switch_ms = now_ms + 12_000;
+        if !forced_switch {
+            self.last_zone_switch_ms = now_ms + 8_000;
+        }
         None
     }
 
@@ -325,9 +374,15 @@ impl CombatEngine {
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> String {
+        if st.map_id != self.last_combat_map_id || st.zone_id != self.last_combat_zone_id {
+            self.last_combat_map_id = st.map_id;
+            self.last_combat_zone_id = st.zone_id;
+            self.locked_mob_id = None;
+            st.selected_skill_tpl = -1;
+        }
         self.watchdog.sync_location(st.map_id, st.zone_id);
 
-        // Pick nearby loot if bag has room
+        // Pick nearby loot in parallel without cutting off combat cadence
         if st.free_bag_slots() > 0 && now_ms - self.last_pick_ms >= 500 {
             if let Some(im) = st.items.iter().find(|it| {
                 let mine = it.player_id == -1 || it.player_id == st.char_id || it.player_id == -st.char_id;
@@ -338,154 +393,269 @@ impl CombatEngine {
             }).cloned() {
                 self.last_pick_ms = now_ms;
                 out.push(tx::pick_item(im.item_map_id));
-                return "Nhặt vật phẩm rơi".into();
             }
         }
 
         let Some(target) = self.pick_target_mob(st, quest, world, now_ms) else {
+            self.locked_mob_id = None;
             self.target_mob_name.clear();
             return "Chờ quái hồi sinh...".into();
         };
+        self.locked_mob_id = Some(target.mob_id);
 
         self.target_mob_name = world.mob_name(target.template_id);
-        let (skill_tpl, range_x, range_y, has_mp) = self.select_skill(st, prof, world, now_ms);
-        if !has_mp {
+        let allow_switch = self.last_skill_switch_ms == 0
+            || now_ms - self.last_skill_switch_ms >= SKILL_SWITCH_COOLDOWN_MS;
+        let (ready_skill, range_skill, any_has_mp) = choose_combat_skill(
+            st,
+            prof,
+            world,
+            &target,
+            now_ms,
+            self.watchdog.whiff_hits(),
+            allow_switch,
+        );
+        let ref_skill = ready_skill.as_ref().or(range_skill.as_ref());
+        if let Some(rs) = ref_skill {
+            if !rs.name.is_empty() {
+                self.active_skill_name = rs.name.clone();
+            }
+        }
+        if !any_has_mp {
             return "Hết KI chờ hồi lực...".into();
         }
-        if skill_tpl >= 0 && st.selected_skill_tpl != skill_tpl {
-            st.selected_skill_tpl = skill_tpl;
-            out.push(tx::select_skill(skill_tpl));
-        }
 
-        let dx = (st.cx - target.x).abs();
-        let dy = (st.cy - target.y).abs();
-        if dx > range_x || dy > range_y {
-            let mut dst_x = target.x + if st.cx < target.x { -24 } else { 24 };
-            let floor_y = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, dst_x, target.y)).unwrap_or(target.y);
-            let dst_y = if (floor_y - target.y).abs() <= (range_y - 12).max(24) { floor_y } else { target.y };
-            if (dst_x - st.cx).abs() <= 4 && (dst_y - st.cy).abs() <= 4 {
-                dst_x = target.x;
+        let (range_x, range_y) = effective_skill_range(ref_skill);
+        let use_anchor = self.watchdog.whiff_hits() < 2;
+        let anchor_x = if use_anchor && target.x_first > 0 { target.x_first } else { target.x };
+        let anchor_y = if use_anchor && target.y_first > 0 { target.y_first } else { target.y };
+        let dx = (st.cx - anchor_x).abs();
+        let dy = (st.cy - anchor_y).abs();
+
+        let is_fly = is_fly_mob_type(world.mob_type(target.template_id));
+        let tdlt_active = SurvivalEngine::is_tdlt_active(st, now_ms);
+        let tdlt_stand_still = can_tdlt_stand_still(
+            tdlt_active,
+            prof.tele_to_mob_tdlt,
+            target.template_id,
+            self.watchdog.whiff_hits(),
+            dx,
+            dy,
+            range_x,
+            range_y,
+        );
+
+        if !tdlt_stand_still && (dx > range_x || dy > range_y) {
+            let tdlt_blink = tdlt_active && !is_tdlt_blink_paused(st, now_ms);
+            // TĐLT Zero-Chase: do not chase while cooling down; once ready, 1-packet instant blink + attack same tick!
+            if tdlt_blink
+                && (ready_skill.is_none()
+                    || (self.last_attack_ms > 0 && now_ms - self.last_attack_ms < 290))
+            {
+                return format!("Đánh {} ({} HP)", self.target_mob_name, target.hp);
             }
-            move_toward(st, dst_x, dst_y, 180, true, now_ms, &mut self.last_move_ms, out);
-            if (st.cx - target.x).abs() > range_x || (st.cy - target.y).abs() > range_y {
+            let stand_x = if (tdlt_blink && self.watchdog.whiff_hits() >= 1) || is_fly {
+                anchor_x
+            } else {
+                let others = self.collect_cluster_anchors(st, target.mob_id, quest, world, now_ms);
+                compute_cluster_stand_x(anchor_x, anchor_y, range_x, range_y, &others)
+            };
+            let floor_y = st
+                .map_grid
+                .as_ref()
+                .map(|g| g.find_floor_y(&st.tile_types, stand_x, anchor_y))
+                .unwrap_or(anchor_y);
+            let stand_y = compute_combat_stand_y(anchor_y, floor_y, is_fly);
+            let snap_floor = !is_fly && stand_y == floor_y;
+            if tdlt_blink {
+                instant_blink_to(st, stand_x, stand_y, snap_floor, now_ms, out);
+            } else {
+                move_toward(st, stand_x, stand_y, 108, true, now_ms, &mut self.last_move_ms, out);
+            }
+            if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > range_y {
                 return format!("Áp sát {}", self.target_mob_name);
             }
         }
 
-        if now_ms - self.last_attack_ms >= 350 {
-            self.last_attack_ms = now_ms;
-            st.cdir = if target.x >= st.cx { 1 } else { -1 };
-            if skill_tpl >= 0 {
-                st.skill_last_use_ms.insert(skill_tpl, now_ms);
+        let Some(sk) = ready_skill else {
+            return format!("Đánh {} ({} HP)", self.target_mob_name, target.hp);
+        };
+        let sk_tpl = sk.template_id as i16;
+        let will_switch = st.selected_skill_tpl != sk_tpl;
+        let min_gap = if will_switch { MIN_SKILL_SWITCH_GAP_MS } else { MIN_GLOBAL_ATTACK_GAP_MS };
+        if self.last_attack_ms > 0 && now_ms - self.last_attack_ms < min_gap {
+            return format!("Đánh {} ({} HP)", self.target_mob_name, target.hp);
+        }
+
+        if will_switch {
+            st.selected_skill_tpl = sk_tpl;
+            self.last_skill_switch_ms = now_ms;
+            out.push(tx::select_skill(sk_tpl));
+        }
+
+        self.last_attack_ms = now_ms;
+        st.cdir = if anchor_x >= st.cx { 1 } else { -1 };
+        st.skill_last_use_ms.insert(sk_tpl, now_ms);
+        let mob_ids = self.collect_attack_targets(
+            st,
+            &target,
+            quest,
+            world,
+            range_x,
+            range_y,
+            sk.max_fight.max(1),
+            now_ms,
+        );
+        out.push(tx::attack_mobs(&mob_ids, st.cdir));
+        st.total_hits += 1;
+        self.hit_timestamps.push_back(now_ms);
+        let wd = self.watchdog.record_attack(target.mob_id, target.hp, st.power, now_ms);
+        if self.watchdog.whiff_hits() == 3 || wd == HitWatchdogAction::ResyncMove {
+            st.selected_skill_tpl = sk_tpl;
+            out.push(tx::select_skill(sk_tpl));
+            let r_floor = st
+                .map_grid
+                .as_ref()
+                .map(|g| g.find_floor_y(&st.tile_types, target.x, target.y))
+                .unwrap_or(target.y);
+            let r_stand_y = compute_combat_stand_y(target.y, r_floor, is_fly);
+            let r_snap = !is_fly && r_stand_y == r_floor;
+            if tdlt_active && !is_tdlt_blink_paused(st, now_ms) {
+                instant_blink_to(st, target.x, r_stand_y, r_snap, now_ms, out);
+            } else {
+                st.cx = target.x;
+                st.cy = r_stand_y;
+                st.cx_send = target.x;
+                st.cy_send = r_stand_y;
+                out.push(tx::char_move(is_fly, target.x, Some(r_stand_y)));
             }
-            out.push(tx::attack_mob(target.mob_id, st.cdir));
-            st.total_hits += 1;
-            self.hit_timestamps.push_back(now_ms);
-            match self.watchdog.record_attack(target.mob_id, target.hp, st.power, now_ms) {
-                HitWatchdogAction::ResyncMove => {
-                    st.cx = target.x;
-                    st.cy = target.y;
-                    st.cx_send = target.x;
-                    st.cy_send = target.y;
-                    out.push(tx::char_move(false, target.x, Some(target.y)));
-                }
-                HitWatchdogAction::SkipMob => {
-                    let filter = !quest.preferred_mob_ids.is_empty() || !quest.preferred_mob_keyword.is_empty();
-                    let other_avail = st.mobs.iter().any(|m| {
-                        m.mob_id != target.mob_id
-                            && !m.is_die
-                            && m.hp > 0
-                            && m.status != 0
-                            && m.status != 1
-                            && (!filter || quest.matches_preferred_mob(m, world))
-                            && !self.watchdog.is_blacklisted(m.mob_id, now_ms)
-                    });
-                    if !other_avail && self.pending_zone.is_none() {
-                        self.pending_zone = Some(-1);
-                    }
-                }
-                HitWatchdogAction::SwitchZone => {
-                    if self.pending_zone.is_none() {
-                        self.pending_zone = Some(-1);
-                    }
-                }
-                HitWatchdogAction::None => {}
+        } else if wd == HitWatchdogAction::SkipMob {
+            let filter = !quest.preferred_mob_ids.is_empty() || !quest.preferred_mob_keyword.is_empty();
+            let other_avail = st.mobs.iter().any(|m| {
+                m.mob_id != target.mob_id
+                    && is_mob_alive_for_combat(m)
+                    && (!filter || quest.matches_preferred_mob(m, world))
+                    && !self.watchdog.is_blacklisted(m.mob_id, now_ms)
+            });
+            if !other_avail && self.pending_zone.is_none() {
+                self.pending_zone = Some(-1);
             }
+        } else if wd == HitWatchdogAction::SwitchZone && self.pending_zone.is_none() {
+            self.pending_zone = Some(-1);
         }
         format!("Đánh {} ({} HP)", self.target_mob_name, target.hp)
     }
 
+    fn collect_cluster_anchors(
+        &mut self,
+        st: &SessionState,
+        primary_id: u8,
+        quest: &QuestEngine,
+        world: &SharedWorld,
+        now_ms: i64,
+    ) -> Vec<(i16, i16)> {
+        let filter = !quest.preferred_mob_ids.is_empty() || !quest.preferred_mob_keyword.is_empty();
+        let mut out = Vec::with_capacity(st.mobs.len());
+        for m in &st.mobs {
+            if m.mob_id == primary_id || !is_mob_alive_for_combat(m) {
+                continue;
+            }
+            if filter && quest.strict_preferred_mob && !quest.matches_preferred_mob(m, world) {
+                continue;
+            }
+            if self.watchdog.is_blacklisted(m.mob_id, now_ms) {
+                continue;
+            }
+            let ox = if m.x_first > 0 { m.x_first } else { m.x };
+            let oy = if m.y_first > 0 { m.y_first } else { m.y };
+            out.push((ox, oy));
+        }
+        out
+    }
+
+    fn collect_attack_targets(
+        &mut self,
+        st: &SessionState,
+        primary: &MobState,
+        quest: &QuestEngine,
+        world: &SharedWorld,
+        range_x: i16,
+        range_y: i16,
+        max_fight: i8,
+        now_ms: i64,
+    ) -> Vec<u8> {
+        let cap = (max_fight as usize).clamp(1, 5);
+        let mut ids = Vec::with_capacity(cap);
+        ids.push(primary.mob_id);
+        if cap <= 1 {
+            return ids;
+        }
+        let filter = !quest.preferred_mob_ids.is_empty() || !quest.preferred_mob_keyword.is_empty();
+        for m in &st.mobs {
+            if ids.len() >= cap {
+                break;
+            }
+            if m.mob_id == primary.mob_id || !is_mob_alive_for_combat(m) {
+                continue;
+            }
+            if filter && quest.strict_preferred_mob && !quest.matches_preferred_mob(m, world) {
+                continue;
+            }
+            if self.watchdog.is_blacklisted(m.mob_id, now_ms) {
+                continue;
+            }
+            let mx = if m.x_first > 0 { m.x_first } else { m.x };
+            let my = if m.y_first > 0 { m.y_first } else { m.y };
+            if (st.cx - mx).abs() <= range_x + 8 && (st.cy - my).abs() <= range_y + 6 {
+                ids.push(m.mob_id);
+            }
+        }
+        ids
+    }
+
     fn pick_target_mob(&mut self, st: &SessionState, quest: &QuestEngine, world: &SharedWorld, now_ms: i64) -> Option<MobState> {
         let filter = !quest.preferred_mob_ids.is_empty() || !quest.preferred_mob_keyword.is_empty();
-        let mut best: Option<(i32, MobState)> = None;
+        let mut best: Option<(u8, i32, MobState)> = None;
+        let mut locked: Option<MobState> = None;
         let mut fallback: Option<(i32, MobState)> = None;
         for m in &st.mobs {
-            if m.is_die || m.hp <= 0 || m.status == 0 || m.status == 1 {
+            if !is_mob_alive_for_combat(m) {
                 continue;
             }
             if filter && !quest.matches_preferred_mob(m, world) {
                 continue;
             }
-            let d = (st.cx - m.x).abs() as i32 + (st.cy - m.y).abs() as i32;
+            let mx = if m.x_first > 0 { m.x_first } else { m.x };
+            let my = if m.y_first > 0 { m.y_first } else { m.y };
+            let d = (st.cx - mx).abs() as i32 + (st.cy - my).abs() as i32;
             if self.watchdog.is_blacklisted(m.mob_id, now_ms) {
                 if fallback.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
                     fallback = Some((d, m.clone()));
                 }
                 continue;
             }
-            if best.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
-                best = Some((d, m.clone()));
+            // Lock-Until-Dead invariant (Rule #11): never abandon an alive locked mob before server confirms death.
+            if self.locked_mob_id == Some(m.mob_id) {
+                locked = Some(m.clone());
+                continue;
+            }
+            let tier = mob_priority_tier(m.hp, m.max_hp);
+            if best.as_ref().map(|(bt, bd, _)| (tier, d) < (*bt, *bd)).unwrap_or(true) {
+                best = Some((tier, d, m.clone()));
             }
         }
-        if let Some((_, m)) = best {
+        if let Some(lm) = locked {
+            return Some(lm);
+        }
+        if let Some((_, _, m)) = best {
             return Some(m);
         }
         if let Some((_, m)) = fallback {
             return Some(m);
         }
         if filter && !quest.strict_preferred_mob {
-            return st.mobs.iter().filter(|m| !m.is_die && m.hp > 0 && m.status != 0 && m.status != 1).cloned().next();
+            return st.mobs.iter().filter(|m| is_mob_alive_for_combat(m)).cloned().next();
         }
         None
-    }
-
-    fn select_skill(&mut self, st: &SessionState, prof: &FarmProfile, world: &SharedWorld, now_ms: i64) -> (i16, i16, i16, bool) {
-        let Ok(meta) = world.meta.read() else { return (-1, 60, 60, true) };
-        let mut best: Option<(i16, i16, i16, i16, String)> = None;
-        let mut saw_attack_skill = false;
-        let mut any_has_mp = false;
-        for (i, &sk_id) in st.skill_ids.iter().enumerate() {
-            let Some(sk) = meta.skills.get(&sk_id) else { continue };
-            if matches!(sk.skill_type, 2 | 3 | 4) {
-                continue;
-            }
-            if prof.attack_skill_mode == "punch_only" && i > 0 {
-                continue;
-            }
-            if prof.attack_skill_mode == "slots" && !prof.attack_skill_slots.contains(&((i + 1) as i32)) {
-                continue;
-            }
-            saw_attack_skill = true;
-            let need_mp = if sk.mana_use_type == 1 { (st.mp_max * sk.mana_use as i64) / 100 } else { sk.mana_use as i64 };
-            if st.mp < need_mp {
-                continue;
-            }
-            any_has_mp = true;
-            let last = st.skill_last_use_ms.get(&(sk.template_id as i16)).copied().unwrap_or(0);
-            if now_ms - last < (sk.cooldown_ms as i64).max(300) {
-                continue;
-            }
-            if best.as_ref().map(|b| sk.damage > b.3).unwrap_or(true) {
-                best = Some((sk.template_id as i16, sk.dx.max(52), sk.dy.max(52), sk.damage, sk.name.clone()));
-            }
-        }
-        if saw_attack_skill && !any_has_mp {
-            return (-1, 60, 60, false);
-        }
-        if let Some((tpl, dx, dy, _, name)) = best {
-            self.active_skill_name = name;
-            return (tpl, dx, dy, true);
-        }
-        (st.selected_skill_tpl, 60, 60, true)
     }
 }

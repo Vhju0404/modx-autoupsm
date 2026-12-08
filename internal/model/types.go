@@ -74,7 +74,8 @@ type FarmProfile struct {
 	AutoUpgradePunchLv2 bool   `json:"auto_upgrade_punch_lv2"`
 	AutoUpgradePeaLv2   bool   `json:"auto_upgrade_pea_lv2"`
 	AutoJoinClan        bool   `json:"auto_join_clan"`
-	TargetClanName   string `json:"target_clan_name"`
+	TargetClanName      string `json:"target_clan_name"`
+	MaxClonesPerClan    int    `json:"max_clones_per_clan,omitempty"` // Giới hạn số acc tối đa xin vào 1 bang khi dùng Profile (mặc định 3, chống nổ bang)
 
 	// Map & Khu
 	DefaultMapTD     int    `json:"default_map_td"`     // Mặc định Trái Đất (vd 0: Làng Aru / 1: Đồi hoa cúc / 2: Thung lũng tre)
@@ -104,6 +105,7 @@ type FarmProfile struct {
 	AutoBeanMP        int    `json:"auto_bean_mp"`      // % MP ăn đậu
 	AutoPurpleGrape   int    `json:"auto_purple_grape"` // % thể lực ăn nho tím (211/212)
 	AutoAskClanBean   bool   `json:"auto_ask_clan_bean"`
+	AutoFlagType      int    `json:"auto_flag_type"`    // 0=Tắt, 1..7=Cờ màu (+5% TNSM), 8=Cờ Đen (+10% TNSM)
 	AutoUpPotential   bool   `json:"auto_up_potential"`
 	PotentialMode     string `json:"potential_mode"` // "quest_smart" | "max_sd" | "custom"
 	TargetHP          int    `json:"target_hp"`
@@ -223,6 +225,7 @@ type AccountRuntime struct {
 	GemLock       int        `json:"gem_lock"`
 	TDLTMinutes   int        `json:"tdlt_minutes"`
 	HasTDLTActive bool       `json:"has_tdlt_active"`
+	CFlag         int        `json:"c_flag"`
 	HasLuckyGrass bool       `json:"has_lucky_grass"`
 	IsNewMember   bool       `json:"is_new_member"` // Còn mầm tìm SKH (isNewMember == 1)
 	MamRemain     string     `json:"mam_remain"`    // Đếm ngược hạn mầm ("2 ngày 14 giờ")

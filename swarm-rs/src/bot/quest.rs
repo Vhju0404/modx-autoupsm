@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::bot::profile::{is_clan_quest_reached, is_karin_quest_reached, FarmProfile};
+use crate::bot::profile::{is_clan_quest_reached, is_karin_quest_reached, is_milestone_task_reached, FarmProfile};
 use crate::bot::quest_boss::find_tau_pay_pay;
 use crate::bot::quest_catalog::*;
 use crate::bot::survival::SurvivalEngine;
@@ -12,6 +12,25 @@ use crate::world::shared::SharedWorld;
 use crate::world::xmap::{move_toward, Navigator};
 
 pub const STARTER_GIFTCODE: &str = "TAN THU NRO";
+
+pub fn should_restart_stalled_quest_step(
+    step_elapsed_ms: i64,
+    no_exp_sec: i32,
+    reset_point_count: u32,
+    is_fighting_boss: bool,
+    is_captcha: bool,
+) -> bool {
+    if is_fighting_boss || is_captcha {
+        return false;
+    }
+    if reset_point_count >= 20 && step_elapsed_ms >= 20_000 && no_exp_sec >= 20 {
+        return true;
+    }
+    if no_exp_sec < 90 {
+        return false;
+    }
+    (reset_point_count >= 4 && step_elapsed_ms >= 90_000) || step_elapsed_ms >= 240_000
+}
 
 #[derive(Default)]
 pub struct QuestEngine {
@@ -147,9 +166,12 @@ impl QuestEngine {
             return !is_karin_quest_reached(cur, 10, &sub, &main);
         }
         if task_ov == 12 {
-            return !is_clan_quest_reached(cur, 12, &sub, &main);
+            if !is_clan_quest_reached(cur, 12, &sub, &main) {
+                return true;
+            }
+            return prof.auto_join_clan && !prof.target_clan_name.trim().is_empty() && !st.has_clan();
         }
-        cur < task_ov
+        !is_milestone_task_reached(cur, task_ov, &sub, &main)
     }
 
     pub fn should_run_quest_now(&self, st: &SessionState, prof: &FarmProfile) -> bool {
@@ -166,13 +188,13 @@ impl QuestEngine {
             if !is_clan_quest_reached(cur, prof.effective_target_task_id(), &sub, &main) {
                 return true;
             }
-            return prof.auto_join_clan && !prof.target_clan_name.is_empty() && !st.has_clan();
+            return prof.auto_join_clan && !prof.target_clan_name.trim().is_empty() && !st.has_clan();
         }
         if !prof.do_main_quest {
             return false;
         }
         let eff = prof.effective_target_task_id();
-        eff > 0 && cur < eff
+        eff > 0 && !is_milestone_task_reached(cur, eff, &sub, &main)
     }
 
     /// Returns `(handled, want_quest_combat, status_label, want_switch_zone)`.
@@ -207,7 +229,7 @@ impl QuestEngine {
             return (false, false, String::new(), false);
         }
 
-        let sig = format!("{}:{}:{}", st.task.task_id, st.task.index, st.map_id);
+        let sig = format!("{}:{}:{}:{}", st.task.task_id, st.task.index, st.map_id, st.task.count);
         if sig != self.last_step_sig {
             self.last_step_sig = sig;
             self.step_entered_ms = now_ms;
@@ -445,9 +467,15 @@ impl QuestEngine {
                 self.last_menu_click_ms = now_ms;
                 self.last_npc_open_ms = now_ms + 800;
                 let idx = choose_quest_menu_index(&menu.options);
+                let sub_idx = menu
+                    .sub_options
+                    .get(idx as usize)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| choose_quest_menu_index(s))
+                    .unwrap_or(0);
                 st.menu = None;
                 out.push(if menu.use_cmd22 || menu.is_magic_tree {
-                    tx::menu(menu.npc_id as i8, idx, 0)
+                    tx::menu(menu.npc_id as i8, idx, sub_idx)
                 } else {
                     tx::confirm_menu(menu.npc_id, idx)
                 });

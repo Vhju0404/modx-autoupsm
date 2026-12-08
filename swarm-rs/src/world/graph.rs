@@ -166,6 +166,18 @@ impl MapGraph {
         }
     }
 
+    pub fn outgoing_count(&self, map_id: u16, planet: i8) -> usize {
+        self.adj
+            .get(&map_id)
+            .map(|edges| {
+                edges
+                    .iter()
+                    .filter(|e| e.required_planet < 0 || planet < 0 || e.required_planet == planet)
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
     pub fn find_path(
         &self,
         start: u16,

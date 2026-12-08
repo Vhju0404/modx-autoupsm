@@ -35,6 +35,7 @@ pub fn handle_map_info(
     let zone_id = rd.read_i8()?;
 
     if let Some(grid) = world.get_map_grid(map_id) {
+        st.pending_map_info_raw = None;
         st.map_id = map_id;
         st.tile_id = tile_id;
         st.zone_id = zone_id;
@@ -135,7 +136,7 @@ pub fn parse_load_info_map(
             template_id: tpl,
             status,
             x: nx,
-            y: ny + 3,
+            y: ny,
         });
     }
 
@@ -161,6 +162,7 @@ pub fn parse_load_info_map(
 
     st.is_loading_map = false;
     st.reset_point_count = 0;
+    st.last_reset_point_ms = 0;
     st.map_entered_ms = now_ms;
     if matches!(st.map_id, 21..=23) && st.hp > 0 {
         st.is_die = false;

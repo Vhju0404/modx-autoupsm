@@ -196,7 +196,7 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms(), &mut pending_reg_ack_user).await {
+                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest).await {
                         conn.shutdown().await;
                         return SessionOutcome::StoppedByControl;
                     }
@@ -266,7 +266,12 @@ async fn run_session_inner(
                 backup_registered_user(real_user, cfg.server.id.clone());
             }
 
-            if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(18) {
+            let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
+                42
+            } else {
+                18
+            };
+            if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(preworld_silence_secs) {
                 rotate_sticky_on_reconnect = true;
                 need_reconnect_delay = Some(Duration::from_secs(2));
                 break;
@@ -437,7 +442,7 @@ async fn run_session_inner(
                     } else {
                         captcha_forwarded = false;
                     }
-                    if last_tick_at.elapsed() >= Duration::from_millis(180) {
+                    if last_tick_at.elapsed() >= Duration::from_millis(80) {
                         last_tick_at = Instant::now();
                         let tms = now_ms();
                         let (pkts, evs) = fsm.tick(&mut st, &graph, &world, tms);

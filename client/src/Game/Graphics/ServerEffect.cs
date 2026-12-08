@@ -35,7 +35,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffect(int id, int cx, int cy, int loopCount)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.x = cx;
@@ -46,7 +46,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffect(int id, int cx, int cy, int loopCount, int trans)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.x = cx;
@@ -58,7 +58,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffect(int id, Mob m, int loopCount)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.m = m;
@@ -68,7 +68,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffect(int id, Char c, int loopCount)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.c = c;
@@ -78,7 +78,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffect(int id, Char c, int loopCount, int trans)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.c = c;
@@ -89,7 +89,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffectWithTime(int id, int cx, int cy, int timeLengthInSecond)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.x = cx;
@@ -100,7 +100,7 @@ public class ServerEffect : Effect2
 
 	public static void addServerEffectWithTime(int id, Char c, int timeLengthInSecond)
 	{
-		if (!PresentationState.Active) return;
+		if (!PresentationState.Active || !ModKit.EcoRender.DrawSkillEffects) return;
 		ServerEffect serverEffect = new ServerEffect();
 		serverEffect.eff = GameScr.efs[id - 1];
 		serverEffect.c = c;
