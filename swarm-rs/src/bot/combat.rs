@@ -349,7 +349,8 @@ impl CombatEngine {
             range_y,
         );
 
-        // Ghost-mob guard: require >= 8 consecutive unconfirmed hits AND >= 3.5s without hit confirm so lag spikes never abandon live mobs mid-kill
+        // Ghost-mob guard: only ghost-kill when actually in close range (<=48px) AND >=8 unconfirmed hits AND >=3.5s
+        // without confirm — never ghost-kill a living flying/far mob while TĐLT stand-still is whiffing from across the map!
         let same_mob = self.last_attacked_mob_id == Some(target.mob_id);
         if !same_mob || (self.last_attack_ms > 0 && st.last_hit_confirm_ms >= self.last_attack_ms) {
             self.same_mob_miss_count = 0;
@@ -357,7 +358,8 @@ impl CombatEngine {
         if same_mob
             && self.same_mob_miss_count >= 8
             && now_ms - st.last_hit_confirm_ms >= 3_500
-            && (tdlt_stand_still || (dx <= 24 && dy <= 24))
+            && dx <= 48
+            && dy <= 48
         {
             if let Some(gm) = st.mobs.iter_mut().find(|m| m.mob_id == target.mob_id) {
                 gm.is_die = true;
@@ -410,6 +412,7 @@ impl CombatEngine {
             } else {
                 move_toward(st, stand_x, stand_y, 108, true, now_ms, &mut self.last_move_ms, out);
             }
+            self.same_mob_miss_count = 0;
             if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > range_y {
                 self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
                 return format!("Áp sát {}", self.target_mob_name);
@@ -442,10 +445,11 @@ impl CombatEngine {
         let prev_conf = self.pacer.confirmed_hits;
         let prev_miss = self.pacer.missed_hits;
         self.pacer.on_attack_sent(now_ms, st.last_hit_confirm_ms, eff_cd, solo_zone, in_warmup);
+        let in_attack_range = (st.cx - anchor_x).abs() <= range_x && (st.cy - anchor_y).abs() <= range_y;
         if same_mob && self.last_attack_ms > 0 {
             if self.pacer.confirmed_hits > prev_conf {
                 self.same_mob_miss_count = 0;
-            } else if self.pacer.missed_hits > prev_miss {
+            } else if in_attack_range && self.pacer.missed_hits > prev_miss {
                 self.same_mob_miss_count = self.same_mob_miss_count.saturating_add(1);
             }
         } else {

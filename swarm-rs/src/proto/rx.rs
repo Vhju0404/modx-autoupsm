@@ -2,7 +2,10 @@ use std::io;
 use std::sync::Arc;
 
 use crate::proto::codec::{Packet, Reader};
-use crate::proto::rx_map::{handle_map_info, parse_load_point, parse_other_char, read_item_array, recount_potions};
+use crate::proto::rx_map::{
+    handle_map_info, handle_mob_change_drop, handle_mob_die, handle_my_pick_item, handle_player_drop,
+    parse_load_point, parse_other_char, read_item_array, recount_potions,
+};
 use crate::proto::rx_shop::{parse_clan_emblems, parse_shop};
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
 use crate::proto::rx_world::{handle_not_map, handle_sub_command, maybe_send_client_ok};
@@ -539,38 +542,9 @@ fn dispatch_inner(
                 }
             }
         }
-        -12 => {
-            let idx = rd.read_u8()? as usize;
-            st.last_hit_confirm_ms = now_ms;
-            let (mx, my) = if let Some(m) = st.mobs.get_mut(idx) {
-                m.hp = 0;
-                m.is_die = true;
-                m.status = 0;
-                (m.x, m.y)
-            } else {
-                (0, 0)
-            };
-            if rd.remaining() >= 9 {
-                let _dmg = rd.read_i64()?;
-                let _crit = rd.read_bool()?;
-                if let Ok(cnt) = rd.read_u8() {
-                    for _ in 0..cnt {
-                        let imid = rd.read_i16()?;
-                        let tid = rd.read_i16()?;
-                        let ix = rd.read_i16()?;
-                        let iy = rd.read_i16()?;
-                        let pid = rd.read_i32()?;
-                        st.items.push(ItemMapState {
-                            item_map_id: imid,
-                            template_id: tid,
-                            x: if ix != 0 { ix } else { mx },
-                            y: if iy != 0 { iy } else { my },
-                            player_id: pid,
-                        });
-                    }
-                }
-            }
-        }
+        -12 => handle_mob_die(&mut rd, st, now_ms)?,
+        74 => handle_mob_change_drop(&mut rd, st, now_ms)?,
+        -14 => handle_player_drop(&mut rd, st)?,
         -13 => {
             let idx = rd.read_u8()? as usize;
             let _sys = rd.read_i8()?;
@@ -612,7 +586,8 @@ fn dispatch_inner(
                 });
             }
         }
-        -20 | -21 => {
+        -20 => handle_my_pick_item(&mut rd, st, world)?,
+        -21 => {
             let imid = rd.read_i16()?;
             st.items.retain(|i| i.item_map_id != imid);
         }

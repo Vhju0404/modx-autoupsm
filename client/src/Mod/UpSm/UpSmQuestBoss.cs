@@ -166,7 +166,7 @@ namespace Mod.UpSm
                 ItemMap im = GameScr.vItemMap.elementAt(i) as ItemMap;
                 if (im?.template == null) continue;
                 if (unpickableUntil.TryGetValue(im.itemMapID, out long until) && nowMs < until) continue;
-                if (im.playerId != -1 && im.playerId != me.charID && im.playerId != -me.charID) continue;
+                if (im.playerId != -1 && im.playerId != 0 && im.playerId != me.charID && im.playerId != -me.charID) continue;
                 int id = im.template.id;
                 string itemFold = ModConfig.Fold(im.template.name ?? "");
                 if (im.template.type == 21) return im; // Mọi vật phẩm nhiệm vụ chuẩn TeaMobi

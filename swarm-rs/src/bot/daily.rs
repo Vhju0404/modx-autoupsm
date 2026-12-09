@@ -413,8 +413,10 @@ impl DailyEngine {
             }
             self.last_npc_act_ms = now_ms;
             let folded: Vec<String> = menu.options.iter().map(|o| fold_vi(o)).collect();
-            let idx = select_bo_mong_menu_option(
+            let chat_fold = fold_vi(&menu.chat);
+            let idx = select_bo_mong_menu_option_with_prompt(
                 &folded,
+                &chat_fold,
                 level,
                 &mut self.npc_goal,
                 &mut self.quest_type,
@@ -631,15 +633,33 @@ impl DailyEngine {
     }
 }
 
+fn is_unsafe_bo_mong_option(f: &str) -> bool {
+    ["hoanthanhnhanh", "nhanh", "ngoc", "thanhtich", "nhiemvuthanh", "cuahang", "shop"]
+        .iter()
+        .any(|k| f.contains(k))
+}
+
+fn is_unsafe_bo_mong_prompt(f: &str) -> bool {
+    f.contains("hoanthanhnhanh")
+        || f.contains("200ngoc")
+        || f.contains("giangoc")
+        || (f.contains("ngocxanh") && f.contains("buocnhiemvu"))
+}
+
 fn find_key(folded: &[String], keys: &[&str]) -> Option<usize> {
     for &k in keys {
-        if let Some(pos) = folded.iter().position(|f| f.contains(k)) {
+        if let Some(pos) = folded.iter().position(|f| !is_unsafe_bo_mong_option(f) && f.contains(k)) {
             return Some(pos);
         }
     }
     None
 }
 
+fn find_key_raw(folded: &[String], keys: &[&str]) -> Option<usize> {
+    keys.iter().find_map(|&k| folded.iter().position(|f| f.contains(k)))
+}
+
+#[allow(dead_code)]
 pub fn select_bo_mong_menu_option(
     folded: &[String],
     level: i32,
@@ -648,68 +668,51 @@ pub fn select_bo_mong_menu_option(
     cancel_burst: &mut u32,
     pvp_strikes: &mut u8,
 ) -> Option<usize> {
+    select_bo_mong_menu_option_with_prompt(folded, "", level, npc_goal, quest_type, cancel_burst, pvp_strikes)
+}
+
+pub fn select_bo_mong_menu_option_with_prompt(
+    folded: &[String],
+    prompt_fold: &str,
+    level: i32,
+    npc_goal: &mut u8,
+    quest_type: &mut i32,
+    cancel_burst: &mut u32,
+    pvp_strikes: &mut u8,
+) -> Option<usize> {
+    if is_unsafe_bo_mong_prompt(prompt_fold) {
+        return find_key_raw(folded, &["tuchoi", "khong", "dong"]);
+    }
+    if let Some(i) = find_key(folded, &["nhiemvuhangngay", "nhiemvubomong"]) {
+        return Some(i);
+    }
     match *npc_goal {
         G_REWARD => {
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"])
-                .or_else(|| find_key(folded, &["nhiemvuhangngay"]))
-            {
+            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) {
                 return Some(i);
             }
             if let Some(i) = pick_level_menu_option(folded, level) {
-                *quest_type = T_NONE;
-                *npc_goal = G_TAKE;
-                *cancel_burst = 0;
-                *pvp_strikes = 0;
+                *quest_type = T_NONE; *npc_goal = G_TAKE; *cancel_burst = 0; *pvp_strikes = 0;
                 return Some(i);
             }
-            if let Some(i) = find_key(folded, &["chitiet"]) {
-                *npc_goal = G_DETAIL;
-                return Some(i);
-            }
+            if let Some(i) = find_key(folded, &["chitiet"]) { *npc_goal = G_DETAIL; return Some(i); }
             None
         }
         G_CANCEL => {
-            if let Some(i) = find_key(folded, &["dongy", "huynhiemvu", "huy"])
-                .or_else(|| find_key(folded, &["nhiemvuhangngay"]))
-            {
-                return Some(i);
-            }
-            if let Some(i) = pick_level_menu_option(folded, level) {
-                *quest_type = T_NONE;
-                *npc_goal = G_TAKE;
-                return Some(i);
-            }
+            if let Some(i) = find_key(folded, &["dongy", "huynhiemvu", "huy"]) { return Some(i); }
+            if let Some(i) = pick_level_menu_option(folded, level) { *quest_type = T_NONE; *npc_goal = G_TAKE; return Some(i); }
             None
         }
         G_DETAIL => {
-            if let Some(i) = find_key(folded, &["chitiet"]).or_else(|| find_key(folded, &["nhiemvuhangngay"])) {
-                return Some(i);
-            }
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) {
-                *npc_goal = G_REWARD;
-                return Some(i);
-            }
-            if let Some(i) = pick_level_menu_option(folded, level) {
-                *quest_type = T_NONE;
-                *npc_goal = G_TAKE;
-                return Some(i);
-            }
+            if let Some(i) = find_key(folded, &["chitiet"]) { return Some(i); }
+            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) { *npc_goal = G_REWARD; return Some(i); }
+            if let Some(i) = pick_level_menu_option(folded, level) { *quest_type = T_NONE; *npc_goal = G_TAKE; return Some(i); }
             None
         }
         _ => {
-            if let Some(i) = find_key(folded, &["nhiemvuhangngay", "nhannhiemvu"])
-                .or_else(|| pick_level_menu_option(folded, level))
-            {
-                return Some(i);
-            }
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) {
-                *npc_goal = G_REWARD;
-                return Some(i);
-            }
-            if let Some(i) = find_key(folded, &["chitiet"]) {
-                *npc_goal = G_DETAIL;
-                return Some(i);
-            }
+            if let Some(i) = find_key(folded, &["nhannhiemvu"]).or_else(|| pick_level_menu_option(folded, level)) { return Some(i); }
+            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) { *npc_goal = G_REWARD; return Some(i); }
+            if let Some(i) = find_key(folded, &["chitiet"]) { *npc_goal = G_DETAIL; return Some(i); }
             None
         }
     }
@@ -758,12 +761,13 @@ mod tests {
 
     #[test]
     fn bo_mong_tier1_enters_daily_for_reward_and_cancel() {
-        let tier1 = vec!["nhiemvuhangngay".into(), "nhiemvuthanh".into(), "dong".into()];
+        let tier1 = vec!["nhiemvuthanh".into(), "nhiemvuhangngay".into(), "hoanthanhnhanh".into(), "dong".into()];
         let mut g = G_REWARD;
         let mut qt = T_MOB;
         let mut cb = 0;
         let mut ps = 0;
-        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
+        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
+        assert_eq!(select_bo_mong_menu_option_with_prompt(&["dongy".into(), "tuchoi".into()], "hoanthanhnhanh1buocnhiemvu200ngocxanh", 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
 
         let tier2_rew = vec!["nhanthuong".into(), "dong".into()];
         assert_eq!(select_bo_mong_menu_option(&tier2_rew, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
@@ -776,6 +780,6 @@ mod tests {
 
         // Cancel enters Tier 1 first
         g = G_CANCEL;
-        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
+        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
     }
 }

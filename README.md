@@ -1,14 +1,18 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.9" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.10" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.9
+# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.10
 
 Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — tích hợp **Tự Tạo Acc User (`-101`)**, **Xuất User Chuẩn cho tool khác**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
 
-## 🔥 Nâng Cấp Lớn Ở v2.5.9 (Đồng Bộ C# & Rust 1-1 · Đã Test Thực Chiến NV#0→NV#20)
+## 🔥 Nâng Cấp Lớn Ở v2.5.10 (Vá Sạch NV#8.1 Rust + Bò Mộng + Quái Bay · Đã Test Sống 9/9 Acc Super 2)
+- **Vá Dứt Điểm Treo `NV#8.1` (Ngọc Rồng 7 Sao) & Nhặt Đồ Bên Rust IOCP:** Bổ sung gói `cmd 74` (`NPC_CHANGE` quái chết hóa vật phẩm rơi `playerId=0`) & `cmd -14`, sửa `cmd -12` đọc signed `i8` + dedup, cộng vàng/ngọc chuẩn trên `cmd -20`, cho phép nhận vật phẩm `player_id=0` và snap sàn tầm `44px` đồng bộ 1-1 với C# (test sống `Super 2`: `9/9` acc Rust qua sạch `NV#8.1` trong < 3 phút).
+- **Chống Bấm Nhầm `"Hoàn Thành Nhanh (200 Ngọc)"` Tại Bò Mộng (C# & Rust):** Luôn đi vào tầng 1 `"Nhiệm vụ hằng ngày"` trước mọi mục tiêu và chặn tuyệt đối các lựa chọn/hộp thoại có `"hoanthanhnhanh"` / `"200 ngọc xanh"` / `"nhiệm vụ thành tích"`.
+- **Gỡ Xung Đột `TĐLT Đứng Im` vs Ghost-Mob Guard Trên Quái Bay:** Chỉ tính miss & bỏ quái ảo khi đứng sát `<= 48px` (reset `same_mob_miss_count` khi blink áp sát), hết lỗi tự xóa sống quái bay (`Thằn lằn mẹ` / `Phi long mẹ` / `Quỷ bay mẹ`) rồi đổi khu liên tục.
+- **Giữ Trọn Toàn Bộ Tính Năng v2.5.9:**
 - **Tự Lập Bang 10K Vàng + NV Hàng Ngày Bò Mộng + Up Chung Khu Theo Bang & Cắm Vệ Tinh Luân Phiên:** Gom 10 acc vào 1 bang, tự xoay vòng 1 acc làm NV Bò Mộng kiếm 10K vàng lập bang → kéo cả bang vào khu riêng (tách khu từng bang, tự né khu đông trước khi vào bang) → luân phiên từng acc cắm đủ `3/3` Vệ Tinh (né chồng vị trí) + 2 chế độ ưu tiên (`Ưu tiên NV` / `Ưu tiên Up tới mốc SM`).
 - **Auto Học Kỹ Năng Tuần Tự Tại Sư Phụ (0 Tốn Ngọc) + Combo 27 Skill 3 Hành Tinh + Skill 3 Thông Minh:** Tự chạy Sư Phụ gần nhất (Quy Lão / Guru / Vua Vegeta) đặt học bằng Tiềm Năng (chặn tuyệt đối Cấp tốc ngọc), hiện đồng hồ đếm ngược trên màn hình & tự quay lại nhận khi hết giờ; tự học/gắn Skill 3 đúng cấp kế tiếp (XD tự gồng TTNL `<30%`, NM tự buff & hồi sinh đồng đội cùng khu, TĐ bỏ qua TĐHS); tự bật/tắt dùng sách đấm/chưởng.
 - **Auto NV Thách Đấu (`NV#16.0`) 3 Chế Độ:** (1) Tự sinh acc User cờ đen dùng 1 lần ra khu vắng cho dàn acc vào đánh xong tự hủy, (2) Nhập acc phụ mục tiêu cố định, (3) Các acc tự thách đấu nhau; tự tắt ăn đậu nhà trong lúc thách đấu, chuẩn cooldown + áp sát + watchdog tự hồi phục dummy treo.

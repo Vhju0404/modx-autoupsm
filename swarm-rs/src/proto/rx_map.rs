@@ -346,6 +346,128 @@ pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Resu
     })
 }
 
+/// Decode `cmd=-12` (`MOB_DIE`): mirrors `Controller.cs:4281-4327` (`b76` is signed `i8`!).
+pub fn handle_mob_die(rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -> io::Result<()> {
+    let idx = rd.read_u8()? as usize;
+    st.last_hit_confirm_ms = now_ms;
+    let (mx, my) = if let Some(m) = st.mobs.get_mut(idx) {
+        m.hp = 0;
+        m.is_die = true;
+        m.status = 0;
+        (m.x, m.y)
+    } else {
+        (0, 0)
+    };
+    if rd.remaining() >= 9 {
+        let _dmg = rd.read_i64()?;
+        let _crit = rd.read_bool()?;
+        if let Ok(cnt) = rd.read_i8() {
+            for _ in 0..cnt.max(0) {
+                if rd.remaining() < 12 {
+                    break;
+                }
+                let imid = rd.read_i16()?;
+                let tid = rd.read_i16()?;
+                let ix = rd.read_i16()?;
+                let iy = rd.read_i16()?;
+                let pid = rd.read_i32()?;
+                if !st.items.iter().any(|i| i.item_map_id == imid) {
+                    st.items.push(ItemMapState {
+                        item_map_id: imid,
+                        template_id: tid,
+                        x: if ix != 0 { ix } else { mx },
+                        y: if iy != 0 { iy } else { my },
+                        player_id: pid,
+                    });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decode `cmd=74` (`NPC_CHANGE` — mob turns into ground item with `player_id = 0`): mirrors `Controller.cs:4328-4351`.
+pub fn handle_mob_change_drop(rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -> io::Result<()> {
+    let idx = rd.read_u8()? as usize;
+    st.last_hit_confirm_ms = now_ms;
+    let (mx, my, active) = if let Some(m) = st.mobs.get_mut(idx) {
+        if m.status != 0 {
+            m.hp = 0;
+            m.is_die = true;
+            m.status = 0;
+            (m.x, m.y, true)
+        } else {
+            (m.x, m.y, false)
+        }
+    } else {
+        (0, 0, false)
+    };
+    if active && rd.remaining() >= 8 {
+        let imid = rd.read_i16()?;
+        let tid = rd.read_i16()?;
+        let ix = rd.read_i16()?;
+        let iy = rd.read_i16()?;
+        if !st.items.iter().any(|i| i.item_map_id == imid) {
+            st.items.push(ItemMapState {
+                item_map_id: imid,
+                template_id: tid,
+                x: if ix != 0 { ix } else { mx },
+                y: if iy != 0 { iy } else { my },
+                player_id: 0,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Decode `cmd=-14` (`ITEM_MAP_PLAYER_DROP`): mirrors `Controller.cs:3399-3407`.
+pub fn handle_player_drop(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result<()> {
+    let cid = rd.read_i32()?;
+    let Some((cx, cy)) = st.others.iter().find(|c| c.char_id == cid).map(|c| (c.x, c.y)) else {
+        return Ok(());
+    };
+    if rd.remaining() >= 8 {
+        let imid = rd.read_i16()?;
+        let tid = rd.read_i16()?;
+        let ix = rd.read_i16()?;
+        let iy = rd.read_i16()?;
+        if !st.items.iter().any(|i| i.item_map_id == imid) {
+            st.items.push(ItemMapState {
+                item_map_id: imid,
+                template_id: tid,
+                x: if ix != 0 { ix } else { cx },
+                y: if iy != 0 { iy } else { cy },
+                player_id: 0,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Decode `cmd=-20` (`ITEM_MAP_MYPICK`): mirrors `Controller.cs:3248-3287` (updates `st.xu`/`luong`/`luong_khoa`).
+pub fn handle_my_pick_item(rd: &mut Reader<'_>, st: &mut SessionState, world: &SharedWorld) -> io::Result<()> {
+    let imid = rd.read_i16()?;
+    let picked_tpl = st.items.iter().find(|i| i.item_map_id == imid).map(|i| i.template_id);
+    st.items.retain(|i| i.item_map_id != imid);
+    if let Some(tid) = picked_tpl {
+        let _text = rd.read_utf().ok();
+        let first = rd.read_i16().ok();
+        let tp = world.item_type(tid);
+        if matches!(tp, 9 | 10 | 34) {
+            let amt = rd.read_i16().ok().or(first).unwrap_or(0) as i64;
+            if amt > 0 {
+                match tp {
+                    9 => st.xu = st.xu.saturating_add(amt),
+                    10 => st.luong = st.luong.saturating_add(amt as i32),
+                    34 => st.luong_khoa = st.luong_khoa.saturating_add(amt as i32),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +513,38 @@ mod tests {
         assert_eq!(st.hp, 120);
         assert_eq!(st.mp_max, 200);
         assert_eq!(st.potential, 1200);
+    }
+
+    #[test]
+    fn decodes_cmd74_mob_change_drop_and_cmd_neg20_gold_delta() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        if let Ok(mut m) = world.meta.write() {
+            m.items.insert(190, crate::world::shared::ItemTemplateMeta { id: 190, item_type: 9, gender: -1, name: "Vàng".into(), str_require: 0 });
+        }
+        let mut st = SessionState::default();
+        st.xu = 2000;
+        st.mobs.push(MobState { mob_id: 0, template_id: 10, hp: 1000, max_hp: 1000, x: 612, y: 168, x_first: 612, y_first: 168, status: 5, level_boss: 0, is_boss: false, is_die: false });
+        // cmd 74: mob idx 0 -> itemMapID=55, templateID=20 (7 sao), xEnd=637, yEnd=360
+        let mut buf74 = Vec::new();
+        buf74.push(0u8);
+        buf74.extend_from_slice(&55i16.to_be_bytes());
+        buf74.extend_from_slice(&20i16.to_be_bytes());
+        buf74.extend_from_slice(&637i16.to_be_bytes());
+        buf74.extend_from_slice(&360i16.to_be_bytes());
+        handle_mob_change_drop(&mut Reader::new(&buf74), &mut st, 1000).unwrap();
+        assert!(st.mobs[0].is_die);
+        assert_eq!(st.items.len(), 1);
+        assert_eq!((st.items[0].item_map_id, st.items[0].template_id, st.items[0].player_id, st.items[0].x, st.items[0].y), (55, 20, 0, 637, 360));
+
+        // cmd -20 gold pickup: imid=77, text="", first=0, gold=250
+        st.items.push(ItemMapState { item_map_id: 77, template_id: 190, x: 637, y: 360, player_id: -1 });
+        let mut buf20 = Vec::new();
+        buf20.extend_from_slice(&77i16.to_be_bytes());
+        buf20.extend_from_slice(&0u16.to_be_bytes());
+        buf20.extend_from_slice(&0i16.to_be_bytes());
+        buf20.extend_from_slice(&250i16.to_be_bytes());
+        handle_my_pick_item(&mut Reader::new(&buf20), &mut st, &world).unwrap();
+        assert_eq!(st.xu, 2250);
+        assert!(!st.items.iter().any(|i| i.item_map_id == 77));
     }
 }

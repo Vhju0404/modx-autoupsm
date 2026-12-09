@@ -378,9 +378,17 @@ impl QuestEngine {
         nav.cancel();
 
         if let Some(q_item) = self.find_quest_ground_item(st, world, &sub_fold, task_npc_id, now_ms) {
-            if move_toward(st, q_item.x, q_item.y, 180, true, now_ms, &mut self.last_move_ms, out)
-                && now_ms - self.last_action_ms >= 450
-            {
+            let q_floor_y = st
+                .map_grid
+                .as_ref()
+                .map(|g| g.find_floor_y(&st.tile_types, q_item.x, q_item.y))
+                .unwrap_or(q_item.y);
+            if (st.cx - q_item.x).abs() > 18 || (st.cy - q_floor_y).abs() > 24 {
+                let _ = move_toward(st, q_item.x, q_floor_y, 120, true, now_ms, &mut self.last_move_ms, out);
+            }
+            let in_pick_range = (st.cx - q_item.x).abs() <= 44
+                && ((st.cy - q_item.y).abs() <= 64 || (st.cy - q_floor_y).abs() <= 44);
+            if in_pick_range && now_ms - self.last_action_ms >= 450 {
                 self.last_action_ms = now_ms;
                 self.track_pick_attempt(q_item.item_map_id, now_ms);
                 out.push(tx::pick_item(q_item.item_map_id));

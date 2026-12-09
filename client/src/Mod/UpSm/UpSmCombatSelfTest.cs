@@ -108,8 +108,9 @@ namespace Mod.UpSm
                 && UpSmDaily.TryExtractFraction("Hạ 3/5 người chơi", out int fDone, out int fTot) && fDone == 3 && fTot == 5
                 && !UpSmDaily.TryExtractFraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05", out _, out _)
                 && UpSmClanCreate.BuildClanName("HTeam", "abc", 2) == "HTeam2";
-            int dg = 1, dqt = UpSmDailyDb.T_MOB, dcb = 0, dps = 0; // G_REWARD on Tier 1 -> must click nhiemvuhangngay!
-            bool boMongMenuOk = UpSmDaily.SelectBoMongMenuOption(new[] { "nhiemvuhangngay", "nhiemvuthanh", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
+            int dg = 1, dqt = UpSmDailyDb.T_MOB, dcb = 0, dps = 0; // G_REWARD on Tier 1 -> must click nhiemvuhangngay, NEVER hoanthanhnhanh!
+            bool boMongMenuOk = UpSmDaily.SelectBoMongMenuOption(new[] { "nhiemvuthanh", "nhiemvuhangngay", "hoanthanhnhanh", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 1
+                && UpSmDaily.SelectBoMongMenuOption(new[] { "dongy", "tuchoi" }, 0, ref dg, ref dqt, ref dcb, ref dps, "hoanthanhnhanh1buocnhiemvuhientaivoigia200ngocxanh") == 1
                 && UpSmDaily.SelectBoMongMenuOption(new[] { "dongy", "tuchoi" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
                 && UpSmDaily.SelectBoMongMenuOption(new[] { "nhanthuong", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
                 && UpSmDaily.SelectBoMongMenuOption(new[] { "de", "kho", "sieukho" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0

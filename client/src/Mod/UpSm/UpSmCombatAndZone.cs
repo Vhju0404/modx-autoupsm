@@ -373,11 +373,11 @@ namespace Mod.UpSm
             bool tdltStandStill = CanTdltStandStill(tdltActive, prof.TeleToMobTDLT,
                 target.templateId, hitWatchdog.WhiffHits, dx, dy, rangeX, rangeY);
 
-            // Chống kẹt quái ma: chỉ bỏ khi >= 8 đòn liền không ACK và quá 3.5s không xác nhận hit (tránh lag bỏ quái dở)
+            // Chống kẹt quái ma: chỉ bỏ khi thực sự đứng sát <=48px + >=8 đòn liền không ACK + quá 3.5s (không xóa sống quái bay/xa khi TĐLT đứng im!)
             bool sameMob = lastAttackedMobId == target.mobId;
             if (!sameMob || (lastCombatAttackAtMs > 0 && lastHitConfirmAtMs >= lastCombatAttackAtMs))
                 sameMobMissCount = 0;
-            if (sameMob && sameMobMissCount >= 8 && nowMs - lastHitConfirmAtMs >= 3500L && (tdltStandStill || (dx <= 24 && dy <= 24)))
+            if (sameMob && sameMobMissCount >= 8 && nowMs - lastHitConfirmAtMs >= 3500L && dx <= 48 && dy <= 48)
             {
                 target.isDie = true;
                 target.status = 0;
@@ -409,6 +409,7 @@ namespace Mod.UpSm
                     GameOps.InstantBlinkTo(standX, standY, snapFloor: snapFloor);
                 else
                     GameOps.TeleportTo(standX, standY, snapFloor: snapFloor, maxHopPx: 108);
+                sameMobMissCount = 0;
 
                 if (UpSmCombatHelper.ShouldSuspendCombatPhysics(isFly, anchorY, floorY))
                 {
@@ -471,10 +472,11 @@ namespace Mod.UpSm
                 long prevConf = autoTuner.ConfirmedHits;
                 long prevMiss = autoTuner.MissedHits;
                 autoTuner.OnAttackSent(nowMs, lastHitConfirmAtMs, effCd, soloZone, inWarmup);
+                bool inAttackRange = System.Math.Abs(me.cx - anchorX) <= rangeX && System.Math.Abs(me.cy - anchorY) <= rangeY;
                 if (sameMob && lastCombatAttackAtMs > 0)
                 {
                     if (autoTuner.ConfirmedHits > prevConf) sameMobMissCount = 0;
-                    else if (autoTuner.MissedHits > prevMiss) sameMobMissCount++;
+                    else if (inAttackRange && autoTuner.MissedHits > prevMiss) sameMobMissCount++;
                 }
                 else sameMobMissCount = 0;
 

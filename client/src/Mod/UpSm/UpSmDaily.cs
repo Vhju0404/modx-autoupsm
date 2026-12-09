@@ -409,15 +409,28 @@ namespace Mod.UpSm
             return TickBoMongNpc(me, level, nowMs, msg => bridge?.SendEvent("quest_info", msg), setState);
         }
 
-        public static int SelectBoMongMenuOption(string[] folded, int level, ref int npcGoal, ref int questType, ref int cancelBurst, ref int pvpStrikes)
+        public static bool IsUnsafeBoMongOption(string folded)
+            => !string.IsNullOrEmpty(folded) && (folded.Contains("hoanthanhnhanh", StringComparison.Ordinal)
+                || folded.Contains("nhanh", StringComparison.Ordinal) || folded.Contains("ngoc", StringComparison.Ordinal)
+                || folded.Contains("thanhtich", StringComparison.Ordinal) || folded.Contains("nhiemvuthanh", StringComparison.Ordinal)
+                || folded.Contains("cuahang", StringComparison.Ordinal) || folded.Contains("shop", StringComparison.Ordinal));
+
+        public static bool IsUnsafeBoMongPrompt(string foldedPrompt)
+            => !string.IsNullOrEmpty(foldedPrompt) && (foldedPrompt.Contains("hoanthanhnhanh", StringComparison.Ordinal)
+                || foldedPrompt.Contains("200ngoc", StringComparison.Ordinal) || foldedPrompt.Contains("giangoc", StringComparison.Ordinal)
+                || (foldedPrompt.Contains("ngocxanh", StringComparison.Ordinal) && foldedPrompt.Contains("buocnhiemvu", StringComparison.Ordinal)));
+
+        public static int SelectBoMongMenuOption(string[] folded, int level, ref int npcGoal, ref int questType, ref int cancelBurst, ref int pvpStrikes, string foldedPrompt = "")
         {
             if (folded == null || folded.Length == 0) return -1;
+            if (IsUnsafeBoMongPrompt(foldedPrompt)) return FindKeyRaw(folded, "tuchoi", "khong", "dong");
+            // Tầng 1 Bò Mộng: LUÔN đi qua "Nhiệm vụ hằng ngày" trước mọi mục tiêu, tuyệt đối không bấm nhầm "Hoàn thành nhanh (200 ngọc)" hay "Nhiệm vụ thành tích"!
+            int dailyTier1 = FindKey(folded, "nhiemvuhangngay", "nhiemvubomong");
+            if (dailyTier1 >= 0) return dailyTier1;
             int idx = -1;
             if (npcGoal == G_REWARD)
             {
-                // Ground-truth TeaMobi SV7: sau khi bấm "Nhiệm vụ hằng ngày" lúc xong NV, Bò Mộng hiện menu [Đồng ý | Từ chối]!
                 idx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "dongy");
-                if (idx < 0) idx = FindKey(folded, "nhiemvuhangngay");
                 if (idx < 0)
                 {
                     int lvlIdx = UpSmDailyDb.PickLevelMenuOption(folded, level);
@@ -429,7 +442,6 @@ namespace Mod.UpSm
             else if (npcGoal == G_CANCEL)
             {
                 idx = FindKey(folded, "dongy", "huynhiemvu", "huy");
-                if (idx < 0) idx = FindKey(folded, "nhiemvuhangngay");
                 if (idx < 0)
                 {
                     int lvlIdx = UpSmDailyDb.PickLevelMenuOption(folded, level);
@@ -439,7 +451,6 @@ namespace Mod.UpSm
             else if (npcGoal == G_DETAIL)
             {
                 idx = FindKey(folded, "chitiet");
-                if (idx < 0) idx = FindKey(folded, "nhiemvuhangngay");
                 if (idx < 0)
                 {
                     int rewIdx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh");
@@ -450,8 +461,7 @@ namespace Mod.UpSm
             }
             else
             {
-                // Tầng 1 ưu tiên chọn đúng "Nhiệm vụ hằng ngày", tuyệt đối không bấm nhầm "Nhiệm vụ thành"!
-                idx = FindKey(folded, "nhiemvuhangngay", "nhannhiemvu");
+                idx = FindKey(folded, "nhannhiemvu");
                 if (idx < 0) idx = UpSmDailyDb.PickLevelMenuOption(folded, level);
                 if (idx < 0)
                 {
@@ -491,7 +501,9 @@ namespace Mod.UpSm
                     folded[i] = ModConfig.Fold(raw[i]);
                 }
 
-                int idx = SelectBoMongMenuOption(folded, level, ref npcGoal, ref questType, ref cancelBurst, ref pvpZeroProgressStrikes);
+                ChatPopup popCtx = ChatPopup.serverChatPopUp ?? ChatPopup.currChatPopup ?? Char.chatPopup;
+                string promptFold = popCtx?.says != null ? ModConfig.Fold(string.Join(" ", popCtx.says)) : "";
+                int idx = SelectBoMongMenuOption(folded, level, ref npcGoal, ref questType, ref cancelBurst, ref pvpZeroProgressStrikes, promptFold);
                 if (idx >= 0) GameOps.SelectMenuIndex(idx);
                 else
                 {
@@ -756,6 +768,15 @@ namespace Mod.UpSm
         }
 
         private static int FindKey(string[] folded, params string[] keys)
+        {
+            for (int k = 0; k < keys.Length; k++)
+                for (int i = 0; i < folded.Length; i++)
+                    if (!IsUnsafeBoMongOption(folded[i]) && folded[i].Contains(keys[k], StringComparison.Ordinal))
+                        return i;
+            return -1;
+        }
+
+        private static int FindKeyRaw(string[] folded, params string[] keys)
         {
             for (int k = 0; k < keys.Length; k++)
                 for (int i = 0; i < folded.Length; i++)

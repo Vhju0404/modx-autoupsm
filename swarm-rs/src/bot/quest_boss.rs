@@ -185,7 +185,7 @@ impl QuestEngine {
             if self.unpickable_until.get(&im.item_map_id).map(|&u| now_ms < u).unwrap_or(false) {
                 continue;
             }
-            if im.player_id != -1 && im.player_id != st.char_id && im.player_id != -st.char_id {
+            if im.player_id != -1 && im.player_id != 0 && im.player_id != st.char_id && im.player_id != -st.char_id {
                 continue;
             }
             let id = im.template_id;
