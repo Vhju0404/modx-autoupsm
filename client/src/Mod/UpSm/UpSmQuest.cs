@@ -50,6 +50,14 @@ namespace Mod.UpSm
         private long stepEnteredAtMs;
         private readonly Dictionary<int, long> friendTriedUntil = new Dictionary<int, long>();
 
+        public static int GetEffectiveClanMembers(Char me)
+        {
+            if (me?.clan == null) return 0;
+            int c = me.clan.currMember;
+            int pm = GameCanvas.panel?.myMember?.size() ?? 0;
+            return pm > c ? pm : c;
+        }
+
         public static int GetCurrentTaskId(Char me) => UpSmQuestCatalog.GetCurrentTaskId(me);
         public static int GetCurrentTaskIndex(Char me) => UpSmQuestCatalog.GetCurrentTaskIndex(me);
         public static string GetCurrentTaskTitle(Char me) => UpSmQuestCatalog.GetCurrentTaskTitle(me);
@@ -69,15 +77,21 @@ namespace Mod.UpSm
         public bool MatchesPreferredMob(Mob mob)
         {
             if (mob == null) return false;
-            if (PreferredMobTemplateIds != null && PreferredMobTemplateIds.Length > 0)
+            bool hasIds = PreferredMobTemplateIds != null && PreferredMobTemplateIds.Length > 0;
+            bool hasKw = !string.IsNullOrEmpty(PreferredMobKeyword);
+            if (!hasIds && !hasKw) return true;
+            if (hasIds)
             {
                 for (int i = 0; i < PreferredMobTemplateIds.Length; i++)
                     if (mob.templateId == PreferredMobTemplateIds[i]) return true;
-                return false;
             }
-            if (!string.IsNullOrEmpty(PreferredMobKeyword))
-                return ModConfig.Fold(mob.getTemplate()?.name ?? "").Contains(ModConfig.Fold(PreferredMobKeyword), StringComparison.Ordinal);
-            return true;
+            if (hasKw)
+            {
+                string mName = ModConfig.Fold(mob.getTemplate()?.name ?? "");
+                if (mName.Length > 0 && mName.Contains(ModConfig.Fold(PreferredMobKeyword), StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
         }
 
         public bool HasAnyPreferredMobInMap()
@@ -155,6 +169,9 @@ namespace Mod.UpSm
             }
         }
 
+        public static bool IsAutoCreateClanProfile(UpSmProfile prof)
+            => prof != null && (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal);
+
         public bool ShouldRunQuestNow(Char me, UpSmProfile prof, int taskOverride)
         {
             if (taskOverride <= 0) return ShouldRunQuestNow(me, prof);
@@ -164,6 +181,9 @@ namespace Mod.UpSm
             if (curTask <= 2) return true;
             string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
             string main = UpSmQuestCatalog.GetCurrentMainNameLower(me);
+            // Chế độ Đội hình tự tạo Bang (auto_create_*): ở NV #12 chưa có Bang thì KHÔNG vào RunAutoJoinClan bang lạ -> đi farm SM/vàng chờ Chủ Bang kéo vào!
+            if (IsAutoCreateClanProfile(prof) && me.clan == null && UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main))
+                return false;
             if (taskOverride == 10) return !UpSmTelemetry.IsKarinQuestReached(curTask, 10, sub, main);
             if (taskOverride == 12)
             {
@@ -182,6 +202,8 @@ namespace Mod.UpSm
 
             string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
             string main = UpSmQuestCatalog.GetCurrentMainNameLower(me);
+            if (IsAutoCreateClanProfile(prof) && me.clan == null && UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main))
+                return false;
             if (prof.MilestoneMode == "moc_1_karin")
                 return !UpSmTelemetry.IsKarinQuestReached(curTask, prof.GetEffectiveTargetTaskId(), sub, main);
             if (prof.MilestoneMode == "moc_2_clan")
@@ -256,7 +278,16 @@ namespace Mod.UpSm
             bool isClanStep = !isReport && (subFold.Contains("banghoi") || subFold.Contains("gianhapbang"));
             if (isClanStep || (prof.MilestoneMode == "moc_2_clan" && t.taskId > 12 && prof.AutoJoinClan && !string.IsNullOrEmpty(prof.TargetClanName) && me.clan == null))
             {
-                if (me.clan == null && (prof.AutoJoinClan || prof.GetEffectiveTargetTaskId() > 12))
+                if (me.clan != null)
+                {
+                    int mMap = me.cgender == 1 ? 13 : (me.cgender == 2 ? 20 : 5);
+                    sbyte mNpc = (sbyte)(me.cgender == 1 ? 14 : (me.cgender == 2 ? 15 : 13));
+                    if (TileMap.mapID != mMap) { NavigateTo(mMap, setStatus, "Về gặp Sư phụ trả NV Bang hội"); return true; }
+                    InteractNpc(me, mNpc, nowMs, setStatus);
+                    return true;
+                }
+                if (IsAutoCreateClanProfile(prof)) return false;
+                if (prof.AutoJoinClan || prof.GetEffectiveTargetTaskId() > 12)
                 {
                     string q = !string.IsNullOrEmpty(prof.TargetClanName) ? prof.TargetClanName : new[] { "a", "n", "t", "h" }[(clanJoinAttempts / 2) % 4];
                     RunAutoJoinClan(q, nowMs, setStatus);
@@ -313,8 +344,14 @@ namespace Mod.UpSm
             {
                 int qx = qItem.xEnd != 0 ? qItem.xEnd : qItem.x;
                 int qy = qItem.yEnd != 0 ? qItem.yEnd : qItem.y;
-                if (GameOps.MoveToward(qx, qy, 180, snapFloor: true) && nowMs - lastActionMs >= 450L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+                int qFloorY = GameOps.FindFloorY(qx, qy);
+                if (System.Math.Abs(me.cx - qx) > 18 || System.Math.Abs(me.cy - qFloorY) > 24)
+                    GameOps.MoveToward(qx, qFloorY, 120, snapFloor: true, exact: true);
+                bool inPickRange = System.Math.Abs(me.cx - qx) <= 44
+                    && (System.Math.Abs(me.cy - qy) <= 64 || System.Math.Abs(me.cy - qFloorY) <= 44);
+                if (inPickRange && nowMs - lastActionMs >= 450L && ActionGate.TryPass(ActionChannel.Item, nowMs))
                 {
+                    if (me.cx != me.cxSend || me.cy != me.cySend) Service.gI().charMove();
                     lastActionMs = nowMs;
                     TrackPickAttempt(qItem.itemMapID, nowMs);
                     Service.gI().pickItem(qItem.itemMapID);
@@ -344,7 +381,6 @@ namespace Mod.UpSm
                     if (onMap >= 8500L) StrictPreferredMob = false;
                 }
                 wantQuestCombat = true;
-                setStatus?.Invoke("QUEST", "Làm " + GetCurrentTaskTitle(me));
                 return true;
             }
 
@@ -406,7 +442,7 @@ namespace Mod.UpSm
                 InteractNpc(me, elder, nowMs, setStatus);
                 return;
             }
-            if (index == 4 && GameScr.instance?.magicTree?.currPeas > 0 && nowMs - lastActionMs >= 1000L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+            if (index == 4 && (GameCanvas.menu == null || !GameCanvas.menu.showMenu) && GameScr.instance?.magicTree?.currPeas > 0 && nowMs - lastActionMs >= 1000L && ActionGate.TryPass(ActionChannel.Item, nowMs))
             { lastActionMs = nowMs; Service.gI().magicTree(1); return; }
             InteractNpc(me, elder, nowMs, setStatus);
         }

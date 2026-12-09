@@ -29,7 +29,87 @@ window.MX.ProfilesTab = (function () {
     private_ticket: 'Map Riêng (Vé 1825)',
   };
 
+  const SATELLITE_LIST = [
+    { id: 343, name: '🛰️ Vệ tinh Trí Tuệ (343 · +20% TNSM)' },
+    { id: 342, name: '🛰️ Vệ tinh Trí Lực (342 · hồi KI)' },
+    { id: 344, name: '🛰️ Vệ tinh Phòng Thủ (344 · +Giáp)' },
+    { id: 345, name: '🛰️ Vệ tinh Sinh Lực (345 · hồi HP)' },
+  ];
+
+  const SHOP_GEAR_SLOTS = [
+    { id: 2, label: '🥊 Găng' },
+    { id: 0, label: '🥋 Áo' },
+    { id: 1, label: '👖 Quần' },
+    { id: 3, label: '👟 Giày' },
+    { id: 4, label: '📡 Rada' },
+  ];
+
   let activeId = '';
+
+  function parseIntIdList(raw) {
+    if (!raw) return [];
+    const seen = new Set();
+    const out = [];
+    for (const part of String(raw).split(/[\s,;|]+/)) {
+      const n = parseInt(part.trim(), 10);
+      if (!Number.isNaN(n) && n > 0 && !seen.has(n)) {
+        seen.add(n);
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  function parsePowerList(raw) {
+    if (!raw) return [];
+    const seen = new Set();
+    const out = [];
+    for (const tok of String(raw).split(/[,;|\n]+/)) {
+      const s = tok.trim().toLowerCase().replace(/\s+/g, '');
+      if (!s) continue;
+      let mult = 1;
+      let numStr = s;
+      if (s.endsWith('tr') || s.endsWith('m')) {
+        mult = 1000000;
+        numStr = s.replace(/(tr|m)$/, '');
+      } else if (s.endsWith('k')) {
+        mult = 1000;
+        numStr = s.replace(/k$/, '');
+      } else if (s.endsWith('b') || s.endsWith('ty')) {
+        mult = 1000000000;
+        numStr = s.replace(/(b|ty)$/, '');
+      }
+      const cleaned = mult > 1 ? numStr.replace(/,/g, '.') : numStr.replace(/[.,_]/g, '');
+      const f = parseFloat(cleaned);
+      if (!Number.isFinite(f) || f <= 0) continue;
+      const val = Math.round(f * mult);
+      if (val > 0 && !seen.has(val)) {
+        seen.add(val);
+        out.push(val);
+      }
+    }
+    out.sort((a, b) => a - b);
+    return out;
+  }
+
+  function renderAllMapOptions(curVal, query) {
+    const q = (query || '').trim().toLowerCase();
+    const presets = window.MX.state.map_presets || [];
+    const autoLabel = '🧭 Tự động theo Leo Thang / Map từng hành tinh (-1)';
+    let html = `<option value="-1" ${curVal < 0 ? 'selected' : ''}>${autoLabel}</option>`;
+    let matchedCur = curVal < 0;
+    for (const m of presets) {
+      if (m.id < 0) continue;
+      const label = `[${m.id}] ${m.name} (${m.planet || 'Chung'})`;
+      if (q && !label.toLowerCase().includes(q) && String(m.id) !== q) continue;
+      if (m.id === curVal) matchedCur = true;
+      html += `<option value="${m.id}" ${m.id === curVal ? 'selected' : ''}>${window.MX.esc(label)}</option>`;
+    }
+    if (!matchedCur && curVal >= 0) {
+      html += `<option value="${curVal}" selected>[${curVal}] Map tùy chỉnh #${curVal}</option>`;
+    }
+    return html;
+  }
 
   function numOr(v, def) {
     return typeof v === 'number' && !Number.isNaN(v) ? v : def;
@@ -105,17 +185,10 @@ window.MX.ProfilesTab = (function () {
     if (cur) bindEditorEvents(cur);
   }
 
-  function mapSelectHtml(id, planetFilter, curVal) {
-    const presets = (window.MX.state.map_presets || []).filter((m) => m.id >= 0 && (m.planet === planetFilter || !planetFilter));
-    return `<select id="${id}">` + presets.map((m) =>
-      `<option value="${m.id}" ${m.id === curVal ? 'selected' : ''}>${window.MX.esc(m.name)}</option>`
-    ).join('') + `</select>`;
-  }
-
   function renderEditor(p) {
     const esc = window.MX.esc;
     const charmSet = new Set(p.charm_ids || []);
-    const mMode = p.milestone_mode || 'moc_1_karin';
+    const mMode = p.milestone_mode || 'custom';
     const rawPMode = p.potential_mode || 'default_400_sd';
     const pMode = (rawPMode === 'quest_smart' || rawPMode === 'max_sd') ? 'default_400_sd' : rawPMode;
     const prefG = typeof p.preferred_gender === 'number' ? p.preferred_gender : -1;
@@ -204,15 +277,143 @@ window.MX.ProfilesTab = (function () {
         </div>
 
         <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px;">
+          <div class="small-sub" style="margin-bottom:6px;color:var(--gold);"><b>🏰 Bang Hội &amp; NV Hằng Ngày lúc cày theo chuỗi NV</b> (tách riêng với Tạo Bang SLL bên Dây Chuyền Bang)</div>
           <div class="form-grid">
             <div class="field">
-              <label class="check-row"><input type="checkbox" id="p-joinclan" ${p.auto_join_clan ? 'checked' : ''} /> 🏰 Tự động Tìm &amp; Xin Vào Bang (tự xoay vòng chống nổ bang)</label>
-              <label style="margin-top:8px;">🛡 Số acc tối đa xin vào 1 Bang (1–20, chống nổ bang)</label>
+              <label>Chế độ xử lý NV #12 (Vào Bang)</label>
+              <select id="p-profclanmode">
+                <option value="join_list" ${(!p.profile_clan_mode || p.profile_clan_mode === 'join_list') ? 'selected' : ''}>📝 Xin vào danh sách Tên Bang bên phải</option>
+                <option value="auto_create_gold_mule" ${p.profile_clan_mode === 'auto_create_gold_mule' ? 'selected' : ''}>💰 Tự Tạo Bang — Cách 1: Kẹp Acc Nhả Vàng</option>
+                <option value="auto_create_daily" ${p.profile_clan_mode === 'auto_create_daily' ? 'selected' : ''}>📜 Tự Tạo Bang — Cách 2: Làm NV Hằng Ngày Bò Mộng</option>
+                <option value="auto_create_farm" ${p.profile_clan_mode === 'auto_create_farm' ? 'selected' : ''}>⚔ Tự Tạo Bang — Tự cày vàng thường</option>
+              </select>
+              <label class="check-row" style="margin-top:8px;"><input type="checkbox" id="p-joinclan" ${p.auto_join_clan ? 'checked' : ''} /> Bật Tự Tìm &amp; Xin Vào Bang (chế độ List Tên)</label>
+              <label style="margin-top:6px;">🛡 Số acc tối đa xin vào 1 Bang (1–20)</label>
               <input type="number" id="p-maxclan" value="${numOr(p.max_clones_per_clan, 3) || 3}" min="1" max="20" />
             </div>
             <div class="field">
               <label>Danh sách Tên Bang muốn xin vào (mỗi dòng 1 tên bang — để trống = dừng ở NV #12)</label>
-              <textarea id="p-clanname" rows="3" placeholder="BangClone01&#10;BangClone02&#10;BangClone03">${esc(p.target_clan_name || '')}</textarea>
+              <textarea id="p-clanname" rows="4" placeholder="BangClone01&#10;BangClone02&#10;BangClone03">${esc(p.target_clan_name || '')}</textarea>
+            </div>
+          </div>
+
+          <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
+            <div class="form-grid">
+              <div class="field" style="grid-column:span 2;">
+                <label class="check-row"><input type="checkbox" id="p-daily-on" ${p.auto_daily_quest ? 'checked' : ''} /> 📜 <b>Tự làm NV Hằng Ngày Bò Mộng</b> (mở từ NV #12 Vào Bang · vừa lấy SM vừa lấy vàng, map chưa mở tự hủy)</label>
+              </div>
+              <div class="field">
+                <label>Mức NV Bò Mộng</label>
+                <select id="p-daily-lvl">
+                  <option value="0" ${!p.daily_level ? 'selected' : ''}>🟢 Dễ (ưu tiên map sơ sinh)</option>
+                  <option value="1" ${p.daily_level === 1 ? 'selected' : ''}>🟡 Khó</option>
+                  <option value="2" ${p.daily_level === 2 ? 'selected' : ''}>🔴 Siêu khó</option>
+                </select>
+              </div>
+              <div class="field"><label>Mục tiêu vàng Bò Mộng (0 = làm hết lượt ngày)</label><input type="number" id="p-daily-gtgt" value="${p.daily_gold_target || 0}" min="0" /></div>
+            </div>
+            <div class="check-grid" style="margin-top:6px;">
+              <label class="check-row"><input type="checkbox" id="p-daily-mob" ${p.daily_do_mob !== false ? 'checked' : ''} /> 👾 Đánh quái</label>
+              <label class="check-row"><input type="checkbox" id="p-daily-kill" ${p.daily_do_kill !== false ? 'checked' : ''} /> 🏴 Đánh người (gom dàn acc cờ đen đứng im)</label>
+              <label class="check-row"><input type="checkbox" id="p-daily-gold" ${p.daily_do_gold ? 'checked' : ''} /> 🪙 Nhặt vàng</label>
+              <label class="check-row"><input type="checkbox" id="p-daily-thief" ${p.daily_do_thief ? 'checked' : ''} /> 🕵️ Săn ăn trộm</label>
+            </div>
+          </div>
+          ${window.MX.ChallengeUI.renderCard(p)}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🗺️ Chọn Map &amp; Khu Up · Up Cùng Nhau · Cắm Vệ Tinh Luân Phiên</div>
+        <div class="form-grid">
+          <div class="field" style="grid-column:span 2;">
+            <label>📍 Map Up tự chọn (giống Up SM / Up Vàng — nhập tên hoặc ID để lọc nhanh; -1 = theo Leo Thang)</label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <input type="text" id="p-farmmap-search" placeholder="🔎 Tìm tên / ID map..." style="width:170px;" />
+              <select id="p-farmmap-sel" style="flex:1;min-width:220px;">
+                ${renderAllMapOptions(typeof p.farm_map_id === 'number' ? p.farm_map_id : -1, '')}
+              </select>
+              <input type="number" id="p-farmmap-id" value="${typeof p.farm_map_id === 'number' ? p.farm_map_id : -1}" min="-1" max="300" style="width:76px;" title="ID Map (-1 = tự động)" />
+            </div>
+          </div>
+          <div class="field">
+            <label>🚪 Khu Up tự chọn (-1 = tự tìm khu / khu chung nhóm)</label>
+            <input type="number" id="p-farmzone" value="${typeof p.farm_zone_id === 'number' ? p.farm_zone_id : -1}" min="-1" max="99" />
+          </div>
+          <div class="field">
+            <label>🛰️ Loại Vệ tinh &amp; số cái duy trì trong map (1–3)</label>
+            <div style="display:flex;gap:6px;">
+              <select id="p-satid" style="flex:1;">
+                ${SATELLITE_LIST.map((s) => `<option value="${s.id}" ${(p.satellite_item_id || 343) === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+              </select>
+              <input type="number" id="p-satcnt" value="${numOr(p.satellite_target_count, 3) || 3}" min="1" max="3" style="width:62px;" title="Số vệ tinh duy trì (tối đa 3)" />
+            </div>
+          </div>
+        </div>
+        <div class="check-grid" style="margin-top:8px;">
+          <label class="check-row"><input type="checkbox" id="p-groupfarm" ${p.group_farm_enabled ? 'checked' : ''} /> 🤝 <b>Up cùng nhau (dồn hết vào 1 khu)</b> — tất cả acc chung server &amp; profile gom về cùng 1 khu train, đỡ chết &amp; nhiều TN cộng skill</label>
+          <label class="check-row"><input type="checkbox" id="p-autosat" ${p.auto_satellite ? 'checked' : ''} /> 🛰️ <b>Tự cắm Vệ tinh luân phiên theo danh sách</b> — từng acc cắm đủ 3 cái trong map, acc này hết vệ tinh tự chuyển acc kế tiếp</label>
+        </div>
+        ${window.MX.ClanFarmUI.renderSection(p)}
+        <div class="form-grid" style="margin-top:8px;">
+          <div class="field" style="grid-column:span 2;">
+            <label>🧭 Thứ tự ưu tiên khi Up cùng nhau &amp; làm Nhiệm Vụ</label>
+            <select id="p-groupquestmode">
+              <option value="quest_first" ${(p.group_quest_mode || 'quest_first') !== 'farm_first_sync' ? 'selected' : ''}>⚡ 1. Ưu tiên làm NV trước — acc nào đạt SM tự đi làm NV ngay, acc đạt SM khác chạy theo làm chung</option>
+              <option value="farm_first_sync" ${p.group_quest_mode === 'farm_first_sync' ? 'selected' : ''}>🛡️ 2. Ưu tiên Up SM trước — chờ TẤT CẢ acc trong nhóm đạt đủ SM rồi mới đồng loạt đi làm NV (tránh làm dở quay lại up)</option>
+            </select>
+          </div>
+          <div class="field" style="grid-column:span 2;padding:8px 10px;border:1px dashed var(--border);border-radius:8px;background:rgba(255,255,255,0.02);">
+            <label class="check-row" style="margin-bottom:6px;">
+              <input type="checkbox" id="p-gf-holdpow-on" ${p.group_farm_target_power_enabled ? 'checked' : ''} />
+              🧱 <b>Cùng nhau Up tới mốc SM rồi mới đi làm NV</b> — khi đã mở bãi up chung, giữ cả nhóm ở lại up cùng nhau cho tới khi TẤT CẢ đạt đủ mốc SM bên dưới mới đi làm NV (tránh chạy lẻ bị quái cắn chết)
+            </label>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <input type="number" id="p-gf-holdpow" value="${numOr(p.group_farm_target_power, 0)}" min="0" step="100000" style="width:190px;" placeholder="Vd: 5000000 (5Tr SM)" />
+              <span class="small-sub" style="margin:0;">(0 = theo SM của NV game)</span>
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
+          <div class="form-grid">
+            <div class="field" style="grid-column:span 2;">
+              <label class="check-row"><input type="checkbox" id="p-autodrop" ${p.auto_drop_items ? 'checked' : ''} /> 🗑 <b>Auto vứt đồ rác theo ID ngay tại bãi</b> (tự động bảo vệ đồ SKH, đồ sao, đậu thần, TĐLT, vệ tinh, ngọc, thỏi vàng)</label>
+            </div>
+            <div class="field">
+              <label>Danh sách ID đồ cần vứt (ngăn cách dấu phẩy, vd: 74, 225, 441)</label>
+              <input type="text" id="p-dropids" value="${esc((p.drop_item_ids || []).join(', '))}" placeholder="Vd: 225, 441, 442, 443" />
+            </div>
+            <div class="field">
+              <label>⏱ Tốc độ vứt đồ (ms giữa 2 món · 300–60000ms · mặc định 1000ms để đỡ lag)</label>
+              <input type="number" id="p-dropspd" value="${numOr(p.drop_speed_ms, 1000) || 1000}" min="300" max="60000" step="100" />
+            </div>
+          </div>
+        </div>
+        <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
+          <div class="form-grid">
+            <div class="field" style="grid-column:span 2;">
+              <label class="check-row">
+                <input type="checkbox" id="p-shopgear-on" ${p.auto_shop_gear_enabled ? 'checked' : ''} />
+                🛒 <b>Tự về NPC làng bán rác + mua đồ mặc theo mốc SM (bằng vàng, 0 tốn ngọc)</b>
+                <span class="badge" style="margin-left:6px;background:rgba(245,158,11,0.18);color:#fde68a;border:1px solid rgba(245,158,11,0.4);">⭐ Khuyến nghị dùng với các server VIP + Super</span>
+              </label>
+              <div class="small-sub" style="margin-top:2px;">Đạt từng mốc SM bên dưới → chạy về NPC cửa hàng làng (Bunma / Dende / Appule) bán rác gom vàng rồi xem đồ mặc được mạnh hơn đồ đang mặc; đủ vàng thì mua mặc luôn, thiếu vàng tự nhịn quay lại bãi train (tuyệt đối 0 tốn ngọc).</div>
+            </div>
+            <div class="field" style="grid-column:span 2;">
+              <label>⚡ Các mốc SM chạy về NPC làng bán rác &amp; xem mua đồ (ngăn cách dấu phẩy, hỗ trợ K / M, vd: 100K, 500K, 1.5M, 5M)</label>
+              <input type="text" id="p-shopgear-miles" value="${esc((p.auto_shop_gear_milestones || []).join(', '))}" placeholder="Vd: 100000, 500000, 1500000, 5000000" />
+            </div>
+            <div class="field">
+              <label>🛡️ Từ SM tối thiểu (0 = mọi đồ · đặt Từ = Đến vd 3.2M tự mở trọn bộ bậc đó 40–100%)</label>
+              <input type="number" id="p-shopgear-min" value="${numOr(p.auto_shop_gear_min_power, 0)}" min="0" step="10000" />
+            </div>
+            <div class="field">
+              <label>🛡️ Đến SM tối đa (0 = ≤ SM acc · vd bậc 3.2M: Giày 1.4M · Quần 1.8M · Áo 2.2M · Rada 2.3M · Găng 3.2M)</label>
+              <input type="number" id="p-shopgear-max" value="${numOr(p.auto_shop_gear_max_power, 0)}" min="0" step="10000" />
+            </div>
+            <div class="field" style="grid-column:span 2;">
+              <label>🎯 Thứ tự ưu tiên mua trước (tích chọn loại muốn mua · bấm ◀ ▶ đổi thứ tự phòng thiếu vàng)</label>
+              <div id="p-shopgear-slots" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;"></div>
             </div>
           </div>
         </div>
@@ -240,24 +441,16 @@ window.MX.ProfilesTab = (function () {
         </div>
       </div>
 
+      ${window.MX.SkillLearnUI.renderCard(p)}
+
       <details class="adv-details">
-        <summary>⚙️ Tùy chọn nâng cao (Map bãi · TDLT &amp; Bùa Đậu · Tốc độ / FPS / Headless)</summary>
+        <summary>⚙️ Tùy chọn nâng cao (Watchdog · TDLT &amp; Bùa Đậu · Tốc độ / FPS / Headless)</summary>
         <div class="adv-body">
           <div class="card">
-            <div class="card-title">🗺️ Map Cố Định (Khi tắt Leo Thang Map) &amp; Chống KS Khu</div>
+            <div class="card-title">🛡️ Watchdog &amp; Tìm Khu Vắng</div>
             <div class="form-grid">
-              <div class="field"><label>Map Trái Đất</label>${mapSelectHtml('p-map-td', 'TĐ', p.default_map_td)}</div>
-              <div class="field"><label>Map Namek</label>${mapSelectHtml('p-map-nm', 'NM', p.default_map_nm)}</div>
-              <div class="field"><label>Map Xayda</label>${mapSelectHtml('p-map-xd', 'XD', p.default_map_xd)}</div>
-              <div class="field"><label>Chiến thuật Khu</label>
-                <select id="p-zstrat">
-                  <option value="empty" ${p.zone_strategy === 'empty' ? 'selected' : ''}>Tự tìm khu vắng nhất</option>
-                  <option value="fixed" ${p.zone_strategy === 'fixed' ? 'selected' : ''}>Khu cố định</option>
-                </select>
-              </div>
-              <div class="field"><label>Khu cố định</label><input type="number" id="p-fzone" value="${numOr(p.fixed_zone_id, 0)}" min="0" max="99" /></div>
-              <div class="field"><label>Đổi khu nếu người &gt;</label><input type="number" id="p-maxpl" value="${numOr(p.max_players_zone, 3)}" min="0" max="15" /></div>
-              <div class="field"><label>Đổi khu nếu không TN (giây)</label><input type="number" id="p-noexpsw" value="${numOr(p.no_exp_switch_sec, 35)}" min="0" max="300" /></div>
+              <div class="field" id="f-solo-maxpl"><label>Tìm khu vắng (chưa vào Bang / ngoài bãi): đổi nếu người ≥</label><input type="number" id="p-maxpl" value="${numOr(p.max_players_zone, 1)}" min="0" max="15" /></div>
+              <div class="field" id="f-solo-noexpsw"><label>Đổi khu né tool phá nếu không TN (giây)</label><input type="number" id="p-noexpsw" value="${numOr(p.no_exp_switch_sec, 35)}" min="0" max="300" /></div>
               <div class="field"><label>Thoát tab nếu không TN (giây)</label><input type="number" id="p-noexprs" value="${numOr(p.no_exp_restart_sec, 95)}" min="30" max="600" /></div>
             </div>
           </div>
@@ -283,8 +476,9 @@ window.MX.ProfilesTab = (function () {
             <div class="check-grid" style="margin-top:10px;">
               <label class="check-row"><input type="checkbox" id="p-store" ${p.auto_store_house !== false ? 'checked' : ''} /> Tự cất đồ hiếm / ≥ 3 sao vào rương nếu nhặt được lúc up</label>
               <label class="check-row"><input type="checkbox" id="p-sell" ${p.auto_sell_trash !== false ? 'checked' : ''} /> Full túi tự đi bán rác lấy vàng</label>
-              <label class="check-row"><input type="checkbox" id="p-askbean" ${p.auto_ask_clan_bean !== false ? 'checked' : ''} /> Tự xin đậu Bang (khi đã có Bang)</label>
-              <label class="check-row"><input type="checkbox" id="p-buycharm" ${p.auto_buy_charm ? 'checked' : ''} /> Tự mua Bùa Hạt Mít (nếu có ngọc)</label>
+              <label class="check-row"><input type="checkbox" id="p-askbean" ${p.auto_ask_clan_bean !== false ? 'checked' : ''} /> 🫘 Tự xin đậu Bang (khi đã có Bang, mỗi 5 phút)</label>
+              <label class="check-row"><input type="checkbox" id="p-donatebean" ${p.auto_donate_clan_bean !== false ? 'checked' : ''} /> 🤲 Tự cho đậu Bang (có đậu trong rương nhà mới cho, hết đậu tự ngưng không spam)</label>
+              <label class="check-row"><input type="checkbox" id="p-buycharm" ${p.auto_buy_charm ? 'checked' : ''} /> Tự mua Bùa Hạt Mít (nếu có ngọc · luôn tự tiện tay nhận Bùa 1h miễn phí khi qua Vách núi / Bà Hạt Mít)</label>
             </div>
             <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
               <span class="small-sub">Thời hạn mua Bùa:</span>
@@ -310,11 +504,38 @@ window.MX.ProfilesTab = (function () {
                   <option value="auto_all" ${(!p.attack_skill_mode || p.attack_skill_mode === 'auto_all') ? 'selected' : ''}>⚡ Tự động (Đấm + Chưởng tầm xa + Liên Hoàn — tối ưu tốc độ cày SM)</option>
                   <option value="punch_only" ${p.attack_skill_mode === 'punch_only' ? 'selected' : ''}>👊 Chỉ Đấm cơ bản (Tiết kiệm KI tối đa)</option>
                   <option value="melee_only" ${p.attack_skill_mode === 'melee_only' ? 'selected' : ''}>🥊 Đấm + Liên Hoàn (Bỏ Chưởng)</option>
-                  <option value="slots" ${p.attack_skill_mode === 'slots' ? 'selected' : ''}>🔢 Đánh theo các Ô Kỹ Năng chọn (1–5)</option>
+                  <option value="slots" ${p.attack_skill_mode === 'slots' ? 'selected' : ''}>🥋 Tùy chọn Combo 27 Skill bên dưới</option>
                 </select>
+                ${window.MX.SkillCatalog.renderPicker(p.attack_skill_ids && p.attack_skill_ids.length ? p.attack_skill_ids : [0, 2, 4, 17])}
+                <div style="display:flex;flex-wrap:wrap;gap:12px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);align-items:center;">
+                  <label class="check-row" style="margin:0;">
+                    <input type="checkbox" id="p-usepunchbook" ${p.auto_use_punch_book ? 'checked' : ''} />
+                    👊 <b>Tự dùng sách Đấm miễn phí trong túi</b> (Dragon/Demon/Galick — tắt để tránh tự ăn đấm lv3 tốn KI)
+                  </label>
+                  <label class="check-row" style="margin:0;">
+                    <input type="checkbox" id="p-useblastbook" ${p.auto_use_blast_book ? 'checked' : ''} />
+                    ⚡ <b>Tự dùng sách Chưởng miễn phí trong túi</b> (Kamejoko/Masenko/Antomic)
+                  </label>
+                </div>
+                <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);align-items:center;">
+                  <label class="check-row" style="margin:0;">
+                    <input type="checkbox" id="p-autoskill3" ${p.auto_skill3 ? 'checked' : ''} />
+                    ✨ <b>Tự học, tự gắn &amp; tự dùng Skill 3</b> (XD: Tái tạo NL khi HP/KI thấp · NM: tự buff Trị thương · TĐ: không học)
+                  </label>
+                  <label class="small-sub" style="display:inline-flex;align-items:center;gap:6px;margin:0;">
+                    Ngưỡng HP/KI (%):
+                    <input type="number" id="p-skill3pct" value="${numOr(p.skill3_hp_ki_pct, 30) || 30}" min="10" max="95" style="width:64px;" />
+                  </label>
+                </div>
                 <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:6px;align-items:center;">
-                  <span class="small-sub">Ô kỹ năng (khi chọn Đánh theo Ô):</span>
-                  ${[1, 2, 3, 4, 5].map((sl) => `<label class="check-row"><input type="checkbox" class="chk-skillslot" value="${sl}" ${(p.attack_skill_slots || [1]).includes(sl) ? 'checked' : ''} /> Ô ${sl}</label>`).join('')}
+                  <label class="check-row" style="margin:0;">
+                    <input type="checkbox" id="p-nmhealteam" ${p.nm_heal_team !== false ? 'checked' : ''} />
+                    💚 <b>Namek tự buff Trị Thương cho Đồng đội / Bang cùng khu</b> (hồi sinh đồng đội chết + buff đồng đội yếu máu · Lv1 = 1 mục tiêu + bản thân, Lv2+ = ưu tiên cụm đông)
+                  </label>
+                  <label class="small-sub" style="display:inline-flex;align-items:center;gap:6px;margin:0;">
+                    Ngưỡng HP đồng đội (%):
+                    <input type="number" id="p-nmhealteampct" value="${numOr(p.nm_heal_team_pct, 55) || 55}" min="15" max="95" style="width:64px;" />
+                  </label>
                 </div>
               </div>
               <div class="field"><label>Tốc độ game (TimeScale)</label><input type="number" step="0.5" id="p-gspeed" value="${p.game_speed || 2}" min="1" max="5" /></div>
@@ -337,6 +558,78 @@ window.MX.ProfilesTab = (function () {
 
   function bindEditorEvents(cur) {
     window.MX.Milestones.bindPresetInput('p-ttask-preset', 'p-ttask');
+    const skillComboBox = document.getElementById('p-skill-combo-box');
+    window.MX.SkillCatalog.bindPicker(skillComboBox, () => {
+      const sel = document.getElementById('p-skillmode');
+      if (sel && sel.value !== 'slots') sel.value = 'slots';
+    });
+    window.MX.SkillLearnUI.bindCard(document.getElementById('p-skill-learn-card'), cur.learn_skill_plan || []);
+    window.MX.ClanFarmUI.bindEvents(document.getElementById('p-clan-farm-box'));
+    window.MX.ChallengeUI.bindEvents();
+    const sgSlotBox = document.getElementById('p-shopgear-slots');
+    if (sgSlotBox) {
+      const rawOrd = Array.isArray(cur.auto_shop_gear_slot_order) && cur.auto_shop_gear_slot_order.length
+        ? cur.auto_shop_gear_slot_order.filter((s) => s >= 0 && s <= 4)
+        : [2, 0, 1, 3, 4];
+      let activeOrder = [...new Set(rawOrd)];
+      const paintSlots = () => {
+        sgSlotBox._slotOrder = activeOrder;
+        const inactive = SHOP_GEAR_SLOTS.map((x) => x.id).filter((id) => !activeOrder.includes(id));
+        const allIds = [...activeOrder, ...inactive];
+        sgSlotBox.innerHTML = allIds.map((id) => {
+          const meta = SHOP_GEAR_SLOTS.find((x) => x.id === id);
+          const pos = activeOrder.indexOf(id);
+          const on = pos >= 0;
+          return `<span style="display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:6px;border:1px solid ${on ? 'rgba(245,158,11,0.5)' : 'var(--border)'};background:${on ? 'rgba(245,158,11,0.1)' : 'rgba(255,255,255,0.02)'};opacity:${on ? '1' : '0.55'};font-size:12px;">`
+            + `<input type="checkbox" class="sg-slot-chk" data-slot="${id}" ${on ? 'checked' : ''} style="margin:0;" />`
+            + `<b>${on ? `#${pos + 1}` : '—'}</b> ${meta.label}`
+            + (on ? `<button type="button" class="btn btn-xs btn-secondary sg-slot-l" data-slot="${id}" style="padding:0 4px;" title="Mua trước">◀</button><button type="button" class="btn btn-xs btn-secondary sg-slot-r" data-slot="${id}" style="padding:0 4px;" title="Mua sau">▶</button>` : '')
+            + `</span>`;
+        }).join('');
+        sgSlotBox.querySelectorAll('.sg-slot-chk').forEach((chk) => {
+          chk.onchange = () => {
+            const sid = parseInt(chk.dataset.slot, 10);
+            if (chk.checked) { if (!activeOrder.includes(sid)) activeOrder.push(sid); }
+            else if (activeOrder.length > 1) { activeOrder = activeOrder.filter((x) => x !== sid); }
+            paintSlots();
+          };
+        });
+        sgSlotBox.querySelectorAll('.sg-slot-l').forEach((b) => {
+          b.onclick = () => {
+            const idx = activeOrder.indexOf(parseInt(b.dataset.slot, 10));
+            if (idx > 0) { [activeOrder[idx - 1], activeOrder[idx]] = [activeOrder[idx], activeOrder[idx - 1]]; paintSlots(); }
+          };
+        });
+        sgSlotBox.querySelectorAll('.sg-slot-r').forEach((b) => {
+          b.onclick = () => {
+            const idx = activeOrder.indexOf(parseInt(b.dataset.slot, 10));
+            if (idx >= 0 && idx + 1 < activeOrder.length) { [activeOrder[idx + 1], activeOrder[idx]] = [activeOrder[idx], activeOrder[idx + 1]]; paintSlots(); }
+          };
+        });
+      };
+      paintSlots();
+    }
+    const farmMapSearch = document.getElementById('p-farmmap-search');
+    const farmMapSel = document.getElementById('p-farmmap-sel');
+    const farmMapId = document.getElementById('p-farmmap-id');
+    if (farmMapSel && farmMapId) {
+      farmMapSel.onchange = () => {
+        farmMapId.value = farmMapSel.value;
+      };
+      farmMapId.oninput = () => {
+        const v = parseInt(farmMapId.value, 10);
+        if (!Number.isNaN(v)) {
+          farmMapSel.innerHTML = renderAllMapOptions(v, farmMapSearch ? farmMapSearch.value : '');
+          farmMapSel.value = String(v);
+        }
+      };
+      if (farmMapSearch) {
+        farmMapSearch.oninput = () => {
+          const curId = parseInt(farmMapId.value, 10);
+          farmMapSel.innerHTML = renderAllMapOptions(Number.isNaN(curId) ? -1 : curId, farmMapSearch.value);
+        };
+      }
+    }
     const mileSel = document.getElementById('p-milemode');
     if (mileSel) {
       mileSel.onchange = () => {
@@ -372,7 +665,7 @@ window.MX.ProfilesTab = (function () {
     document.getElementById('btn-prof-save').onclick = async () => {
       try {
         const charmIds = Array.from(document.querySelectorAll('.chk-charm:checked')).map((el) => parseInt(el.value, 10));
-        const skillSlots = Array.from(document.querySelectorAll('.chk-skillslot:checked')).map((el) => parseInt(el.value, 10));
+        const skillIds = window.MX.SkillCatalog.readSelectedIds(document.getElementById('p-skill-combo-box'));
         const payload = {
           ...cur,
           name: document.getElementById('p-name').value.trim(),
@@ -393,16 +686,44 @@ window.MX.ProfilesTab = (function () {
           auto_join_clan: document.getElementById('p-joinclan').checked,
           target_clan_name: document.getElementById('p-clanname').value.trim(),
           max_clones_per_clan: Math.max(1, Math.min(20, intInput('p-maxclan', 3))),
+          profile_clan_mode: document.getElementById('p-profclanmode').value || 'join_list',
+          auto_daily_quest: document.getElementById('p-daily-on').checked,
+          daily_level: Math.max(0, Math.min(2, intInput('p-daily-lvl', 0))),
+          daily_do_mob: document.getElementById('p-daily-mob').checked,
+          daily_do_gold: document.getElementById('p-daily-gold').checked,
+          daily_do_kill: document.getElementById('p-daily-kill').checked,
+          daily_do_thief: document.getElementById('p-daily-thief').checked,
+          daily_gold_target: Math.max(0, intInput('p-daily-gtgt', 0)),
+          ...window.MX.ChallengeUI.readValues(),
           auto_up_potential: document.getElementById('p-uppot').checked,
           potential_mode: document.getElementById('p-potmode').value,
           target_hp: intInput('p-thp', 0),
           target_ki: intInput('p-tki', 0),
           target_sd: intInput('p-tsd', 0),
-          default_map_td: intInput('p-map-td', 1),
-          default_map_nm: intInput('p-map-nm', 8),
-          default_map_xd: intInput('p-map-xd', 15),
-          zone_strategy: document.getElementById('p-zstrat').value,
-          fixed_zone_id: Math.max(0, intInput('p-fzone', 0)),
+          default_map_td: typeof cur.default_map_td === 'number' ? cur.default_map_td : 1,
+          default_map_nm: typeof cur.default_map_nm === 'number' ? cur.default_map_nm : 8,
+          default_map_xd: typeof cur.default_map_xd === 'number' ? cur.default_map_xd : 15,
+          farm_map_id: intInput('p-farmmap-id', -1),
+          farm_zone_id: intInput('p-farmzone', -1),
+          group_farm_enabled: document.getElementById('p-groupfarm').checked,
+          group_by_clan: document.getElementById('p-groupbyclan') ? document.getElementById('p-groupbyclan').checked : true,
+          clan_farm_spots: window.MX.ClanFarmUI.readSpots(document.getElementById('p-clan-farm-box')),
+          group_quest_mode: document.getElementById('p-groupquestmode').value || 'quest_first',
+          group_farm_target_power_enabled: document.getElementById('p-gf-holdpow-on') ? document.getElementById('p-gf-holdpow-on').checked : false,
+          group_farm_target_power: Math.max(0, parseInt(document.getElementById('p-gf-holdpow')?.value, 10) || 0),
+          auto_satellite: document.getElementById('p-autosat').checked,
+          satellite_item_id: intInput('p-satid', 343),
+          satellite_target_count: Math.max(1, Math.min(3, intInput('p-satcnt', 3))),
+          auto_drop_items: document.getElementById('p-autodrop').checked,
+          drop_item_ids: parseIntIdList(document.getElementById('p-dropids').value),
+          drop_speed_ms: Math.max(300, Math.min(60000, intInput('p-dropspd', 1000))),
+          auto_shop_gear_enabled: document.getElementById('p-shopgear-on') ? document.getElementById('p-shopgear-on').checked : false,
+          auto_shop_gear_milestones: parsePowerList(document.getElementById('p-shopgear-miles')?.value || ''),
+          auto_shop_gear_min_power: Math.max(0, parseInt(document.getElementById('p-shopgear-min')?.value, 10) || 0),
+          auto_shop_gear_max_power: Math.max(0, parseInt(document.getElementById('p-shopgear-max')?.value, 10) || 0),
+          auto_shop_gear_slot_order: (document.getElementById('p-shopgear-slots')?._slotOrder || [2, 0, 1, 3, 4]).slice(),
+          zone_strategy: intInput('p-farmzone', -1) >= 0 ? 'fixed' : 'empty',
+          fixed_zone_id: Math.max(0, intInput('p-farmzone', -1)),
           max_players_zone: Math.max(0, intInput('p-maxpl', 3)),
           no_exp_switch_sec: Math.max(0, intInput('p-noexpsw', 35)),
           no_exp_restart_sec: Math.max(30, intInput('p-noexprs', 95)),
@@ -416,12 +737,23 @@ window.MX.ProfilesTab = (function () {
           auto_store_house: document.getElementById('p-store').checked,
           auto_sell_trash: document.getElementById('p-sell').checked,
           auto_ask_clan_bean: document.getElementById('p-askbean').checked,
+          auto_donate_clan_bean: document.getElementById('p-donatebean').checked,
           auto_flag_type: Math.max(0, Math.min(8, intInput('p-autoflag', 0))),
           auto_buy_charm: document.getElementById('p-buycharm').checked,
           charm_duration: document.getElementById('p-charmdur').value || '1h',
           charm_ids: charmIds,
           attack_skill_mode: document.getElementById('p-skillmode').value || 'auto_all',
-          attack_skill_slots: skillSlots.length > 0 ? skillSlots : [1],
+          attack_skill_slots: cur.attack_skill_slots && cur.attack_skill_slots.length ? cur.attack_skill_slots : [1],
+          attack_skill_ids: skillIds.length > 0 ? skillIds : [0, 2, 4, 17],
+          auto_use_punch_book: document.getElementById('p-usepunchbook').checked,
+          auto_use_blast_book: document.getElementById('p-useblastbook').checked,
+          auto_skill3: document.getElementById('p-autoskill3').checked,
+          skill3_hp_ki_pct: Math.max(10, Math.min(95, intInput('p-skill3pct', 30))),
+          nm_heal_team: document.getElementById('p-nmhealteam').checked,
+          nm_heal_team_pct: Math.max(15, Math.min(95, intInput('p-nmhealteampct', 55))),
+          auto_learn_skills: document.getElementById('p-autolearn').checked,
+          learn_skill_mode: document.getElementById('p-learnmode').value || 'excess_tn',
+          learn_skill_plan: window.MX.SkillLearnUI.readPlan(document.getElementById('p-skill-learn-card')),
           game_speed: parseFloat(document.getElementById('p-gspeed').value) || 2.0,
           char_speed: intInput('p-cspeed', 7),
           target_fps: intInput('p-fps', 15),
@@ -453,5 +785,6 @@ window.MX.ProfilesTab = (function () {
     };
   }
 
+  window.MX.renderAllMapOptions = renderAllMapOptions;
   return { render };
 })();

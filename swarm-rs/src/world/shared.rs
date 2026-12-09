@@ -11,6 +11,7 @@ pub const T_TOP: i32 = 2;
 pub struct SkillMeta {
     pub skill_id: i16,
     pub template_id: i8,
+    pub point: i8,
     pub name: String,
     pub skill_type: i8, // 1=attack, 2=buff/support, 3=special, 4=passive
     pub mana_use_type: i8,
@@ -161,6 +162,44 @@ pub fn compute_bounded_step_y(
     y.clamp(cur_y.saturating_sub(step), cur_y.saturating_add(step))
 }
 
+pub fn is_map_grid_too_small(tmw: u16, tmh: u16, max_req_x: i16, max_req_y: i16) -> bool {
+    if tmw == 0 || tmh == 0 {
+        return true;
+    }
+    let pxw = (tmw as i32).saturating_mul(TILE_SIZE as i32);
+    let pxh = (tmh as i32).saturating_mul(TILE_SIZE as i32);
+    (max_req_x as i32) > pxw || (max_req_y as i32) > pxh
+}
+
+pub fn expand_map_grid_to_fit(grid: &MapGrid, max_req_x: i16, max_req_y: i16) -> MapGrid {
+    let old_w = grid.tmw as usize;
+    let old_h = grid.tmh as usize;
+    let req_w = (((max_req_x.max(0) as usize) + (TILE_SIZE as usize - 1)) / (TILE_SIZE as usize)).max(old_w).clamp(1, 512);
+    let req_h = (((max_req_y.max(0) as usize) + (TILE_SIZE as usize - 1)) / (TILE_SIZE as usize)).max(old_h).clamp(1, 256);
+    let mut next = vec![0u8; req_w * req_h];
+    if old_w > 0 && old_h > 0 && !grid.maps.is_empty() {
+        let copy_h = old_h.min(req_h);
+        let copy_w = old_w.min(req_w);
+        for y in 0..copy_h {
+            let old_row = y * old_w;
+            let new_row = y * req_w;
+            let last_tile = grid.maps.get(old_row + copy_w - 1).copied().unwrap_or(0);
+            for x in 0..req_w {
+                next[new_row + x] = if x < copy_w {
+                    grid.maps.get(old_row + x).copied().unwrap_or(0)
+                } else {
+                    last_tile
+                };
+            }
+        }
+    }
+    MapGrid {
+        tmw: req_w as u16,
+        tmh: req_h as u16,
+        maps: next,
+    }
+}
+
 pub fn is_air_map(map_id: u16) -> bool {
     matches!(map_id, 45 | 46 | 48)
 }
@@ -184,6 +223,7 @@ pub struct StaticMeta {
     pub mobs: HashMap<i16, MobTemplateMeta>,
     pub skills: HashMap<i16, SkillMeta>,
     pub items: HashMap<i16, ItemTemplateMeta>,
+    pub option_names: HashMap<i16, String>,
 }
 
 /// Read-only / write-once shared data across ALL sessions in the process (`Arc<SharedWorld>`).
@@ -250,6 +290,12 @@ impl SharedWorld {
         grid
     }
 
+    pub fn invalidate_map_grid(&self, map_id: u16) {
+        if let Ok(mut w) = self.map_grids.write() {
+            w.remove(&map_id);
+        }
+    }
+
     pub fn build_tile_types(&self, tile_id: i8, grid: &MapGrid) -> Vec<i32> {
         self.tile_sets
             .read()
@@ -303,6 +349,25 @@ impl SharedWorld {
             .ok()
             .and_then(|m| m.npcs.get(&tpl_id).map(|n| n.menus.clone()))
             .unwrap_or_default()
+    }
+
+    pub fn format_item_option(&self, opt_id: i16, param: i32) -> String {
+        let mut id = opt_id;
+        if id == 22 {
+            id = 6;
+        } else if id == 23 {
+            id = 7;
+        }
+        let tpl = self
+            .meta
+            .read()
+            .ok()
+            .and_then(|m| m.option_names.get(&id).cloned())
+            .unwrap_or_default();
+        if tpl.is_empty() {
+            return String::new();
+        }
+        tpl.replace('#', &param.to_string())
     }
 }
 

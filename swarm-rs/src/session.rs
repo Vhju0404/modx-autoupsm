@@ -78,6 +78,8 @@ async fn run_session_inner(
         &cfg.assigned_clan_name,
         &cfg.clan_join_mode,
     );
+    fsm.clan_create.configure_role(&cfg.account_role);
+    fsm.challenge.configure_pvp_dummy(cfg.account_role == "pvp_dummy", cfg.preferred_gender);
 
     let mut live_auto_reg = cfg.auto_reg;
     let mut live_is_guest = cfg.is_guest_user;
@@ -167,7 +169,9 @@ async fn run_session_inner(
         let mut last_tick_at = Instant::now();
         let mut last_tele_at = Instant::now();
         let mut last_log_at = Instant::now();
-        let mut captcha_forwarded = false;
+        let mut captcha_sent_seq: u64 = 0;
+        let mut captcha_sent_at: Option<Instant> = None;
+        let mut captcha_retries: u8 = 0;
         let mut last_map_id: u16 = u16::MAX;
         let mut world_entered_at: Option<Instant> = None;
 
@@ -263,7 +267,9 @@ async fn run_session_inner(
                     b.set_username(&real_user);
                     b.send_event("user_registered", &real_user);
                 }
-                backup_registered_user(real_user, cfg.server.id.clone());
+                if cfg.account_role != "pvp_dummy" {
+                    backup_registered_user(real_user, cfg.server.id.clone());
+                }
             }
 
             let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
@@ -433,14 +439,26 @@ async fn run_session_inner(
                         continue;
                     }
                     if let Some(cap) = st.captcha.as_ref() {
-                        if !captcha_forwarded {
-                            captcha_forwarded = true;
+                        let is_new = cap.seq != captcha_sent_seq;
+                        let need_retry = !is_new
+                            && captcha_retries < 4
+                            && captcha_sent_at.map(|t| t.elapsed() >= Duration::from_secs(7)).unwrap_or(false);
+                        if is_new || need_retry {
+                            if is_new {
+                                captcha_sent_seq = cap.seq;
+                                captcha_retries = 0;
+                            } else {
+                                captcha_retries += 1;
+                            }
+                            captcha_sent_at = Some(Instant::now());
                             if let Some(b) = bridge.as_mut() {
                                 b.send_captcha(&cap.png_bytes, &cap.challenge);
                             }
                         }
                     } else {
-                        captcha_forwarded = false;
+                        captcha_sent_seq = 0;
+                        captcha_sent_at = None;
+                        captcha_retries = 0;
                     }
                     if last_tick_at.elapsed() >= Duration::from_millis(80) {
                         last_tick_at = Instant::now();

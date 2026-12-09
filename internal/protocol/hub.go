@@ -57,13 +57,23 @@ type TelemetryPayload struct {
 	ProgressPct   int              `json:"progress_pct"`
 	PowerPerMin   int64            `json:"power_per_min"`
 	HasClan       bool             `json:"has_clan"`
+	ClanID        int              `json:"clan_id,omitempty"`
 	ClanName      string           `json:"clan_name"`
+	ClanCurr      int              `json:"clan_curr,omitempty"`
+	ClanMax       int              `json:"clan_max,omitempty"`
+	ClanRole      int              `json:"clan_role,omitempty"`
 	Gold          int64            `json:"gold"`
 	Gem           int              `json:"gem"`
 	GemLock       int              `json:"gem_lock"`
 	TDLTMinutes   int              `json:"tdlt_minutes"`
 	HasTDLTActive bool             `json:"has_tdlt_active"`
-	CFlag         int              `json:"c_flag"`
+	CharmSummary        string           `json:"charm_summary,omitempty"`
+	CharmExpiries       map[string]int64 `json:"charm_expiries,omitempty"`
+	SkillLearnReadyAt   int64            `json:"skill_learn_ready_at,omitempty"`
+	SkillLearnLabel     string           `json:"skill_learn_label,omitempty"`
+	SkillLearnMasterMap int              `json:"skill_learn_master_map,omitempty"`
+	SkillLearnMasterNpc int              `json:"skill_learn_master_npc,omitempty"`
+	CFlag               int              `json:"c_flag"`
 	HasLuckyGrass bool             `json:"has_lucky_grass"`
 	IsNewMember   bool             `json:"is_new_member"`
 	MamRemain     string           `json:"mam_remain"`
@@ -76,6 +86,8 @@ type TelemetryPayload struct {
 	BagMax        int              `json:"bag_max"`
 	BoxUsed       int              `json:"box_used"`
 	BoxMax        int              `json:"box_max"`
+	SatBagCount   int              `json:"sat_bag_count,omitempty"`
+	SatMapCount   int              `json:"sat_map_count,omitempty"`
 	FSMState      string           `json:"fsm_state"`
 	StatusText    string           `json:"status_text"`
 	Paused        bool             `json:"paused"`

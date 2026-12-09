@@ -143,15 +143,23 @@ impl SurvivalEngine {
         false
     }
 
+    pub fn extract_tdlt_item_minutes(it: &crate::state::ItemSlot) -> i32 {
+        if !matches!(it.template_id, 521 | 1523 | 1524) {
+            return 0;
+        }
+        if let Some(opt) = it.options.iter().find(|o| o.id == 1 || o.id == 9) {
+            return opt.param.max(0);
+        }
+        if let Some(opt) = it.options.iter().find(|o| o.param > 0 && o.id != 93) {
+            return opt.param;
+        }
+        it.quantity.max(0)
+    }
+
     pub fn bag_tdlt_minutes(st: &SessionState) -> i32 {
         let mut total = 0i32;
         for it in st.bag.iter().flatten() {
-            if matches!(it.template_id, 521 | 1523 | 1524) {
-                let mins = it.options.iter().find(|o| o.id == 9 && o.param > 0).map(|o| o.param)
-                    .or_else(|| it.options.iter().find(|o| o.param > 0).map(|o| o.param))
-                    .unwrap_or_else(|| it.quantity.max(1));
-                total = total.saturating_add(mins);
-            }
+            total = total.saturating_add(Self::extract_tdlt_item_minutes(it));
         }
         total
     }
@@ -192,7 +200,7 @@ impl SurvivalEngine {
             return None;
         }
         let home = st.gender as u16 + 21;
-        if st.map_id == home || st.is_training_map() || st.map_id == 5 || self.tdlt_travel_started_ms > 0 || st.task.task_id < 1 {
+        if st.map_id == home || st.is_training_map() || crate::bot::combat_helper::is_safe_town_or_npc_map(st.map_id) || self.tdlt_travel_started_ms > 0 || st.task.task_id < 1 {
             return None;
         }
         if Self::is_tdlt_active(st, now_ms) || now_ms - self.last_tdlt_use_ms < 4000 {
@@ -201,11 +209,12 @@ impl SurvivalEngine {
         let pref = prof.tdlt_item_id as i16;
         let chosen = st.bag.iter().enumerate()
             .filter_map(|(i, slot)| slot.as_ref().map(|it| (i, it)))
-            .filter(|(_, it)| matches!(it.template_id, 521 | 1523 | 1524))
+            .filter(|(_, it)| Self::extract_tdlt_item_minutes(it) > 0)
             .min_by_key(|(_, it)| if it.template_id == pref { 0 } else { 1 });
         if let Some((idx, it)) = chosen {
             self.last_tdlt_use_ms = now_ms;
-            out.push(tx::use_item(0, 1, idx as i8, -1));
+            let ui_idx = if it.index_ui >= 0 { it.index_ui } else { idx as i8 };
+            out.push(tx::use_item(0, 1, ui_idx, -1));
             return Some(format!("Tự bật TĐLT (item #{})", it.template_id));
         }
         None
@@ -237,12 +246,26 @@ impl SurvivalEngine {
         let total_min = Self::total_tdlt_minutes(st, now_ms);
         let want_min = prof.tdlt_min_minutes.max(10);
         let avail_gems = Self::available_gems(st);
+        if let Some(failed_g) = self.tdlt_last_failed_gems {
+            if avail_gems > failed_g {
+                self.tdlt_last_failed_gems = None;
+            }
+        }
         let (buy_id, _) = Self::resolve_affordable_tdlt_item(prof.tdlt_item_id, avail_gems, prof.min_gem_keep);
 
         let active_session = self.tdlt_travel_started_ms > 0;
+        if active_session && buy_id <= 0 {
+            if nav.target_map == Some(self.tdlt_shop_map_id) {
+                nav.cancel();
+            }
+            self.finish_tdlt_buy_session(st);
+            return None;
+        }
+        let locked_no_gems = self.tdlt_last_failed_gems.map(|g| avail_gems <= g).unwrap_or(false);
         let has_tdlt_slot = st.free_bag_slots() > 0
             || st.bag.iter().flatten().any(|it| matches!(it.template_id, 521 | 1523 | 1524));
         let need_start = !active_session
+            && !locked_no_gems
             && Self::is_village_shop_unlocked(tid, t_idx)
             && !Self::is_tdlt_active(st, now_ms)
             && total_min <= 0
@@ -308,18 +331,28 @@ impl SurvivalEngine {
             self.tdlt_arrived_shop_ms = now_ms;
         }
 
-        if st.shop_open {
+        if st.shop_open && st.shop_type == 0 {
             if self.tdlt_buy_attempts >= 2 && avail_gems == self.tdlt_gems_before_buy && Self::bag_tdlt_minutes(st) <= 0 {
+                self.tdlt_last_failed_gems = Some(avail_gems);
                 self.tdlt_buy_backoff_until_ms = now_ms + 300_000;
-                let msg = format!("{} từ chối mua TĐLT (thiếu ngọc/gián đoạn) -> tạm đánh thường 5p", shop_label);
+                let msg = format!("{} từ chối mua TĐLT (thiếu ngọc/gián đoạn) -> khóa tới khi có thêm ngọc", shop_label);
                 self.finish_tdlt_buy_session(st);
                 return Some(("Tạm dừng mua TĐLT".into(), Some(msg)));
             }
-            let actual_buy_id = if Self::bag_tdlt_minutes(st) <= 0 && !Self::is_tdlt_active(st, now_ms) && buy_id != 521 {
-                521
-            } else {
-                buy_id
-            };
+            let spendable = avail_gems - prof.min_gem_keep.max(0);
+            let actual_buy_id = Self::pick_affordable_shop_tdlt(
+                buy_id,
+                Self::bag_tdlt_minutes(st) > 0 || Self::is_tdlt_active(st, now_ms),
+                &st.shop_items,
+                spendable,
+            );
+            if actual_buy_id <= 0 {
+                self.tdlt_last_failed_gems = Some(avail_gems);
+                self.tdlt_buy_backoff_until_ms = now_ms + 300_000;
+                let msg = format!("{}: không đủ ngọc dư cho thẻ TĐLT đang bán -> giữ ngọc, tạm đánh thường", shop_label);
+                self.finish_tdlt_buy_session(st);
+                return Some(("Tạm dừng mua TĐLT".into(), Some(msg)));
+            }
             if now_ms - self.tdlt_last_buy_ms >= 950 {
                 self.tdlt_last_buy_ms = now_ms;
                 self.tdlt_buy_attempts += 1;
@@ -358,6 +391,37 @@ impl SurvivalEngine {
             }
         }
         Some((format!("Gặp {} mua TĐLT...", shop_label), None))
+    }
+
+    pub fn pick_affordable_shop_tdlt(
+        preferred_buy_id: i16,
+        has_bag_or_active_tdlt: bool,
+        shop_items: &[crate::state::ShopItem],
+        spendable_gems: i32,
+    ) -> i16 {
+        if spendable_gems < 1 {
+            return 0;
+        }
+        let cost_of = |tpl: i16, fallback: i32| -> Option<i32> {
+            if shop_items.is_empty() {
+                return Some(fallback);
+            }
+            shop_items.iter().find(|i| i.template_id == tpl).map(|i| if i.buy_gold > 0 { i.buy_gold } else { fallback })
+        };
+        let c521 = cost_of(521, 1);
+        let c1523 = cost_of(1523, 9);
+        let c1524 = cost_of(1524, 22);
+        if !has_bag_or_active_tdlt {
+            if let Some(c) = c521 {
+                if spendable_gems >= c { return 521; }
+            }
+        }
+        for (id, copt) in [(preferred_buy_id, match preferred_buy_id { 1524 => c1524, 1523 => c1523, _ => c521 }), (521, c521), (1523, c1523), (1524, c1524)] {
+            if let Some(c) = copt {
+                if spendable_gems >= c { return id; }
+            }
+        }
+        0
     }
 
     pub fn track_flag_death(
@@ -437,5 +501,22 @@ impl SurvivalEngine {
         } else {
             "Tắt cờ PK".into()
         })
+    }
+}
+
+#[cfg(test)]
+mod tdlt_guard_tests {
+    use super::*;
+    use crate::state::ShopItem;
+
+    #[test]
+    fn tdlt_shop_picker_never_breaches_min_gem_keep() {
+        let items = vec![
+            ShopItem { template_id: 1523, buy_coin: 0, buy_gold: 9, power_require: 0, options: vec![] },
+            ShopItem { template_id: 1524, buy_coin: 0, buy_gold: 22, power_require: 0, options: vec![] },
+        ];
+        // Chỉ còn 2 ngọc dư, shop không bán 521 -> tuyệt đối không nhảy mua 1523 (9 ngọc)!
+        assert_eq!(SurvivalEngine::pick_affordable_shop_tdlt(521, false, &items, 2), 0);
+        assert_eq!(SurvivalEngine::pick_affordable_shop_tdlt(1523, true, &items, 10), 1523);
     }
 }

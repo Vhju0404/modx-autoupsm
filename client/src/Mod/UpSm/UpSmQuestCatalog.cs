@@ -55,10 +55,16 @@ namespace Mod.UpSm
                 || fn.Contains("virus") || fn.Contains("broly"))
                 return false;
 
-            if (TileMap.mapID == 46 || TileMap.mapID == 47)
-                return fn.Contains("karin") || fn.Contains("thanmeo") || fn.Contains("pay") || fn.Contains("yajir");
-
             string sub = ModConfig.Fold(GetCurrentSubNameLower(me));
+            int tid = GetCurrentTaskId(me);
+            if (TileMap.mapID == 46)
+                return (fn.Contains("karin") || fn.Contains("thanmeo") || fn.Contains("yajir"))
+                    && (tid >= 10 || sub.Contains("thachdau") || sub.Contains("tapluyen") || sub.Contains("danhbai") || sub.Contains("tieudiet") || sub.Contains("ha"));
+            if (TileMap.mapID == 47)
+                return fn.Contains("pay")
+                    && tid >= 10
+                    && !sub.Contains("bochay") && !sub.Contains("dungdo") && !sub.Contains("thapkarin") && !sub.Contains("noichuyen");
+
             if (sub.Length == 0) return false;
             bool kill = sub.Contains("tieudiet") || sub.Contains("danhbai") || sub.Contains("thachdau") || sub.Contains("khieuchien") || sub.Contains("ha");
             if (!kill) return false;
@@ -112,11 +118,19 @@ namespace Mod.UpSm
 
         public static bool ShouldUseCombat(Task t, int dstMap, string subFold)
         {
+            int subCount = (t?.counts != null && t.index >= 0 && t.index < t.counts.Length) ? t.counts[t.index] : 0;
+            return ShouldUseCombatPure(t?.taskId ?? 0, t?.index ?? 0, subCount, dstMap, subFold);
+        }
+
+        public static bool ShouldUseCombatPure(int taskId, int index, int subCount, int dstMap, string subFold)
+        {
             if (dstMap == 46 || dstMap == 47) return false;
-            if (t.counts != null && t.index >= 0 && t.index < t.counts.Length && t.counts[t.index] > 1) return true;
-            if (subFold.Contains("ngocrong") || subFold.Contains("7sao") || subFold.Contains("tieudiet") || subFold.Contains("danhbai") || subFold.Contains("giet"))
+            if (subCount > 1) return true;
+            if (!string.IsNullOrEmpty(subFold) && (subFold.Contains("ngocrong") || subFold.Contains("7sao")
+                || subFold.Contains("tieudiet") || subFold.Contains("danhbai") || subFold.Contains("danhbon")
+                || subFold.Contains("laytruyen") || subFold.Contains("danhquai") || subFold.Contains("giet")))
                 return true;
-            return t.taskId == 8 && t.index == 1;
+            return taskId == 8 && index == 1;
         }
 
         public static string ExtractMobKeyword(string subLow)
@@ -149,9 +163,9 @@ namespace Mod.UpSm
             "khủng long mẹ" => 2, "lợn lòi mẹ" => 9, "quỷ đất mẹ" => 16,
             "thằn lằn bay" => 3, "phi long" => 11, "quỷ bay" => 17,
             "heo rừng" => 27, "heo rừng mẹ" => 28, "heo da xanh" => 31, "heo xayda" => 35,
-            "ốc mượn hồn" => 5, "ốc sên" => 13, "heo xayda mẹ" => 20,
+            "ốc mượn hồn" => 29, "ốc sên" => 33, "heo xayda mẹ" => 37,
             "bulon" => 30, "ukulele" => 34, "quỷ mập" => 38,
-            "tambourine" => 29, "drum" => 33, "akkuman" => 37,
+            "tambourine" => 6, "drum" => 10, "akkuman" => 19,
             "thằn lằn mẹ" => 4, "phi long mẹ" => 12, "quỷ bay mẹ" => 18,
             _ => -1
         };

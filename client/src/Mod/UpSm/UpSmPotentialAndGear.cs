@@ -12,6 +12,10 @@ namespace Mod.UpSm
     {
         private static long lastPotentialAtMs;
         private static long potentialBackoffUntilMs;
+        private static int pendingPotStat = -1;
+        private static int pendingPotPrevVal;
+        private static long pendingPotPrevTn;
+        private static long pendingPotSentAtMs;
         private static long lastEquipCheckAtMs;
         private static long lastSkillBookAtMs;
         private static long lastCapsuleUseAtMs;
@@ -21,8 +25,17 @@ namespace Mod.UpSm
         public static long LastCapsuleUseAtMs => lastCapsuleUseAtMs;
         public static long LastSkillBookAtMs => lastSkillBookAtMs;
 
-        public static void BackoffPotential(long nowMs, long durationMs = 4000L)
+        public static void ResetPending()
         {
+            pendingPotStat = -1;
+            pendingPotPrevVal = 0;
+            pendingPotPrevTn = 0;
+            pendingPotSentAtMs = 0;
+        }
+
+        public static void BackoffPotential(long nowMs, long durationMs = 10_000L)
+        {
+            ResetPending();
             long until = nowMs + System.Math.Max(500L, durationMs);
             if (until > potentialBackoffUntilMs) potentialBackoffUntilMs = until;
         }
@@ -31,11 +44,23 @@ namespace Mod.UpSm
         {
             lastPotentialAtMs = 0;
             potentialBackoffUntilMs = 0;
+            ResetPending();
             lastEquipCheckAtMs = 0;
             lastSkillBookAtMs = 0;
             lastCapsuleUseAtMs = 0;
             lastMountActAtMs = 0;
             SkillBookCdUntil.Clear();
+        }
+
+        /// <summary>
+        /// Khóa chống bắn trùng gói upPotential khi server chưa gửi lại ME_LOAD_POINT (cmd -42).
+        /// Chỉ mở khóa khi chỉ số đã tăng thật, TN đã trừ thật, hoặc hết timeout 4.5s.
+        /// </summary>
+        public static bool IsPotentialAckPending(int pStat, int pPrevVal, long pPrevTn, long pSentAtMs, int curStatVal, long curTn, long nowMs)
+        {
+            if (pStat < 0 || pSentAtMs <= 0) return false;
+            if (curStatVal > pPrevVal || curTn < pPrevTn) return false;
+            return nowMs - pSentAtMs < 4500L;
         }
 
         /// <summary>Chọn chỉ số cần cộng tiếp theo (0=HP, 1=KI, 2=SĐ, -1=đủ mốc) — pure logic cho DST.</summary>
@@ -72,7 +97,7 @@ namespace Mod.UpSm
             return -1;
         }
 
-        /// <summary>Tính bậc cộng x100 / x10 / x1 đúng công thức gốc Panel.cs (không vượt mốc cap) — pure logic cho DST.</summary>
+        /// <summary>Tính bậc cộng x100 / x10 / x1 đúng công thức gốc Panel.cs (chỉ cộng khi đủ TN &amp; đã tải ME_LOAD_POINT) — pure logic cho DST.</summary>
         public static int ComputePotentialBatch(long tiemNang, int hpGoc, int mpGoc, int damGoc, int expForOneAdd,
             int statType, string mode, int targetHp, int targetKi, int targetSd)
         {
@@ -85,6 +110,8 @@ namespace Mod.UpSm
             if (statType == 0 || statType == 1)
             {
                 int cur = statType == 0 ? hpGoc : mpGoc;
+                if (cur <= 0) return 0;
+                if (cap > 0 && cur >= cap) return 0;
                 long baseCost = cur + 1000L;
                 long cost100 = 100L * (2L * baseCost + 1980L) / 2L;
                 long cost10 = 10L * (2L * baseCost + 180L) / 2L;
@@ -94,6 +121,9 @@ namespace Mod.UpSm
             }
             if (statType == 2)
             {
+                // Chặn tuyệt đối khi chưa nhận ME_LOAD_POINT (cmd -42): damGoc <= 0 hoặc expForOneAdd <= 0
+                if (damGoc <= 0 || expForOneAdd <= 0) return 0;
+                if (cap > 0 && damGoc >= cap) return 0;
                 long mult = System.Math.Max(100L, (long)expForOneAdd);
                 long cost1 = (long)damGoc * mult;
                 long cost10 = (10L * (2L * damGoc + 9L) / 2L) * mult;
@@ -105,10 +135,33 @@ namespace Mod.UpSm
             return 0;
         }
 
+        private static int ReadStatValue(Char me, int stat) => stat switch
+        {
+            0 => me.cHPGoc,
+            1 => me.cMPGoc,
+            2 => me.cDamGoc,
+            _ => 0
+        };
+
         public static void TickSmartPotential(Char me, UpSmProfile prof, long nowMs, bool reserveForPunchLv2)
         {
             if (me == null || prof == null || !prof.AutoUpPotential || reserveForPunchLv2) return;
-            if (me.cTiemNang <= 0 || nowMs < potentialBackoffUntilMs || nowMs - lastPotentialAtMs < 750L) return;
+            if (Char.isLoadingMap || Char.ischangingMap || GameScr.instance?.mobCapcha != null) return;
+            if (me.cTiemNang <= 0 || nowMs < potentialBackoffUntilMs || nowMs - lastPotentialAtMs < 1150L) return;
+
+            if (pendingPotStat >= 0)
+            {
+                int pCur = ReadStatValue(me, pendingPotStat);
+                if (IsPotentialAckPending(pendingPotStat, pendingPotPrevVal, pendingPotPrevTn, pendingPotSentAtMs, pCur, me.cTiemNang, nowMs))
+                    return;
+                bool timedOutNoAck = pCur <= pendingPotPrevVal && me.cTiemNang >= pendingPotPrevTn;
+                ResetPending();
+                if (timedOutNoAck)
+                {
+                    potentialBackoffUntilMs = nowMs + 3000L;
+                    return;
+                }
+            }
 
             if (Hint.isOnTask(3, 0) && !Hint.isViewPotential)
                 Hint.isViewPotential = true;
@@ -132,6 +185,10 @@ namespace Mod.UpSm
             if (batch <= 0 || !ActionGate.TryPass(ActionChannel.Item, nowMs)) return;
 
             lastPotentialAtMs = nowMs;
+            pendingPotStat = stat;
+            pendingPotPrevVal = ReadStatValue(me, stat);
+            pendingPotPrevTn = me.cTiemNang;
+            pendingPotSentAtMs = nowMs;
             Service.gI().upPotential(stat, batch);
         }
 
@@ -239,23 +296,49 @@ namespace Mod.UpSm
             }
         }
 
+        public static long GetEffectiveStrRequire(Item it)
+        {
+            long req = it?.template != null ? it.template.strRequire : 0L;
+            if (it?.itemOption != null)
+            {
+                for (int i = 0; i < it.itemOption.Length; i++)
+                {
+                    ItemOption o = it.itemOption[i];
+                    if (o?.optionTemplate != null && o.optionTemplate.id == 21 && o.param > 0)
+                    {
+                        long bil = (long)o.param * 1_000_000_000L;
+                        if (bil > req) req = bil;
+                    }
+                }
+            }
+            return req;
+        }
+
         public static int GetGearScore(Item it)
         {
             if (it?.itemOption == null) return 0;
-            int score = (int)System.Math.Min(50000L, it.template != null ? it.template.strRequire / 1000L : 0L);
+            long effReq = GetEffectiveStrRequire(it);
+            long score = System.Math.Min(50_000L, effReq / 1000L);
             for (int i = 0; i < it.itemOption.Length; i++)
             {
                 ItemOption o = it.itemOption[i];
                 if (o?.optionTemplate == null) continue;
                 int id = o.optionTemplate.id;
-                if (id == 0 || id == 49 || id == 50) score += o.param * 5;
-                else if (id == 6 || id == 22 || id == 77) score += o.param;
-                else if (id == 7 || id == 23 || id == 103) score += o.param / 2;
-                else if (id == 47) score += o.param * 3;
-                else if (id == 101) score += o.param * 15;
+                long p = o.param;
+                if (id == 0) score += p * 5L;
+                else if (id == 49 || id == 50) score += p * 25L;
+                else if (id == 6) score += p;
+                else if (id == 22) score += p * 1000L; // Panel.cs:6501 — HP+#K (*1000)
+                else if (id == 77) score += p * 50L;   // HP+#%
+                else if (id == 7) score += p / 2L;
+                else if (id == 23) score += p * 500L;  // Panel.cs:6515 — KI+#K (*1000 * 0.5)
+                else if (id == 103) score += p * 25L;  // KI+#%
+                else if (id == 14) score += p * 400L;  // Chí mạng+#% (chỉ số chính Rada)
+                else if (id == 47) score += p * 3L;
+                else if (id == 101) score += p * 15L;
             }
-            if (IsSkhItem(it, out _)) score += 10000;
-            return score;
+            if (IsSkhItem(it, out _)) score += 10_000L;
+            return (int)System.Math.Clamp(score, int.MinValue / 2, int.MaxValue / 2);
         }
 
         public static Item FindGiftCapsuleInBag(Char me)
@@ -279,20 +362,92 @@ namespace Mod.UpSm
             return null;
         }
 
+        /// <summary>Phân loại sách kỹ năng trong túi: 1=Đấm (Dragon/Demon/Galick), 2=Chưởng (Kame/Masenko/Antomic), 3=Skill3, 0=Khác.</summary>
+        public static int ClassifyBagSkillBookKind(string itemName)
+        {
+            if (UpSmSkill3.ClassifySkill3BookName(itemName) >= 0) return 3;
+            string f = ModConfig.Fold(itemName ?? "");
+            if (f.Length == 0) return 0;
+            if (f.Contains("damdragon", StringComparison.Ordinal)
+                || f.Contains("damdemon", StringComparison.Ordinal)
+                || f.Contains("damgalick", StringComparison.Ordinal)
+                || f.Contains("sachdam", StringComparison.Ordinal)
+                || f.Contains("chieudam", StringComparison.Ordinal))
+                return 1;
+            if (f.Contains("kamejoko", StringComparison.Ordinal)
+                || f.Contains("masenko", StringComparison.Ordinal)
+                || f.Contains("antomic", StringComparison.Ordinal)
+                || f.Contains("sachchuong", StringComparison.Ordinal))
+                return 2;
+            return 0;
+        }
+
+        public static int ResolveBagBookSkillId(string itemName, int gender)
+        {
+            string f = ModConfig.Fold(itemName ?? "");
+            if (f.Contains("damdragon", StringComparison.Ordinal)) return 0;
+            if (f.Contains("kamejoko", StringComparison.Ordinal)) return 1;
+            if (f.Contains("damdemon", StringComparison.Ordinal)) return 2;
+            if (f.Contains("masenko", StringComparison.Ordinal)) return 3;
+            if (f.Contains("damgalick", StringComparison.Ordinal)) return 4;
+            if (f.Contains("antomic", StringComparison.Ordinal)) return 5;
+            if (f.Contains("sachdam", StringComparison.Ordinal) || f.Contains("chieudam", StringComparison.Ordinal))
+                return gender == 1 ? 2 : (gender == 2 ? 4 : 0);
+            if (f.Contains("sachchuong", StringComparison.Ordinal))
+                return gender == 1 ? 3 : (gender == 2 ? 5 : 1);
+            return -1;
+        }
+
+        public static bool ShouldAutoUseBagSkillBookPure(bool autoUsePunchBook, bool autoUseBlastBook, string itemName, int gender = 0, int currentLearnedLv = 0)
+        {
+            int kind = ClassifyBagSkillBookKind(itemName);
+            bool allowed = (kind == 1 && autoUsePunchBook) || (kind == 2 && autoUseBlastBook);
+            if (!allowed) return false;
+            int bookLv = UpSmSkill3.ExtractBookLevel(itemName);
+            return bookLv == System.Math.Max(0, currentLearnedLv) + 1;
+        }
+
+        private static int GetLearnedSkillLevel(Char me, int skillId)
+        {
+            if (me?.vSkill == null || skillId < 0) return 0;
+            int best = 0;
+            for (int i = 0; i < me.vSkill.size(); i++)
+                if (me.vSkill.elementAt(i) is Skill s && s.template != null && s.template.id == skillId && s.point > best)
+                    best = s.point;
+            return best;
+        }
+
         public static bool IsSkillBookConfirmText(string text)
         {
             string f = ModConfig.Fold(text ?? "");
+            if (f.Contains("thaiduonghasan", StringComparison.Ordinal)
+                || f.Contains("trithuong", StringComparison.Ordinal)
+                || f.Contains("taitaonangluong", StringComparison.Ordinal))
+                return false;
             return f.Contains("cochacmuondung", StringComparison.Ordinal)
-                && (f.Contains("sach", StringComparison.Ordinal) || f.Contains("bikip", StringComparison.Ordinal));
+                && (f.Contains("sach", StringComparison.Ordinal) || f.Contains("bikip", StringComparison.Ordinal)
+                    || ClassifyBagSkillBookKind(text) > 0);
         }
 
-        private static bool TryConfirmSkillBookDialog()
+        private static bool TryConfirmSkillBookDialog(Char me, UpSmProfile prof)
         {
             if (GameCanvas.currentDialog != GameCanvas.msgdlg || GameCanvas.msgdlg?.info == null) return false;
             string joined = string.Join(" ", GameCanvas.msgdlg.info);
             if (!IsSkillBookConfirmText(joined)) return false;
-            Command yes = GameCanvas.msgdlg.left ?? GameCanvas.msgdlg.center;
-            yes?.performAction();
+            int gender = me?.cgender ?? 0;
+            int skId = ResolveBagBookSkillId(joined, gender);
+            int curLv = GetLearnedSkillLevel(me, skId);
+            bool allow = prof != null && ShouldAutoUseBagSkillBookPure(prof.AutoUsePunchBook, prof.AutoUseBlastBook, joined, gender, curLv);
+            if (allow)
+            {
+                Command yes = GameCanvas.msgdlg.left ?? GameCanvas.msgdlg.center;
+                yes?.performAction();
+            }
+            else
+            {
+                Command no = GameCanvas.msgdlg.right ?? GameCanvas.msgdlg.center;
+                no?.performAction();
+            }
             return true;
         }
 
@@ -306,11 +461,12 @@ namespace Mod.UpSm
             long mapEnteredAtMs, Action<string> logEvent, bool forceStarter = false)
         {
             if (me == null) return;
-            if (!forceStarter && (prof == null || !prof.AutoEquipGear)) return;
+            bool wantGear = forceStarter || (prof != null && prof.AutoEquipGear);
+            bool wantBooks = prof != null && (prof.AutoUsePunchBook || prof.AutoUseBlastBook);
+            if (!wantGear && !wantBooks) return;
             int homeMap = me.cgender + 21;
             if (TileMap.mapID != homeMap && nowMs - mapEnteredAtMs < 2500L) return;
             if (forceStarter && GameCanvas.panel != null && GameCanvas.panel.isShow) GameCanvas.panel.hideNow();
-            if (GameCanvas.panel != null && GameCanvas.panel.isShow && GameCanvas.panel.type == 3) GameCanvas.panel.hide();
             if (nowMs - lastEquipCheckAtMs < 1400L || (GameCanvas.panel != null && GameCanvas.panel.isShow)) return;
             lastEquipCheckAtMs = nowMs;
 
@@ -318,54 +474,60 @@ namespace Mod.UpSm
             Item[] body = me.arrItemBody;
             if (bag == null || body == null) return;
 
-            // 1. Mở Cap thời trang [963] / Capsule quà tân thủ trước
-            Item cap = Mod.Core.GameOps.FreeBagSlots() >= 1 ? FindGiftCapsuleInBag(me) : null;
-            if (cap != null && nowMs - lastCapsuleUseAtMs >= 2000L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+            if (wantGear)
             {
-                lastCapsuleUseAtMs = nowMs;
-                logEvent?.Invoke($"Tự mở [{cap.template.id}] {cap.template.name} lấy Cải trang");
-                Service.gI().useItem(0, 1, (sbyte)cap.indexUI, -1);
-                return;
+                // 1. Mở Cap thời trang [963] / Capsule quà tân thủ trước
+                Item cap = Mod.Core.GameOps.FreeBagSlots() >= 1 ? FindGiftCapsuleInBag(me) : null;
+                if (cap != null && nowMs - lastCapsuleUseAtMs >= 2000L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+                {
+                    lastCapsuleUseAtMs = nowMs;
+                    logEvent?.Invoke($"Tự mở [{cap.template.id}] {cap.template.name} lấy Cải trang");
+                    Service.gI().useItem(0, 1, (sbyte)cap.indexUI, -1);
+                    return;
+                }
+
+                // 2. Mặc Cải trang (slot 5) ưu tiên Cải trang thường đủ SM hơn Avatar VIP
+                Item eq5 = body.Length > 5 ? body[5] : null;
+                Item avatarVip = null;
+                Item bestDisguise = null;
+                int bestDisguiseScore = int.MinValue;
+                for (int i = 0; i < bag.Length; i++)
+                {
+                    Item it = bag[i];
+                    if (it?.template == null || it.template.type != 5) continue;
+                    if (it.template.gender != 3 && it.template.gender != me.cgender) continue;
+                    if (GetEffectiveStrRequire(it) > me.cPower) continue;
+                    if (IsAvatarVip(it)) { avatarVip ??= it; continue; }
+                    int sc = GetGearScore(it);
+                    if (bestDisguise == null || sc > bestDisguiseScore) { bestDisguise = it; bestDisguiseScore = sc; }
+                }
+                if (bestDisguise != null && (eq5 == null || IsAvatarVip(eq5) || GetGearScore(bestDisguise) > GetGearScore(eq5) + 2))
+                {
+                    if (ActionGate.TryPass(ActionChannel.Item, nowMs))
+                        Service.gI().getItem(4, (sbyte)bestDisguise.indexUI);
+                    return;
+                }
+                if (eq5 == null && avatarVip != null && ActionGate.TryPass(ActionChannel.Item, nowMs))
+                {
+                    Service.gI().getItem(4, (sbyte)avatarVip.indexUI);
+                    return;
+                }
+
+                // 3. Dùng thú cưỡi [396] / type 23, 24 (túi hoặc lấy từ rương nhà)
+                if (TryEquipMount(me, nowMs, TileMap.mapID == homeMap)) return;
             }
 
-            // 2. Mặc Cải trang (slot 5) ưu tiên Cải trang thường đủ SM hơn Avatar VIP
-            Item eq5 = body.Length > 5 ? body[5] : null;
-            Item avatarVip = null;
-            Item bestDisguise = null;
-            int bestDisguiseScore = int.MinValue;
-            for (int i = 0; i < bag.Length; i++)
-            {
-                Item it = bag[i];
-                if (it?.template == null || it.template.type != 5) continue;
-                if (it.template.gender != 3 && it.template.gender != me.cgender) continue;
-                if (it.template.strRequire > me.cPower) continue;
-                if (IsAvatarVip(it)) { avatarVip ??= it; continue; }
-                int sc = GetGearScore(it);
-                if (bestDisguise == null || sc > bestDisguiseScore) { bestDisguise = it; bestDisguiseScore = sc; }
-            }
-            if (bestDisguise != null && (eq5 == null || IsAvatarVip(eq5) || GetGearScore(bestDisguise) > GetGearScore(eq5) + 2))
-            {
-                if (ActionGate.TryPass(ActionChannel.Item, nowMs))
-                    Service.gI().getItem(4, (sbyte)bestDisguise.indexUI);
-                return;
-            }
-            if (eq5 == null && avatarVip != null && ActionGate.TryPass(ActionChannel.Item, nowMs))
-            {
-                Service.gI().getItem(4, (sbyte)avatarVip.indexUI);
-                return;
-            }
-
-            // 3. Dùng thú cưỡi [396] / type 23, 24 (túi hoặc lấy từ rương nhà)
-            if (TryEquipMount(me, nowMs, TileMap.mapID == homeMap)) return;
-
-            // 4. Học sách kỹ năng (type 7) khi đủ SM (tự bấm Có khi server hỏi xác nhận dùng sách)
-            if (TryConfirmSkillBookDialog()) return;
-            if (nowMs - lastSkillBookAtMs >= 2500L)
+            // 4. Học sách Đấm / Chưởng miễn phí trong túi (chỉ khi bật công tắc VÀ cấp sách > cấp đã học — tránh spam sách cũ)
+            if (TryConfirmSkillBookDialog(me, prof)) return;
+            if (wantBooks && nowMs - lastSkillBookAtMs >= 2500L)
             {
                 for (int i = 0; i < bag.Length; i++)
                 {
                     Item book = bag[i];
                     if (book?.template == null || book.template.type != 7) continue;
+                    int skId = ResolveBagBookSkillId(book.template.name, me.cgender);
+                    int learnedLv = GetLearnedSkillLevel(me, skId);
+                    if (!ShouldAutoUseBagSkillBookPure(prof.AutoUsePunchBook, prof.AutoUseBlastBook, book.template.name, me.cgender, learnedLv)) continue;
                     if (book.template.gender != 3 && book.template.gender != me.cgender) continue;
                     if (book.template.strRequire > me.cPower) continue;
                     if (SkillBookCdUntil.TryGetValue(book.template.id, out long cd) && nowMs < cd) continue;
@@ -378,6 +540,7 @@ namespace Mod.UpSm
                     return;
                 }
             }
+            if (!wantGear) return;
 
             // 5. Mặc trang bị Áo/Quần/Găng/Giày/Rada (slot 0..4) mạnh hơn
             for (int i = 0; i < bag.Length; i++)
@@ -388,7 +551,7 @@ namespace Mod.UpSm
                 if (slot < 0 || slot > 4) continue;
                 if (slot == 0 && holdArmorOffAtKarin && (TileMap.mapID == 46 || TileMap.mapID == 47)) continue;
                 if (slot != 4 && it.template.gender != 3 && it.template.gender != me.cgender) continue;
-                if (it.template.strRequire > me.cPower) continue;
+                if (GetEffectiveStrRequire(it) > me.cPower) continue;
 
                 Item cur = slot < body.Length ? body[slot] : null;
                 if ((cur == null || GetGearScore(it) > GetGearScore(cur) + 2) && ActionGate.TryPass(ActionChannel.Item, nowMs))
@@ -442,7 +605,7 @@ namespace Mod.UpSm
                 if (it?.template == null) continue;
                 if (it.template.id != 396 && it.template.type != 23 && it.template.type != 24) continue;
                 if (it.template.gender != 3 && it.template.gender != me.cgender) continue;
-                if (it.template.strRequire > me.cPower) continue;
+                if (GetEffectiveStrRequire(it) > me.cPower) continue;
                 return it;
             }
             return null;

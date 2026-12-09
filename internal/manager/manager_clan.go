@@ -30,7 +30,7 @@ func parseProfileClanTargets(raw string) []string {
 }
 
 func (m *Manager) hasProfileClanTargets(acc model.Account) bool {
-	if acc.AccountRole == "clan_leader" {
+	if isAuxRole(acc.AccountRole) {
 		return false
 	}
 	prof, ok := m.store.GetProfileByID(acc.ProfileID)
@@ -41,7 +41,7 @@ func (m *Manager) hasProfileClanTargets(acc model.Account) bool {
 }
 
 func (m *Manager) resolveClanJoinMode(acc model.Account) string {
-	if acc.AccountRole == "clan_leader" {
+	if isAuxRole(acc.AccountRole) {
 		return ""
 	}
 	cfg := m.store.GetClanConfig()
@@ -105,6 +105,10 @@ func (m *Manager) SyncClanPipelineToConnectedClones() {
 }
 
 func (m *Manager) onClanClientHello(acc model.Account) {
+	if acc.AccountRole == "gold_mule" {
+		m.onGoldMuleHello(acc)
+		return
+	}
 	if acc.AccountRole == "clan_leader" {
 		cfg := m.store.GetClanConfig()
 		if cl, ok := m.findClanByLeaderID(acc.ID); ok {
@@ -142,6 +146,7 @@ func (m *Manager) onClanClientDisconnect(accountID string) {
 	m.mu.Lock()
 	delete(m.clanReadyPool, accountID)
 	m.mu.Unlock()
+	m.onAuxClientDisconnect(accountID)
 }
 
 func (m *Manager) findClanByLeaderID(leaderAccID string) (model.ClanTarget, bool) {
@@ -229,7 +234,7 @@ func (m *Manager) handleClanEvent(acc model.Account, e protocol.EventPayload) bo
 		m.onClanNotFound(acc, e.Message)
 		return true
 	default:
-		return false
+		return m.handleAuxEvent(acc, e)
 	}
 }
 
@@ -339,7 +344,7 @@ func (m *Manager) onClanRequestSent(acc model.Account, msg string) {
 	if !ok {
 		return
 	}
-	if cl.Mode == "leader_acc" && cl.LeaderAccountID != "" {
+	if (cl.Mode == "leader_acc" || cl.Mode == "auto_created") && cl.LeaderAccountID != "" {
 		m.pushLeaderConfig(cl.LeaderAccountID, cl.ID, cfg.LeaderAcceptAll)
 	} else if cl.Mode == "manual_name" && !cfg.ManualWaitAccept {
 		_, _, _ = m.store.MutateClan(cl.ID, func(c *model.ClanTarget) bool {
@@ -475,8 +480,20 @@ func (m *Manager) GetClanSnapshot() ([]model.ClanTargetRow, model.ClanPipelineSu
 		Enabled:         cfg.Enabled,
 		TotalClans:      len(clans),
 		ClonesReadyPool: readyPoolCnt,
+		AutoCreateMode:  cfg.AutoCreateMode,
+	}
+	for _, a := range accs {
+		if a.AccountRole == "gold_mule" {
+			sum.GoldMulesTotal++
+			if rt, ok := rtSnap[a.ID]; ok && rt.Running {
+				sum.GoldMulesRunning++
+			}
+		}
 	}
 	for _, c := range clans {
+		if c.Mode == "auto_created" {
+			sum.AutoCreatedClans++
+		}
 		svName := svMap[c.ServerID]
 		if svName == "" {
 			svName = c.ServerID

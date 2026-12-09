@@ -207,6 +207,29 @@ pub fn attack_char(char_id: i32, cdir: i8) -> Packet {
     pkt(-60, w)
 }
 
+/// Namek `Trị thương` (skill 7) self-heal on TeaMobi v250: exact 4-byte `char_id` on `cmd=-60` (NO trailing `cdir`).
+pub fn self_heal_char(char_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i32(char_id);
+    pkt(-60, w)
+}
+
+/// `Service.skill_not_focus(status)` -> `cmd=-45` (TTNL: 1=start, 2=tick, 3=stop).
+pub fn skill_not_focus(status: i8) -> Packet {
+    let mut w = Writer::with_capacity(1);
+    w.write_i8(status);
+    pkt(-45, w)
+}
+
+/// `Service.changeOnKeyScr(sbyte[10])` -> `cmd=-113` (persist 10-slot skill hotbar on server).
+pub fn change_on_key_scr(slots: &[i8; 10]) -> Packet {
+    let mut w = Writer::with_capacity(10);
+    for &s in slots {
+        w.write_i8(s);
+    }
+    pkt(-113, w)
+}
+
 pub fn pick_item(item_map_id: i16) -> Packet {
     let mut w = Writer::with_capacity(2);
     w.write_i16(item_map_id);
@@ -342,7 +365,14 @@ pub fn friend(action: i8, player_id: i32) -> Packet {
     pkt(-80, w)
 }
 
-/// `Service.clanMessage(type, text, clanID)` -> `cmd=-51` (`type=2` request join clan).
+/// `Service.clanDonate(id)` -> `cmd=-54` (cho đậu Bang).
+pub fn clan_donate(msg_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i32(msg_id);
+    pkt(-54, w)
+}
+
+/// `Service.clanMessage(type, text, clanID)` -> `cmd=-51` (`type=1` xin đậu, `type=2` request join clan).
 pub fn clan_message(msg_type: i8, text: Option<&str>, clan_id: i32) -> Packet {
     let mut w = Writer::with_capacity(16);
     w.write_i8(msg_type);
@@ -361,4 +391,26 @@ pub fn join_clan(msg_id: i32, action: i8) -> Packet {
     w.write_i32(msg_id);
     w.write_i8(action);
     pkt(-49, w)
+}
+
+/// `Service.getClan(action, id, text)` -> `cmd=-46` (`action=1` list emblems, `action=2` create clan).
+pub fn get_clan(action: i8, id: i16, text: &str) -> Packet {
+    let mut w = Writer::with_capacity(24);
+    w.write_i8(action);
+    if action == 2 || action == 4 {
+        w.write_i16(id);
+        w.write_utf(text);
+    }
+    pkt(-46, w)
+}
+
+/// `Service.player_vs_player(action, type, playerId)` -> `cmd=-59`.
+/// `action=0, type=3`: gửi lời mời Thách đấu; `action=1, type=3`: chấp nhận Thách đấu.
+#[allow(dead_code)]
+pub fn player_vs_player(action: i8, pk_type: i8, player_id: i32) -> Packet {
+    let mut w = Writer::with_capacity(6);
+    w.write_i8(action);
+    w.write_i8(pk_type);
+    w.write_i32(player_id);
+    pkt(-59, w)
 }

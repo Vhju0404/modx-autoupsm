@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -99,6 +100,9 @@ struct TelemetryWrap<'a> {
     payload: TelemetryBody,
 }
 
+fn is_zero_i64(v: &i64) -> bool { *v == 0 }
+fn is_neg_i32(v: &i32) -> bool { *v < 0 }
+
 #[derive(Serialize)]
 struct TelemetryBody {
     char_name: String,
@@ -132,17 +136,35 @@ struct TelemetryBody {
     progress_pct: i32,
     power_per_min: i64,
     has_clan: bool,
+    clan_id: i32,
     clan_name: String,
+    clan_curr: i32,
+    clan_max: i32,
+    clan_role: i8,
     gold: i64,
     gem: i32,
     gem_lock: i32,
     tdlt_minutes: i32,
     has_tdlt_active: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    charm_summary: String,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    charm_expiries: HashMap<String, i64>,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    skill_learn_ready_at: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    skill_learn_label: String,
+    #[serde(skip_serializing_if = "is_neg_i32")]
+    skill_learn_master_map: i32,
+    #[serde(skip_serializing_if = "is_neg_i32")]
+    skill_learn_master_npc: i32,
     c_flag: i8,
     bag_used: usize,
     bag_max: usize,
     box_used: usize,
     box_max: usize,
+    sat_bag_count: i32,
+    sat_map_count: i32,
     fsm_state: String,
     status_text: String,
     paused: bool,
@@ -357,17 +379,58 @@ impl HubBridge {
             },
             power_per_min: fsm.power_per_min,
             has_clan: in_game && st.has_clan(),
+            clan_id: if in_game && st.has_clan() { st.clan_id } else { 0 },
             clan_name: if in_game { st.clan_name.clone() } else { String::new() },
+            clan_curr: if in_game && st.has_clan() { st.clan_curr_member } else { 0 },
+            clan_max: if in_game && st.has_clan() { st.clan_max_member } else { 0 },
+            clan_role: if in_game && st.has_clan() { st.clan_role } else { -1 },
             gold: if in_game { st.xu } else { 0 },
             gem: if in_game { st.luong } else { 0 },
             gem_lock: if in_game { st.luong_khoa } else { 0 },
             tdlt_minutes: if in_game { crate::bot::survival::SurvivalEngine::total_tdlt_minutes(st, now_ms) } else { 0 },
             has_tdlt_active: in_game && crate::bot::survival::SurvivalEngine::is_tdlt_active(st, now_ms),
+            charm_summary: if in_game {
+                fsm.charm.format_charm_summary(crate::bot::charm::now_unix_ms())
+            } else {
+                String::new()
+            },
+            charm_expiries: if in_game {
+                fsm.charm.active_expiries_map(crate::bot::charm::now_unix_ms())
+            } else {
+                HashMap::new()
+            },
+            skill_learn_ready_at: if in_game { fsm.skill_learn.learn_ready_unix_ms } else { 0 },
+            skill_learn_label: if in_game && fsm.skill_learn.learn_ready_unix_ms > 0 {
+                fsm.skill_learn.learning_skill_label.clone()
+            } else {
+                String::new()
+            },
+            skill_learn_master_map: if in_game && fsm.skill_learn.learn_ready_unix_ms > 0 {
+                fsm.skill_learn.learning_master_map.map(|m| m as i32).unwrap_or(-1)
+            } else {
+                -1
+            },
+            skill_learn_master_npc: if in_game && fsm.skill_learn.learn_ready_unix_ms > 0 {
+                fsm.skill_learn.learning_master_npc.map(|n| n as i32).unwrap_or(-1)
+            } else {
+                -1
+            },
             c_flag: if in_game { st.c_flag } else { 0 },
             bag_used,
             bag_max: st.bag.len(),
             box_used,
             box_max: st.box_items.len(),
+            sat_bag_count: if in_game {
+                let sat_id = fsm.group_drop.effective_sat_item_id(&fsm.profile);
+                crate::bot::group_drop::GroupDropEngine::count_satellites_in_bag(st, sat_id)
+            } else {
+                0
+            },
+            sat_map_count: if in_game {
+                crate::bot::group_drop::GroupDropEngine::count_planted_satellites_in_map(st, world)
+            } else {
+                0
+            },
             fsm_state: fsm.fsm_state.clone(),
             status_text: fsm.status_text.clone(),
             paused: fsm.paused,

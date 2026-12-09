@@ -82,13 +82,21 @@ impl QuestEngine {
     }
 
     pub fn matches_preferred_mob(&self, mob: &MobState, world: &SharedWorld) -> bool {
-        if !self.preferred_mob_ids.is_empty() {
-            return self.preferred_mob_ids.contains(&mob.template_id);
+        let has_ids = !self.preferred_mob_ids.is_empty();
+        let has_kw = !self.preferred_mob_keyword.is_empty();
+        if !has_ids && !has_kw {
+            return true;
         }
-        if !self.preferred_mob_keyword.is_empty() {
-            return fold_vi(&world.mob_name(mob.template_id)).contains(&fold_vi(self.preferred_mob_keyword));
+        if has_ids && self.preferred_mob_ids.contains(&mob.template_id) {
+            return true;
         }
-        true
+        if has_kw {
+            let mname = fold_vi(&world.mob_name(mob.template_id));
+            if !mname.is_empty() && mname.contains(&fold_vi(self.preferred_mob_keyword)) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn toggle_force_giftcode(&mut self, now_ms: i64) -> String {
@@ -162,6 +170,12 @@ impl QuestEngine {
         let sub = st.task.current_sub_name().to_lowercase();
         let main = st.task.name.to_lowercase();
         let cur = st.task.task_id as i32;
+        if prof.profile_clan_mode.starts_with("auto_create_")
+            && !st.has_clan()
+            && is_clan_quest_reached(cur, 12, &sub, &main)
+        {
+            return false;
+        }
         if task_ov == 10 {
             return !is_karin_quest_reached(cur, 10, &sub, &main);
         }
@@ -181,6 +195,12 @@ impl QuestEngine {
         let sub = st.task.current_sub_name().to_lowercase();
         let main = st.task.name.to_lowercase();
         let cur = st.task.task_id as i32;
+        if prof.profile_clan_mode.starts_with("auto_create_")
+            && !st.has_clan()
+            && is_clan_quest_reached(cur, 12, &sub, &main)
+        {
+            return false;
+        }
         if prof.milestone_mode == "moc_1_karin" {
             return !is_karin_quest_reached(cur, prof.effective_target_task_id(), &sub, &main);
         }
@@ -259,7 +279,23 @@ impl QuestEngine {
                 && !prof.target_clan_name.is_empty()
                 && !st.has_clan())
         {
-            if !st.has_clan() && (prof.auto_join_clan || prof.effective_target_task_id() > 12) {
+            if st.has_clan() {
+                let (m_map, m_npc): (u16, i8) = match st.gender {
+                    1 => (13, 14),
+                    2 => (20, 15),
+                    _ => (5, 13),
+                };
+                if st.map_id != m_map {
+                    nav.goto(m_map, st.map_id);
+                    return (true, false, "Về gặp Sư phụ trả NV Bang hội".into(), false);
+                }
+                let msg = self.interact_npc(st, m_npc, now_ms, out);
+                return (true, false, msg, false);
+            }
+            if prof.profile_clan_mode.starts_with("auto_create_") {
+                return (false, false, String::new(), false);
+            }
+            if prof.auto_join_clan || prof.effective_target_task_id() > 12 {
                 let q = if !prof.target_clan_name.is_empty() {
                     prof.target_clan_name.clone()
                 } else {
@@ -399,7 +435,7 @@ impl QuestEngine {
         }
     }
 
-    fn run_tutorial_zero(
+    pub fn run_tutorial_zero(
         &mut self,
         st: &mut SessionState,
         nav: &mut Navigator,

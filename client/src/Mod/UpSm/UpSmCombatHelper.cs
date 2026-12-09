@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Mod.Core;
+using ModKit;
 
 namespace Mod.UpSm
 {
@@ -114,13 +115,69 @@ namespace Mod.UpSm
         }
 
         /// <summary>
-        /// TĐLT chỉ đứng im khi mục tiêu thực sự nằm trong tầm hiệu dụng (rangeX, rangeY) của chiêu đang dùng;
-        /// ngoài tầm thì KHÔNG đấm gió từ xa mà dùng TĐLT Zero-Chase + InstantBlinkTo 1 gói vào tâm quái/cụm.
+        /// TĐLT đứng 1 chỗ xóa anim đánh toàn map chuẩn Mod PC + Up SM Pro:
+        /// hễ có TĐLT &amp;&amp; !TeleToMobTDLT &amp;&amp; không phải Mộc nhân (tpl 0) thì đứng im xả đòn toàn map,
+        /// tuyệt đối KHÔNG tele đuổi theo quái (chỉ resync nếu whiff liên tiếp >= 8 phát).
         /// </summary>
         public static bool CanTdltStandStill(bool canAutoPlay, bool teleToMobTdlt, int mobTemplateId,
             int whiffHits, int dx, int dy, int rangeX, int rangeY)
-            => canAutoPlay && !teleToMobTdlt && mobTemplateId != 0 && whiffHits < 2
-                && dx <= rangeX && dy <= rangeY;
+            => canAutoPlay && !teleToMobTdlt && mobTemplateId != 0 && whiffHits < 8;
+
+        /// <summary>Đếm số quái lân cận trong tầm đánh quanh tâm (cx, cy) — bốc từ UpSmProCombatHelper.PickBestMob.</summary>
+        public static int CountMobNeighbors(int cx, int cy, int rx, int ry, IReadOnlyList<(int x, int y)> anchors)
+        {
+            if (anchors == null || anchors.Count == 0) return 0;
+            int count = 0;
+            for (int i = 0; i < anchors.Count; i++)
+                if (System.Math.Abs(anchors[i].x - cx) <= rx && System.Math.Abs(anchors[i].y - cy) <= ry)
+                    count++;
+            return count;
+        }
+
+        /// <summary>
+        /// Kết hợp không xung đột giữa Tìm khu vắng (né tool phá) và Up cùng nhau theo Bang:
+        /// - Trước khi vào Bang (khi bật GroupByClan): LUÔN tìm khu vắng ("empty", -1, false), bỏ qua Khu Up cố định.
+        /// - Đã vào Bang nhưng đang ở map NV sơ sinh / map khác ngoài bãi chung: tự tìm khu vắng ("empty", -1, false).
+        /// - Đã vào Bang VÀ vào đúng bãi chung của Bang: khóa đúng khu chung ("fixed", z, true).
+        /// </summary>
+        public static (string zoneMode, int zoneId, bool isGroupFarm) ResolveEffectiveZoneConfigPure(
+            bool groupFarmEnabled, bool groupByClan, bool hasClan,
+            bool groupSyncEnabled, int groupMapId, int groupZoneId,
+            int farmMapId, int farmZoneId, int currentMapId,
+            string overrideZoneMode, int overrideZoneId)
+        {
+            if (groupFarmEnabled && groupByClan && !hasClan)
+                return ("empty", -1, false);
+
+            if (groupFarmEnabled || groupSyncEnabled)
+            {
+                int targetGroupMap = (groupSyncEnabled && groupMapId >= 0) ? groupMapId : farmMapId;
+                if (targetGroupMap >= 0 && currentMapId != targetGroupMap)
+                    return ("empty", -1, false);
+                int z = (groupSyncEnabled && groupZoneId >= 0) ? groupZoneId : farmZoneId;
+                return (z >= 0 ? "fixed" : "empty", z, true);
+            }
+
+            if (overrideZoneMode == "fixed" && overrideZoneId >= 0)
+                return ("fixed", overrideZoneId, false);
+            if (farmZoneId >= 0)
+            {
+                if (farmMapId >= 0 && currentMapId != farmMapId)
+                    return ("empty", -1, false);
+                return ("fixed", farmZoneId, false);
+            }
+            return (string.IsNullOrEmpty(overrideZoneMode) ? "empty" : overrideZoneMode, overrideZoneId, false);
+        }
+
+        /// <summary>
+        /// Map Làng / Sư Phụ / Bà Hạt Mít / Trạm tàu / Siêu thị an toàn (không có bãi train, trừ NV#1 Mộc nhân ở 0/7/14):
+        /// KHÔNG BAO GIỜ mở danh sách đổi khu, né boss đổi khu, hay bật TĐLT lãng phí trên các map này.
+        /// </summary>
+        public static bool IsSafeTownOrNpcMap(int mapId)
+            => mapId == 0 || mapId == 5 || mapId == 7 || mapId == 13 || mapId == 14 || mapId == 20
+                || (mapId >= 21 && mapId <= 26)
+                || (mapId >= 42 && mapId <= 48)
+                || mapId == 84;
 
         /// <summary>maxPlayersInZone = 1 nghĩa là tối đa 1 người trong khu (chính mình) -> có >= 1 người khác là đổi khu.</summary>
         public static bool ShouldCrowdSwitchZone(int maxPlayersInZone, int otherPlayers)
@@ -153,7 +210,7 @@ namespace Mod.UpSm
 
         public static bool IsOffensiveSkill(Skill s)
             => s?.template != null
-                && (s.template.type == 1 || s.template.type == 4)
+                && (s.template.type == 1 || s.template.type == 4 || s.template.id == 10 || s.template.id == 11)
                 && !SupportSkillIds.Contains(s.template.id);
 
         public static bool HasEnoughMp(Char me, Skill s)
@@ -165,12 +222,37 @@ namespace Mod.UpSm
             return me.cMP >= needMp;
         }
 
-        public static bool IsSkillReadyFast(Char me, Skill s, long gameNowMs, int staleHits = 0)
+        public static bool HasAnyOffensiveSkillWithMp(Char me, UpSmProfile prof)
+        {
+            if (me?.vSkill == null || me.vSkill.size() == 0) return true;
+            string mode = (prof?.AttackSkillMode ?? "auto_all").Trim().ToLowerInvariant();
+            bool filterSlots = mode == "slots" && prof?.AttackSkillIDs != null && prof.AttackSkillIDs.Count > 0;
+            bool sawSelected = false, selectedHasMp = false;
+            bool sawAny = false, anyHasMp = false;
+            for (int i = 0; i < me.vSkill.size(); i++)
+            {
+                if (me.vSkill.elementAt(i) is not Skill s || !IsOffensiveSkill(s)) continue;
+                sawAny = true;
+                bool okMp = HasEnoughMp(me, s);
+                if (okMp) anyHasMp = true;
+                if (filterSlots && prof.AttackSkillIDs.Contains(s.template.id))
+                {
+                    sawSelected = true;
+                    if (okMp) selectedHasMp = true;
+                }
+            }
+            if (sawSelected) return selectedHasMp;
+            return !sawAny || anyHasMp;
+        }
+
+        public static bool IsSkillReadyFast(Char me, Skill s, long gameNowMs, int staleHits = 0, UpSmAutoTuner tuner = null)
         {
             if (me == null || !IsOffensiveSkill(s) || s.paintCanNotUseSkill) return false;
             if (s.template.id == 9 && GameOps.HpPercent <= 35) return false;
             if (!HasEnoughMp(me, s)) return false;
-            long effCd = GameOps.ComputeEffectiveSkillCooldownMs(s.coolDown, s.template.type, s.template.id, staleHits);
+            long effCd = tuner != null
+                ? tuner.ComputeCooldownMs(s.template.id, s.template.type, s.coolDown)
+                : GameOps.ComputeEffectiveSkillCooldownMs(s.coolDown, s.template.type, s.template.id, staleHits);
             return gameNowMs - s.lastTimeUseThisSkill >= effCd;
         }
 
@@ -203,7 +285,7 @@ namespace Mod.UpSm
         /// </summary>
         public static Skill ChooseCombatSkill(
             Char me, UpSmProfile prof, Mob target, long gameNowMs, int staleHits,
-            int currentSelectedId, bool allowSwitch, out Skill rangeSkill, out bool anyHasMp)
+            int currentSelectedId, bool allowSwitch, out Skill rangeSkill, out bool anyHasMp, UpSmAutoTuner tuner = null)
         {
             rangeSkill = null;
             anyHasMp = true;
@@ -213,7 +295,32 @@ namespace Mod.UpSm
             bool sawOffensive = false;
             bool foundMp = false;
 
-            if (mode == "slots" && prof?.AttackSkillSlots != null && prof.AttackSkillSlots.Count > 0)
+            if (mode == "slots" && prof?.AttackSkillIDs != null && prof.AttackSkillIDs.Count > 0)
+            {
+                Skill curReady = null, bestReady = null;
+                for (int i = 0; i < me.vSkill.size(); i++)
+                {
+                    if (me.vSkill.elementAt(i) is not Skill s || !IsOffensiveSkill(s)) continue;
+                    if (!prof.AttackSkillIDs.Contains(s.template.id)) continue;
+                    sawOffensive = true;
+                    if (rangeSkill == null || s.coolDown < rangeSkill.coolDown) rangeSkill = s;
+                    if (HasEnoughMp(me, s)) foundMp = true;
+                    if (IsSkillReadyFast(me, s, gameNowMs, staleHits, tuner))
+                    {
+                        if (s.template.id == currentSelectedId) curReady = s;
+                        if (bestReady == null || s.lastTimeUseThisSkill < bestReady.lastTimeUseThisSkill) bestReady = s;
+                    }
+                }
+                if (sawOffensive)
+                {
+                    anyHasMp = foundMp;
+                    Skill pick = (!allowSwitch && curReady != null) ? curReady : bestReady;
+                    if (pick != null) rangeSkill = pick;
+                    return pick;
+                }
+                mode = "punch_only";
+            }
+            else if (mode == "slots" && prof?.AttackSkillSlots != null && prof.AttackSkillSlots.Count > 0)
             {
                 Skill curReady = null, bestReady = null;
                 for (int i = 0; i < prof.AttackSkillSlots.Count; i++)
@@ -223,7 +330,7 @@ namespace Mod.UpSm
                     sawOffensive = true;
                     if (rangeSkill == null || s.coolDown < rangeSkill.coolDown) rangeSkill = s;
                     if (HasEnoughMp(me, s)) foundMp = true;
-                    if (IsSkillReadyFast(me, s, gameNowMs, staleHits))
+                    if (IsSkillReadyFast(me, s, gameNowMs, staleHits, tuner))
                     {
                         if (s.template.id == currentSelectedId) curReady = s;
                         if (bestReady == null || s.lastTimeUseThisSkill < bestReady.lastTimeUseThisSkill) bestReady = s;
@@ -254,7 +361,7 @@ namespace Mod.UpSm
                 sawOffensive = true;
                 if (rangeSkill == null) rangeSkill = s;
                 if (HasEnoughMp(me, s)) foundMp = true;
-                if (!IsSkillReadyFast(me, s, gameNowMs, staleHits)) continue;
+                if (!IsSkillReadyFast(me, s, gameNowMs, staleHits, tuner)) continue;
                 if (PunchSkillIds.Contains(s.template.id) && punchReady == null) punchReady = s;
                 if (s.template.id == currentSelectedId && curSelectedReady == null) curSelectedReady = s;
                 if (firstReady == null) firstReady = s;
@@ -268,7 +375,7 @@ namespace Mod.UpSm
                     sawOffensive = true;
                     if (rangeSkill == null) rangeSkill = s;
                     if (HasEnoughMp(me, s)) foundMp = true;
-                    if (!IsSkillReadyFast(me, s, gameNowMs, staleHits)) continue;
+                    if (!IsSkillReadyFast(me, s, gameNowMs, staleHits, tuner)) continue;
                     if (s.template.id == currentSelectedId && curSelectedReady == null) curSelectedReady = s;
                     if (firstReady == null) firstReady = s;
                 }
@@ -298,6 +405,34 @@ namespace Mod.UpSm
         }
 
         /// <summary>Hàm thuần cho DST kiểm chứng chọn skill (lọc support, cooldown -> -1, chống switch spam).</summary>
+        /// <summary>Tự xả skill hỗ trợ đã tích trong Bảng Combo 27 Skill (Khiên 19 / Khỉ 13 / Huýt sáo 21 / Đẻ trứng 12).</summary>
+        public static bool TryCastSelectedComboBuff(Char me, UpSmProfile prof, long gameNowMs, long nowMs)
+        {
+            if (me?.vSkill == null || prof == null) return false;
+            if (!string.Equals(prof.AttackSkillMode, "slots", StringComparison.OrdinalIgnoreCase)) return false;
+            if (prof.AttackSkillIDs == null || prof.AttackSkillIDs.Count == 0) return false;
+
+            for (int i = 0; i < me.vSkill.size(); i++)
+            {
+                if (me.vSkill.elementAt(i) is not Skill s || s.template == null || s.paintCanNotUseSkill) continue;
+                int id = s.template.id;
+                if (id != 19 && id != 13 && id != 21 && id != 12) continue;
+                if (!prof.AttackSkillIDs.Contains(id)) continue;
+                if (id == 19 && me.protectEff) continue;
+                if (id == 13 && me.isMonkey != 0) continue;
+                if (!HasEnoughMp(me, s)) continue;
+                long cd = System.Math.Max(1500L, s.coolDown + 500L);
+                if (gameNowMs - s.lastTimeUseThisSkill < cd) continue;
+                if (!ActionGate.TryPass(ActionChannel.Combat, nowMs)) return false;
+                if (me.myskill != s) { me.myskill = s; Service.gI().selectSkill(id); }
+                s.lastTimeUseThisSkill = gameNowMs;
+                sbyte notFocusCode = id == 19 ? (sbyte)9 : (id == 13 ? (sbyte)6 : (id == 12 ? (sbyte)8 : (sbyte)10));
+                Service.gI().skill_not_focus(notFocusCode);
+                return true;
+            }
+            return false;
+        }
+
         public static int ChooseSkillPure(string mode, IReadOnlyList<int> slots,
             IReadOnlyList<(int tplId, int type, bool ready, int dx)> learned,
             int currentSelectedId, bool allowSwitch)
@@ -353,6 +488,123 @@ namespace Mod.UpSm
                 }
             }
             return (!allowSwitch && curOk >= 0) ? curOk : firstOk;
+        }
+
+        public static bool IsGoldTemplate(int tid, int itemType)
+            => itemType == 9 || tid == 76 || tid == 188 || tid == 189 || tid == 190;
+
+        public static bool IsCurrencyLoot(int tid, int itemType)
+            => IsGoldTemplate(tid, itemType) || itemType == 10 || itemType == 34 || tid == 77 || tid == 861;
+
+        public static bool IsLootOwnerAccessiblePure(int itemPlayerId, int myCharId, long seenDurationMs)
+        {
+            if (itemPlayerId == -2) return false; // Vệ tinh / vật phẩm aura đang cắm trên map
+            if (itemPlayerId == -1 || itemPlayerId == 0 || itemPlayerId == myCharId || itemPlayerId == -myCharId) return true;
+            return seenDurationMs >= 32_000L; // Sau ~30s TeaMobi mở khóa quyền nhặt công khai (client không nhận gói đổi playerId)
+        }
+
+        /// <summary>
+        /// Phân loại ưu tiên nhặt đồ: 0 = bỏ qua, 1 = đồ thường trong danh sách nhặt, 2 = vàng (mọi template type 9 / 76,188,189,190),
+        /// 3 = đồ nhiệm vụ / Ngọc Rồng 1-7 sao / ngọc / thỏi vàng / trang bị (type 0..4). Tiền tệ không tốn ô hành trang nên vẫn nhặt khi đầy rương.
+        /// </summary>
+        public static int ClassifyLootPriorityPure(
+            bool bagFull, bool pickAll, bool autoDrop,
+            IList<int> dropIds, IList<int> pickIds,
+            int tid, int itemType, int itemPlayerId)
+        {
+            if (itemType == 22 || itemPlayerId == -2) return 0; // Vệ tinh / aura — cấm nhặt
+            bool isGold = IsGoldTemplate(tid, itemType);
+            bool isGem = itemType == 10 || itemType == 34 || tid == 77 || tid == 861;
+            bool isCurrency = isGold || isGem;
+            if (bagFull && !isCurrency) return 0;
+
+            bool isQuestDrop = itemType == 21 || tid == 78 || tid == 85;
+            bool isDragonBall = tid >= 14 && tid <= 20;
+            bool isGear = itemType >= 0 && itemType <= 4;
+            bool isProtectedRare = isQuestDrop || isDragonBall || isGem || tid == 457;
+            if (!isProtectedRare && autoDrop && dropIds != null && dropIds.Contains(tid)) return 0;
+
+            bool isRareOrAuto = isProtectedRare || isGear;
+            bool wantGold = isGold && (pickAll || pickIds == null || pickIds.Count == 0
+                || pickIds.Contains(76) || pickIds.Contains(188) || pickIds.Contains(189) || pickIds.Contains(190));
+            bool want = pickAll || isRareOrAuto || wantGold || (pickIds != null && pickIds.Contains(tid));
+            if (!want) return 0;
+            if (isRareOrAuto) return 3;
+            return isGold ? 2 : 1;
+        }
+
+        public static (int pickY, bool snapFloor) ComputeLootPickY(int itemY, int floorY)
+        {
+            if (floorY > 0 && System.Math.Abs(floorY - itemY) <= 36)
+                return (floorY, true);
+            return (itemY, false);
+        }
+
+        /// <summary>
+        /// Chuẩn bản Up Vàng (UpSmPro): có TĐLT hoặc Bùa Thu Hút thì đứng yên hút trực tiếp `pickItem(id)` trước (2 lần đầu),
+        /// chỉ tự blink áp sát nếu đồ vẫn chưa vào túi (chống đứng im bị giật tele/RESET_POINT và chống kẹt bậc 48px).
+        /// </summary>
+        public static bool ShouldTryRemoteLootPickPure(bool tdltActive, bool hasThuHut, int dx, int dy, int itemTries)
+            => (dx <= 60 && dy <= 65) || hasThuHut || (tdltActive && itemTries < 2);
+
+        /// <summary>
+        /// Tự bấm OK đóng hộp thoại thông báo 1 nút trong game (vd "Vui lòng đợi X giây để đổi khu vực", "Khu vực đã đầy"...)
+        /// để tránh treo popup giữa màn hình gây lag — tuyệt đối KHÔNG đụng Yes/No dialog hoặc Wait dialog.
+        /// </summary>
+        public static bool ShouldAutoDismissInGameOkDialogPure(bool hasLeft, bool hasRight, bool hasCenterOk8882, bool isWait, string text)
+        {
+            if (hasLeft || hasRight || !hasCenterOk8882 || isWait) return false;
+            return !string.IsNullOrWhiteSpace(text);
+        }
+
+        public static int FindStorableLootBagIndex(Char me, UpSmProfile prof)
+        {
+            Item[] bag = me?.arrItemBag;
+            if (bag == null) return -1;
+            for (int i = 0; i < bag.Length; i++)
+                if (UpSmPotentialAndGear.ShouldKeepForBox(bag[i], prof)) return i;
+            return -1;
+        }
+
+        public static int FindTrashBagIndex(Char me, UpSmProfile prof)
+        {
+            Item[] bag = me?.arrItemBag;
+            if (bag == null) return -1;
+            Item[] body = me.arrItemBody;
+            for (int i = 0; i < bag.Length; i++)
+            {
+                Item it = bag[i];
+                if (it?.template == null) continue;
+                if (UpSmPotentialAndGear.ShouldKeepForBox(it, prof)) continue;
+                if (UpSmGroupAndDrop.IsProtectedFromDrop(it.template.id, it.template.type, false, prof?.SatelliteItemID ?? -1)) continue;
+                int tp = it.template.type;
+                if (tp >= 0 && tp <= 4)
+                {
+                    bool canWear = (tp == 4 || it.template.gender == 3 || it.template.gender == me.cgender)
+                        && UpSmPotentialAndGear.GetEffectiveStrRequire(it) <= me.cPower;
+                    Item eq = (body != null && tp < body.Length) ? body[tp] : null;
+                    if (canWear && (eq == null || UpSmPotentialAndGear.GetGearScore(it) > UpSmPotentialAndGear.GetGearScore(eq) + 2))
+                        continue;
+                    return i;
+                }
+                if (prof?.SellItemIDs != null && prof.SellItemIDs.Contains(it.template.id)) return i;
+            }
+            return -1;
+        }
+
+        public static bool ShouldRestartTravelStuckPure(bool isTrainingMap, bool hasCaptcha, int sameMapTravelSec, int noExpSec, int configuredRestartSec)
+        {
+            if (isTrainingMap || hasCaptcha || configuredRestartSec <= 30) return false;
+            int lim = System.Math.Max(75, configuredRestartSec);
+            return sameMapTravelSec >= 75 && noExpSec >= lim;
+        }
+
+        public static bool IsBoxFull(Char me)
+        {
+            Item[] box = me?.arrItemBox;
+            if (box == null || box.Length == 0) return false;
+            for (int i = 0; i < box.Length; i++) if (box[i] == null) return false;
+            return true;
         }
     }
 }

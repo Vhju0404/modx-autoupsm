@@ -78,7 +78,7 @@ public class InfoMe
 		bool isInfo2 = ReferenceEquals(this, GameScr.info2);
 		bool isGameScreen = gameScreen != null && ReferenceEquals(GameCanvas.currentScreen, gameScreen);
 		bool isCrackBallScreen = crackBallScreen != null && ReferenceEquals(GameCanvas.currentScreen, crackBallScreen);
-		if ((isInfo2 && gameScreen != null && (gameScreen.isVS() || gameScreen.popUpYesNo != null)) ||
+		if ((isInfo2 && (!ModKit.EcoRender.DrawWorldChat || (gameScreen != null && (gameScreen.isVS() || gameScreen.popUpYesNo != null)))) ||
 			!GameScr.isPaint || (!isGameScreen && !isCrackBallScreen) || ChatPopup.serverChatPopUp != null ||
 			!isUpdate || Char.ischangingMap || (GameCanvas.panel.isShow && isInfo2))
 		{
@@ -232,6 +232,10 @@ public class InfoMe
 		if (info.info == null)
 		{
 			return;
+		}
+		if (string.IsNullOrWhiteSpace(info.info.s) && info.info.speed >= 1000000 && ChatPopup.currChatPopup == null && ChatPopup.serverChatPopUp == null)
+		{
+			info.info.speed = 1;
 		}
 		if (info.infoWaitToShow.size() > 1)
 		{

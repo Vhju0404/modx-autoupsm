@@ -16,7 +16,65 @@ func DefaultClanPipelineConfig() model.ClanPipelineConfig {
 		LeaderAcceptAll:        false,
 		ManualWaitAccept:       false,
 		LeaderAcceptTimeoutSec: 90,
+		AutoCreateMode:         "off",
+		AutoCreateTargetCount:  0,
+		AutoCreateNamePrefix:   "",
+		AutoCreateGoldNeed:     10000,
+		GoldMuleSpotMap:        -1,
+		GoldMuleZoneID:         -1,
+		DailyLevel:             0,
+		DailyDoMob:             true,
+		DailyDoGold:            false,
+		DailyDoKill:            true,
+		DailyDoThief:           false,
 	}
+}
+
+func normalizeClanConfig(cfg model.ClanPipelineConfig) model.ClanPipelineConfig {
+	if cfg.ClonesPerClan < 1 {
+		cfg.ClonesPerClan = 3
+	} else if cfg.ClonesPerClan > 20 {
+		cfg.ClonesPerClan = 20
+	}
+	if cfg.MaxInflightPerClan < 1 {
+		cfg.MaxInflightPerClan = 2
+	} else if cfg.MaxInflightPerClan > 20 {
+		cfg.MaxInflightPerClan = 20
+	}
+	if cfg.JoinStaggerSec < 0 {
+		cfg.JoinStaggerSec = 0
+	} else if cfg.JoinStaggerSec > 30 {
+		cfg.JoinStaggerSec = 30
+	}
+	if cfg.LeaderAcceptTimeoutSec < 20 {
+		cfg.LeaderAcceptTimeoutSec = 90
+	} else if cfg.LeaderAcceptTimeoutSec > 600 {
+		cfg.LeaderAcceptTimeoutSec = 600
+	}
+	switch cfg.AutoCreateMode {
+	case "gold_mule", "daily_quest":
+	default:
+		cfg.AutoCreateMode = "off"
+	}
+	if cfg.AutoCreateTargetCount < 0 {
+		cfg.AutoCreateTargetCount = 0
+	}
+	if cfg.AutoCreateGoldNeed <= 0 {
+		cfg.AutoCreateGoldNeed = 10000
+	}
+	if cfg.GoldMuleSpotMap == 0 {
+		cfg.GoldMuleSpotMap = -1
+	}
+	if cfg.GoldMuleZoneID < -1 {
+		cfg.GoldMuleZoneID = -1
+	}
+	if cfg.DailyLevel < 0 || cfg.DailyLevel > 2 {
+		cfg.DailyLevel = 0
+	}
+	if !cfg.DailyDoMob && !cfg.DailyDoGold && !cfg.DailyDoKill && !cfg.DailyDoThief {
+		cfg.DailyDoMob = true
+	}
+	return cfg
 }
 
 func (s *Store) loadClanDataLocked() {
@@ -26,15 +84,7 @@ func (s *Store) loadClanDataLocked() {
 	if err := readJSON(filepath.Join(s.dataDir, "clan_config.json"), &s.ClanConfig); err != nil || s.ClanConfig.ClonesPerClan <= 0 {
 		s.ClanConfig = DefaultClanPipelineConfig()
 	} else {
-		if s.ClanConfig.MaxInflightPerClan <= 0 {
-			s.ClanConfig.MaxInflightPerClan = 2
-		}
-		if s.ClanConfig.JoinStaggerSec < 0 {
-			s.ClanConfig.JoinStaggerSec = 2
-		}
-		if s.ClanConfig.LeaderAcceptTimeoutSec < 20 {
-			s.ClanConfig.LeaderAcceptTimeoutSec = 90
-		}
+		s.ClanConfig = normalizeClanConfig(s.ClanConfig)
 	}
 }
 
@@ -68,43 +118,11 @@ func (s *Store) SaveClans(list []model.ClanTarget) error {
 func (s *Store) GetClanConfig() model.ClanPipelineConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	cfg := s.ClanConfig
-	if cfg.ClonesPerClan <= 0 {
-		cfg.ClonesPerClan = 3
-	}
-	if cfg.MaxInflightPerClan <= 0 {
-		cfg.MaxInflightPerClan = 2
-	}
-	if cfg.JoinStaggerSec < 0 {
-		cfg.JoinStaggerSec = 0
-	}
-	if cfg.LeaderAcceptTimeoutSec < 20 {
-		cfg.LeaderAcceptTimeoutSec = 90
-	}
-	return cfg
+	return normalizeClanConfig(s.ClanConfig)
 }
 
 func (s *Store) SaveClanConfig(cfg model.ClanPipelineConfig) error {
-	if cfg.ClonesPerClan < 1 {
-		cfg.ClonesPerClan = 1
-	} else if cfg.ClonesPerClan > 20 {
-		cfg.ClonesPerClan = 20
-	}
-	if cfg.MaxInflightPerClan < 1 {
-		cfg.MaxInflightPerClan = 1
-	} else if cfg.MaxInflightPerClan > 20 {
-		cfg.MaxInflightPerClan = 20
-	}
-	if cfg.JoinStaggerSec < 0 {
-		cfg.JoinStaggerSec = 0
-	} else if cfg.JoinStaggerSec > 30 {
-		cfg.JoinStaggerSec = 30
-	}
-	if cfg.LeaderAcceptTimeoutSec < 20 {
-		cfg.LeaderAcceptTimeoutSec = 20
-	} else if cfg.LeaderAcceptTimeoutSec > 600 {
-		cfg.LeaderAcceptTimeoutSec = 600
-	}
+	cfg = normalizeClanConfig(cfg)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ClanConfig = cfg
@@ -162,6 +180,21 @@ func (s *Store) MutateClans(fn func([]model.ClanTarget) bool) error {
 	return writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
 }
 
+// AppendClan thêm nguyên tử 1 ClanTarget mới (dùng cho Tự Tạo Bang SLL).
+func (s *Store) AppendClan(ct model.ClanTarget) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Clans {
+		if (ct.ClanID > 0 && s.Clans[i].ClanID == ct.ClanID && s.Clans[i].ServerID == ct.ServerID) ||
+			(ct.LeaderAccountID != "" && s.Clans[i].LeaderAccountID == ct.LeaderAccountID) {
+			s.Clans[i] = ct
+			return writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
+		}
+	}
+	s.Clans = append(s.Clans, ct)
+	return writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
+}
+
 // DeleteClans xóa danh sách ClanTarget, gỡ liên kết khỏi các clone, và trả về LeaderAccountIDs cần dọn.
 func (s *Store) DeleteClans(ids []string) ([]string, error) {
 	if len(ids) == 0 {
@@ -179,7 +212,7 @@ func (s *Store) DeleteClans(ids []string) ([]string, error) {
 	var leaderAccIDs []string
 	for _, c := range s.Clans {
 		if del[c.ID] {
-			if c.LeaderAccountID != "" {
+			if c.Mode == "leader_acc" && c.LeaderAccountID != "" {
 				leaderAccIDs = append(leaderAccIDs, c.LeaderAccountID)
 			}
 			continue

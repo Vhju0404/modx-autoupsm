@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Text.Json;
 using Mod.Core;
 using ModKit;
 
@@ -10,16 +9,25 @@ namespace Mod.UpSm
     /// Plugin chính Auto Up Sức Mạnh &amp; Nhiệm Vụ Theo 3 Mốc trên nền clean-room NRO v250.
     /// Điều phối: UpSmBridge (Go QLTK NDJSON) + UpSmCreateChar + UpSmSurvival + UpSmQuest + UpSmCombatAndZone + UpSmTelemetry.
     /// </summary>
-    public sealed class UpSmPlugin : ModPluginBase
+    public sealed partial class UpSmPlugin : ModPluginBase
     {
         public static readonly UpSmPlugin Instance = new UpSmPlugin();
 
         private readonly UpSmBridge bridge = new UpSmBridge();
         private readonly UpSmAutoReg autoReg = new UpSmAutoReg();
         private readonly UpSmClanCoordinator clanCoord = new UpSmClanCoordinator();
+        private readonly UpSmClanCreate clanCreate = new UpSmClanCreate();
+        private readonly UpSmDaily daily = new UpSmDaily();
+        private readonly UpSmChallenge challenge = new UpSmChallenge();
         private readonly UpSmCreateChar createChar = new UpSmCreateChar();
         private readonly UpSmSurvival survival = new UpSmSurvival();
         private readonly UpSmBuffAndFlag buffFlag = new UpSmBuffAndFlag();
+        private readonly UpSmCharm charm = new UpSmCharm();
+        private readonly UpSmSkill3 skill3 = new UpSmSkill3();
+        private readonly UpSmSkillLearn skillLearn = new UpSmSkillLearn();
+        private readonly UpSmShopGear shopGear = new UpSmShopGear();
+        private readonly UpSmGroupAndDrop groupDrop = new UpSmGroupAndDrop();
+        private readonly UpSmClanBean clanBean = new UpSmClanBean();
         private readonly UpSmQuest quest = new UpSmQuest();
         private readonly UpSmCombatAndZone combat = new UpSmCombatAndZone();
 
@@ -73,19 +81,27 @@ namespace Mod.UpSm
             overrideGender = ModConfig.GetExtraInt("gender", -1);
             targetTaskOverride = System.Math.Max(0, ModConfig.GetExtraInt("targetTaskOverride", 0));
             targetPowerOverride = long.TryParse(ModConfig.GetExtra("targetPowerOverride", "0"), out long tpOv) && tpOv > 0 ? tpOv : 0L;
+            string accRole = ModConfig.GetExtra("accountRole", "");
             clanCoord.Configure(
-                ModConfig.GetExtra("accountRole", ""),
+                accRole,
                 ModConfig.GetExtraInt("assignedClanId", 0),
                 ModConfig.GetExtra("assignedClanName", ""),
                 ModConfig.GetExtra("clanJoinMode", ""));
+            clanCreate.ConfigureRole(accRole);
 
             ApplyProfileSettings();
+            charm.OnProfileChanged(profile);
+            shopGear.OnProfileChanged(profile);
             if (ModConfig.IpcPort > 0)
                 bridge.Start(ModConfig.IpcPort, ModConfig.AccountId, ModConfig.Username);
         }
 
         public override void OnShutdown() => bridge.Stop();
-        public override void OnMapLoaded(int mapId, int zoneId) => mapEnteredAtMs = Environment.TickCount64;
+        public override void OnMapLoaded(int mapId, int zoneId)
+        {
+            mapEnteredAtMs = Environment.TickCount64;
+            combat.ClearStaleAutoZoneOnMapChange();
+        }
 
         public override void OnDialog(string text)
         {
@@ -99,6 +115,15 @@ namespace Mod.UpSm
                 else if (UpSmCreateChar.ClassifyCreateCharDialog(text) == CreateCharDialogAction.FatalAuth)
                     bridge.SendEvent("fatal_error", text);
                 clanCoord.OnServerFeedback(text);
+                charm.OnServerFeedback(text);
+                clanCreate.OnServerFeedback(text);
+                long fbNow = Environment.TickCount64;
+                survival.OnServerFeedback(text, fbNow);
+                groupDrop.OnServerFeedback(text, fbNow);
+                clanBean.OnServerFeedback(text, fbNow);
+                skillLearn.OnServerFeedback(text, fbNow, msg => bridge.SendEvent("quest_info", msg));
+                shopGear.OnServerFeedback(text, fbNow);
+                daily.OnServerFeedback(text, fbNow, msg => bridge.SendEvent("quest_info", msg));
             }
             else createChar.HandleDialog(text, Environment.TickCount64, bridge, SetState);
         }
@@ -117,27 +142,27 @@ namespace Mod.UpSm
             if (maint == MaintenanceNoticeKind.Imminent) { bridge.SendEvent("server_maintenance", "imminent|" + text); return; }
             if (maint == MaintenanceNoticeKind.Active) { bridge.SendEvent("server_maintenance", text); return; }
             if (f.Contains("canitnhat") && f.Contains("tiemnang"))
-                UpSmPotentialAndGear.BackoffPotential(Environment.TickCount64, 4000L);
+                UpSmPotentialAndGear.BackoffPotential(Environment.TickCount64, 10_000L);
             if (f.Contains("khongthevao") || f.Contains("chuahoanthanhnhiemvu") || f.Contains("chuatheden"))
-            {
-                int stepTo = MapRouter.Instance.CurrentStepToMapId;
-                if (stepTo >= 0 && stepTo != MapRouter.Instance.TargetMapId)
-                {
-                    MapRouter.Instance.Graph.PenalizeEdge(TileMap.mapID, stepTo, Environment.TickCount64, 60000);
-                    survival.MarkMapLocked(stepTo, UpSmQuest.GetCurrentTaskId(GameOps.Me) + 1);
-                    MapRouter.Instance.ReplanCurrentRoute();
-                }
-                else if (MapRouter.Instance.TargetMapId >= 0)
-                    survival.MarkMapLocked(MapRouter.Instance.TargetMapId, UpSmQuest.GetCurrentTaskId(GameOps.Me) + 1);
-            }
+                HandleLockedMapFeedback(Environment.TickCount64);
             quest.OnServerInfo(text, GameOps.Me, msg => bridge.SendEvent("quest_info", msg));
             clanCoord.OnServerFeedback(text);
+            charm.OnServerFeedback(text);
+            buffFlag.OnServerFeedback(text, GameOps.Me);
+            clanCreate.OnServerFeedback(text);
+            long infoNow = Environment.TickCount64;
+            survival.OnServerFeedback(text, infoNow);
+            groupDrop.OnServerFeedback(text, infoNow);
+            clanBean.OnServerFeedback(text, infoNow);
+            skillLearn.OnServerFeedback(text, infoNow, msg => bridge.SendEvent("quest_info", msg));
+            shopGear.OnServerFeedback(text, infoNow);
+            daily.OnServerFeedback(text, infoNow, msg => bridge.SendEvent("quest_info", msg));
         }
 
         public override void OnDisconnected(bool isMainSession)
         {
             if (!active) return;
-            if (isMainSession) clanCoord.OnReconnect();
+            if (isMainSession) { ResetCaptchaTracking(); clanCoord.OnReconnect(); charm.OnDisconnected(); skill3.OnDisconnected(); skillLearn.OnDisconnected(); shopGear.OnDisconnected(); UpSmPotentialAndGear.ResetPending(); }
             if (GameOps.InGame) return;
             string scr = GameCanvas.currentScreen?.GetType().Name ?? "null";
             CrashDiagnostics.Mark($"preworld-disc main={isMainSession} screen={scr} phase={SessionGuard.Instance.Phase}");
@@ -158,16 +183,10 @@ namespace Mod.UpSm
         }
 
         public override void OnCaptchaImage(byte[] pngBytes, string challenge)
-        {
-            if (!active || pngBytes == null || pngBytes.Length == 0) return;
-            bridge.SendCaptcha(pngBytes, challenge ?? "");
-            SetState("BUFF", "Đang chờ QLTK giải Captcha...");
-        }
+            => HandleCaptchaImageReceived(pngBytes, challenge, Environment.TickCount64);
 
         public override void OnCaptchaExploded()
-        {
-            if (active) bridge.SendEvent("quest_info", "Captcha đã giải thành công");
-        }
+            => HandleCaptchaExploded(Environment.TickCount64);
 
         public override bool OnChatCommand(string text)
         {
@@ -184,6 +203,11 @@ namespace Mod.UpSm
                 int fl = int.TryParse(arg, out int parsed) ? System.Math.Clamp(parsed, 0, 8) : 8;
                 buffFlag.SetManualFlagOverride(fl);
                 ModHost.Notify(fl == 0 ? "Tắt cờ PK" : $"Bật cờ #{fl}");
+                return true;
+            }
+            if (low == "/ht" || low == "/bag")
+            {
+                BagViewMod.ToggleLayout();
                 return true;
             }
             if (low == "/upsm")
@@ -246,27 +270,45 @@ namespace Mod.UpSm
             Char me = GameOps.Me;
             fatalForwarded = false;
             createChar.OnEnteredWorld();
+            long hudNowUnix = UpSmCharm.NowUnixMs(); charm.SyncInGameCharmHud(nowMs, hudNowUnix); skillLearn.SyncInGameLearnHud(nowMs, hudNowUnix);
             if (me != null && !Char.ischangingMap && !TileMap.isInAirMap())
             {
                 int wantSpeed = System.Math.Clamp(profile.CharSpeed, 4, 9);
                 if (me.cspeed != wantSpeed) me.cspeed = wantSpeed;
             }
 
-            // Leader Isolation Invariant: clan_leader accounts NEVER farm/quest/move/spend
+            // Leader & Gold Mule Isolation Invariants
             if (clanCoord.IsClanLeader)
             {
                 clanCoord.TickLeader(me, nowMs, bridge, SetState);
                 MaybeSendTelemetry(nowMs);
                 return;
             }
+            if (clanCreate.IsGoldMule)
+            {
+                ModConfig.SetExtra("autoBean", "0");
+                if (MapRouter.Instance.IsBusy) { SetState("TRAVEL", MapRouter.Instance.StateLabel); MaybeSendTelemetry(nowMs); return; }
+                clanCreate.TickGoldMule(me, nowMs, bridge, SetState);
+                MaybeSendTelemetry(nowMs);
+                return;
+            }
+            if (daily.IsSparringTarget || challenge.IsTargetRole)
+            {
+                ModConfig.SetExtra("autoBean", "0"); combat.ResetNoExpTimer(nowMs);
+                if (MapRouter.Instance.IsBusy) { SetState("TRAVEL", MapRouter.Instance.StateLabel); MaybeSendTelemetry(nowMs); return; }
+                if (challenge.IsTargetRole) challenge.TickTarget(me, nowMs, bridge, SetState); else daily.TickSparringTarget(me, nowMs, SetState);
+                MaybeSendTelemetry(nowMs); return;
+            }
+            bool suppressHomeBean = challenge.NoHomeBeanActive && (TileMap.mapID == me.cgender + 21 || challenge.IsActive);
+            ModConfig.SetExtra("autoBean", (suppressHomeBean || skill3.ShouldDeferBean(me, profile, nowMs)) ? "0" : "1");
 
             SamplePowerRate(me, nowMs);
             combat.TrackExpProgress(me, nowMs);
-            survival.TrackDeathAndPenalty(me, nowMs, quest.WasFightingQuestBoss, msg => bridge.SendEvent("quest_info", msg));
-            buffFlag.TrackFlagDeath(me, GameOps.IsDead, quest.WasFightingQuestBoss, nowMs, msg => bridge.SendEvent("quest_info", msg));
+            survival.TrackDeathAndPenalty(me, nowMs, quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive, msg => bridge.SendEvent("quest_info", msg));
+            buffFlag.TrackFlagDeath(me, GameOps.IsDead, quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive, nowMs, msg => bridge.SendEvent("quest_info", msg));
 
-            if (GameOps.IsDead) { SetState("DEAD", "Đang hồi sinh về nhà..."); MaybeSendTelemetry(nowMs); return; }
-            if (clanCoord.IsClonePipelineActive)
+            if (GameOps.IsDead) { skill3.AbortCharge(me); SetState("DEAD", "Đang hồi sinh về nhà..."); MaybeSendTelemetry(nowMs); return; }
+            if (!clanCreate.AutoCreateActive && clanCoord.IsClonePipelineActive)
             {
                 string subLow = UpSmQuestCatalog.GetCurrentSubNameLower(me);
                 string mainLow = UpSmQuestCatalog.GetCurrentMainNameLower(me);
@@ -281,22 +323,59 @@ namespace Mod.UpSm
                 }
             }
             if (HandleMilestoneCompletion(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
+            if (TickCaptchaGuard(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
+            int homeNoExpSec = combat.GetLastExpSec(nowMs);
+            if (UpSmCombatAndZone.ShouldRestartHomeStuckPure(UpSmQuest.GetCurrentTaskId(me), TileMap.mapID, me.cgender + 21, homeNoExpSec, profile.NoExpRestartSec))
+            {
+                bridge?.SendEvent("stuck", $"Kẹt ở nhà {homeNoExpSec}s tại map {TileMap.mapID} ({me.cx},{me.cy}) -> thoát tab mở lại");
+                hostRef?.RequestQuit();
+                return;
+            }
 
-            survival.TrySilentHarvestHomePea(me, profile, nowMs);
             survival.TryEatGrapeIfLowStamina(me, profile, nowMs);
             buffFlag.TryAutoUseTDLT(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg));
-            buffFlag.TryAutoEnableFlag(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg));
-            if (survival.HandleZeroGemHomeRecovery(me, profile, nowMs, SetState)) { MaybeSendTelemetry(nowMs); return; }
-            if (combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState)) { MaybeSendTelemetry(nowMs); return; }
-            if (survival.HandleWildBossDodge(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), () => combat.RequestZoneSwitch(-1)))
+            if (!challenge.IsActive) buffFlag.TryAutoEnableFlag(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg));
+            clanBean.Tick(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg));
+            skill3.TickLearnAndAttach(me, profile, nowMs, mapEnteredAtMs, msg => bridge.SendEvent("quest_info", msg));
+            ResolveEffectiveZoneConfig(me, out string effZoneMode, out int effZoneId, out bool isGroupFarm);
+            bool groupZonePinned = groupDrop.IsGroupZonePinned(profile);
+            bool holdPinnedZone = (isGroupFarm && (groupZonePinned || UpSmGroupAndDrop.CountPlantedSatellitesInMap() > 0))
+                || (!isGroupFarm && effZoneMode == "fixed" && effZoneId >= 0 && TileMap.zoneID == effZoneId);
+            if (!MapRouter.Instance.IsBusy && combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState, effZoneMode, effZoneId, isGroupFarm, groupZonePinned)) { skill3.AbortCharge(me); MaybeSendTelemetry(nowMs); return; }
+            if (survival.HandleWildBossDodge(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), () =>
             {
-                combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState);
+                if (isGroupFarm)
+                {
+                    if (effZoneId >= 0 && TileMap.zoneID != effZoneId)
+                        combat.RequestZoneSwitch(effZoneId);
+                    else if (!groupZonePinned)
+                        bridge.SendEvent("boss_zone", $"{TileMap.mapID}:{TileMap.zoneID}");
+                }
+                else
+                    combat.RequestZoneSwitch(-1);
+            }, holdPinnedZone))
+            {
+                skill3.AbortCharge(me);
+                combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState, effZoneMode, effZoneId, isGroupFarm, groupZonePinned);
+                MaybeSendTelemetry(nowMs);
+                return;
+            }
+            if (skill3.TickSupportSkill(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            {
+                MaybeSendTelemetry(nowMs);
+                return;
+            }
+            if (!challenge.NoHomeBeanActive && survival.HandleZeroGemHomeRecovery(me, profile, nowMs, SetState)) { MaybeSendTelemetry(nowMs); return; }
+            if (!challenge.NoHomeBeanActive && survival.HandleHomeChores(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            {
+                clanBean.NotifyHomeBeanActivity();
                 MaybeSendTelemetry(nowMs);
                 return;
             }
 
-            UpSmPotentialAndGear.TickSmartPotential(me, profile, nowMs, reserveForPunchLv2: false);
+            UpSmPotentialAndGear.TickSmartPotential(me, profile, nowMs, reserveForPunchLv2: skillLearn.ShouldReservePotential(me, profile, nowMs));
             UpSmPotentialAndGear.TickAutoEquip(me, profile, nowMs, quest.HoldArmorOffForPayPay, mapEnteredAtMs, msg => bridge.SendEvent("quest_info", msg));
+            shopGear.TickPostPurchaseEquip(me, quest.HoldArmorOffForPayPay, nowMs);
 
             if (GameCanvas.menu != null && GameCanvas.menu.showMenu && GameCanvas.menu.menuItems != null
                 && GameCanvas.menu.menuItems.size() == 1
@@ -319,7 +398,13 @@ namespace Mod.UpSm
                     else { ChatPopup.currChatPopup = null; ChatPopup.serverChatPopUp = null; Char.isLockKey = false; }
                 }
             }
-            if (!combat.HasPendingZoneSwitch && GameCanvas.panel != null && GameCanvas.panel.isShow && GameCanvas.panel.type == 3)
+            if (GameCanvas.currentDialog == GameCanvas.msgdlg && GameCanvas.msgdlg?.info != null
+                && UpSmCombatHelper.ShouldAutoDismissInGameOkDialogPure(
+                    GameCanvas.msgdlg.left != null, GameCanvas.msgdlg.right != null,
+                    GameCanvas.msgdlg.center != null && GameCanvas.msgdlg.center.idAction == 8882,
+                    GameCanvas.msgdlg.isWait, string.Join(" ", GameCanvas.msgdlg.info)))
+                GameCanvas.msgdlg.center.performAction();
+            if (!combat.HasPendingZoneSwitch && combat.ConsumeBotZonePanelClose(nowMs) && GameCanvas.panel != null && GameCanvas.panel.isShow && GameCanvas.panel.type == 3)
                 GameCanvas.panel.hide();
 
             if (quest.RunForcedGiftcodeIfRequested(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
@@ -332,27 +417,64 @@ namespace Mod.UpSm
                 if (MapRouter.Instance.IsBusy) MapRouter.Instance.Cancel();
             }
             buffFlag.AbortTimedOutTravelIfNeeded(nowMs, msg => bridge.SendEvent("quest_info", msg));
+            charm.AbortTimedOutTravelIfNeeded(nowMs, msg => bridge.SendEvent("quest_info", msg));
+            skillLearn.AbortTimedOutTravelIfNeeded(nowMs, msg => bridge.SendEvent("quest_info", msg));
+            shopGear.AbortTimedOutTravelIfNeeded(nowMs, msg => bridge.SendEvent("quest_info", msg));
+            combat.AbortTimedOutSellTravelIfNeeded(nowMs);
             if (MapRouter.Instance.IsBusy)
             {
+                if (challenge.IsActive) combat.ResetNoExpTimer(nowMs);
+                if (!MapRouter.Instance.IsCurrentStepNpcMenu && GameCanvas.menu != null && GameCanvas.menu.showMenu)
+                    GameOps.CloseMenu();
                 if (GameCanvas.menu == null || !GameCanvas.menu.showMenu) quest.TryDismissBlockingPopup(nowMs);
+                int stuckNavSec = MapRouter.Instance.GetStuckTravelSec(nowMs);
+                if (UpSmCombatHelper.ShouldRestartTravelStuckPure(TileMap.isTrainingMap(), GameScr.instance?.mobCapcha != null, stuckNavSec, combat.GetLastExpSec(nowMs), profile.NoExpRestartSec))
+                {
+                    bridge?.SendEvent("stuck", $"Kẹt di chuyển {stuckNavSec}s tại map {TileMap.mapID} -> {MapRouter.Instance.TargetMapId} ({me.cx},{me.cy}) -> thoát tab mở lại");
+                    hostRef?.RequestQuit();
+                    return;
+                }
                 SetState("TRAVEL", MapRouter.Instance.StateLabel);
                 MaybeSendTelemetry(nowMs);
                 return;
             }
-            if (combat.HandleStoreAndSell(me, profile, nowMs, SetState, bridge)) { MaybeSendTelemetry(nowMs); return; }
-            if (buffFlag.HandleAutoBuyTDLT(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            bool eventBusy = quest.WasFightingQuestBoss || clanCreate.AutoCreateActive || daily.IsPvpActive || challenge.IsActive;
+            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy && !shopGear.IsBusy
+                && combat.HandleStoreAndSell(me, profile, nowMs, SetState, bridge))
+            { MaybeSendTelemetry(nowMs); return; }
+            if (!eventBusy && !skillLearn.IsBusy && !charm.IsBuySessionActive && !shopGear.IsBusy && buffFlag.HandleAutoBuyTDLT(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            { MaybeSendTelemetry(nowMs); return; }
+            if (!eventBusy && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.TryOpportunisticFreeCharm(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            { MaybeSendTelemetry(nowMs); return; }
+            if (!eventBusy && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.HandleAutoBuyCharm(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), survival))
+            { MaybeSendTelemetry(nowMs); return; }
+            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !shopGear.IsBusy
+                && skillLearn.TickLearnSkills(me, profile, survival, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
+            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy
+                && shopGear.Tick(me, profile, quest.HoldArmorOffForPayPay, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
+
+            if (clanCreate.TickFounder(me, profile, clanCoord.IsClonePipelineActive, nowMs, bridge, clanCoord, SetState))
+            { MaybeSendTelemetry(nowMs); return; }
+            bool holdQuestForGroup = groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(me), me.cPower, me.clan != null);
+            if (!quest.WasFightingQuestBoss && !challenge.IsActive && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, holdQuestForGroup || quest.ShouldRunQuestNow(me, profile, targetTaskOverride)))
             { MaybeSendTelemetry(nowMs); return; }
 
-            if (quest.ShouldRunQuestNow(me, profile, targetTaskOverride))
+            if (!holdQuestForGroup && !quest.WasFightingQuestBoss && challenge.TickHunter(me, profile, nowMs, bridge, SetState))
+            { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
+            if (!holdQuestForGroup && quest.ShouldRunQuestNow(me, profile, targetTaskOverride))
             {
                 if (quest.RunQuestStep(me, profile, survival, nowMs, mapEnteredAtMs, SetState,
                     msg => bridge.SendEvent("quest_info", msg), () => combat.RequestZoneSwitch(-1), out bool wantCombat))
                 {
                     if (wantCombat)
                     {
-                        if (combat.HandleZoneManagement(me, profile, survival, overrideZoneMode, overrideZoneId, nowMs, SetState, hostRef, bridge))
+                        if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned))
                         { MaybeSendTelemetry(nowMs); return; }
-                        combat.TickCombat(me, profile, quest, nowMs, SetState, "Làm " + UpSmQuest.GetCurrentTaskTitle(me));
+                        groupDrop.TickAutoDrop(me, profile, nowMs);
+                        groupDrop.TickSatellite(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg), combat.HasPendingZoneSwitch);
+                        combat.TickCombat(me, profile, quest, nowMs, SetState, "Làm " + UpSmQuest.GetCurrentTaskTitle(me), hasThuHut: charm.IsCharmActive(219, UpSmCharm.NowUnixMs()));
                     }
                     else if (!MapRouter.Instance.IsBusy && quest.StepEnteredAtMs > 0
                         && GameScr.instance?.mobCapcha == null
@@ -371,23 +493,13 @@ namespace Mod.UpSm
             if (TileMap.mapID != grindMap)
             { MapRouter.Instance.GoTo(grindMap); SetState("TRAVEL", $"Đi bãi train map {grindMap}"); MaybeSendTelemetry(nowMs); return; }
 
-            if (combat.HandleZoneManagement(me, profile, survival, overrideZoneMode, overrideZoneId, nowMs, SetState, hostRef, bridge))
+            if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned))
             { MaybeSendTelemetry(nowMs); return; }
 
-            combat.TickCombat(me, profile, quest, nowMs, SetState);
+            groupDrop.TickAutoDrop(me, profile, nowMs);
+            groupDrop.TickSatellite(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg), combat.HasPendingZoneSwitch);
+            combat.TickCombat(me, profile, quest, nowMs, SetState, hasThuHut: charm.IsCharmActive(219, UpSmCharm.NowUnixMs()));
             MaybeSendTelemetry(nowMs);
-        }
-
-        private int ResolveTargetGrindMap(Char me)
-        {
-            int curTask = UpSmQuest.GetCurrentTaskId(me);
-            if (overrideMapId >= 0 && !survival.IsMapLocked(overrideMapId, curTask)) return overrideMapId;
-            if (!profile.DynamicPowerMap)
-            {
-                int def = me.cgender == 1 ? profile.DefaultMapNM : (me.cgender == 2 ? profile.DefaultMapXD : profile.DefaultMapTD);
-                if (def >= 0 && !survival.IsMapLocked(def, curTask)) return def;
-            }
-            return UpSmSurvival.SelectDynamicPowerMap(me.cgender, me.cPower, curTask, survival.MapTierPenalty, m => survival.IsMapLocked(m, curTask));
         }
 
         private void HandleServerCmd(UpSmInboundCmd cmd, long nowMs)
@@ -397,9 +509,15 @@ namespace Mod.UpSm
                 case "profile_update":
                     if (!string.IsNullOrWhiteSpace(cmd.RawDataJson))
                     {
+                        Char curMe = GameOps.Me;
+                        bool prevHold = curMe != null && groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(curMe), curMe.cPower, curMe.clan != null);
                         profile = UpSmProfile.ParseFromJson(cmd.RawDataJson);
                         ApplyProfileSettings();
                         quest.ResetForProfile();
+                        charm.OnProfileChanged(profile);
+                        shopGear.OnProfileChanged(profile);
+                        if (!profile.AutoSkill3) skill3.AbortCharge(curMe);
+                        CancelQuestTravelIfHoldActivated(prevHold, curMe);
                         milestoneSent = false;
                         pendingExitAtMs = 0;
                     }
@@ -428,7 +546,7 @@ namespace Mod.UpSm
                         ReadIntField(cmd.RawDataJson, "clan_id", 0),
                         ReadStringField(cmd.RawDataJson, "clan_name"),
                         ReadStringField(cmd.RawDataJson, "mode"));
-                    milestoneSent = false;
+                    MapRouter.Instance.Cancel(); milestoneSent = false;
                     pendingExitAtMs = 0;
                     break;
                 case "clan_pipeline_sync":
@@ -442,8 +560,89 @@ namespace Mod.UpSm
                 case "clan_leader_config":
                     clanCoord.ApplyLeaderConfig(
                         ReadBoolField(cmd.RawDataJson, "accept_all", false),
-                        ReadStringArrayField(cmd.RawDataJson, "allowed_chars"));
+                        ReadStringArrayField(cmd.RawDataJson, "allowed_chars"),
+                        ReadBoolField(cmd.RawDataJson, "promote", false));
                     break;
+                case "clan_create_assign":
+                    clanCreate.ApplyCreateAssign(
+                        ReadStringField(cmd.RawDataJson, "method", "gold_mule"),
+                        ReadLongField(cmd.RawDataJson, "gold_need", 10_000L),
+                        ReadStringField(cmd.RawDataJson, "name_prefix", ""),
+                        ReadBoolField(cmd.RawDataJson, "sll_pipeline", true),
+                        ReadIntField(cmd.RawDataJson, "daily_level", 0),
+                        ReadBoolField(cmd.RawDataJson, "daily_do_mob", true),
+                        ReadBoolField(cmd.RawDataJson, "daily_do_gold", false),
+                        ReadBoolField(cmd.RawDataJson, "daily_do_kill", true),
+                        ReadBoolField(cmd.RawDataJson, "daily_do_thief", false),
+                        ReadBoolField(cmd.RawDataJson, "squad_leader", false));
+                    MapRouter.Instance.Cancel(); milestoneSent = false;
+                    break;
+                case "clan_create_clear": clanCreate.ClearCreateAssign(); break;
+                case "clan_leader_release": clanCoord.ReleaseAutoLeader(); milestoneSent = false; break;
+                case "gold_pump_assign":
+                    MapRouter.Instance.Cancel();
+                    if (ReadStringField(cmd.RawDataJson, "role") == "mule")
+                        clanCreate.ApplyGoldPumpAssignMule(
+                            ReadStringField(cmd.RawDataJson, "receiver_id"),
+                            ReadStringField(cmd.RawDataJson, "receiver_char"),
+                            ReadIntField(cmd.RawDataJson, "spot_map", -1),
+                            ReadIntField(cmd.RawDataJson, "spot_zone", -1),
+                            ReadStringArrayField(cmd.RawDataJson, "allowed_chars"));
+                    else
+                        clanCreate.ApplyGoldPumpAssignReceiver(
+                            ReadIntField(cmd.RawDataJson, "spot_map", -1),
+                            ReadIntField(cmd.RawDataJson, "spot_zone", -1),
+                            ReadLongField(cmd.RawDataJson, "gold_need", 10_000L));
+                    break;
+                case "gold_receiver_ready":
+                    clanCreate.ApplyGoldReceiverReady(
+                        ReadStringField(cmd.RawDataJson, "receiver_id"),
+                        ReadStringField(cmd.RawDataJson, "receiver_char"));
+                    break;
+                case "gold_pump_dropped":
+                    clanCreate.ApplyGoldPumpDropped(
+                        ReadIntField(cmd.RawDataJson, "spot_map", -1),
+                        ReadIntField(cmd.RawDataJson, "spot_zone", -1),
+                        ReadIntField(cmd.RawDataJson, "drop_x", 0),
+                        ReadIntField(cmd.RawDataJson, "drop_y", 0));
+                    break;
+                case "gold_pump_ack":
+                    clanCreate.ApplyGoldPumpAck();
+                    break;
+                case "pvp_sparring_assign":
+                    MapRouter.Instance.Cancel();
+                    daily.ApplyPvpSparring(
+                        ReadStringField(cmd.RawDataJson, "role"),
+                        ReadIntField(cmd.RawDataJson, "map_id", -1),
+                        ReadIntField(cmd.RawDataJson, "zone_id", -1),
+                        ReadStringArrayField(cmd.RawDataJson, "target_chars"));
+                    break;
+                case "pvp_sparring_clear":
+                    daily.ClearPvpSparring();
+                    break;
+                case "charm_sync":
+                    charm.ApplySyncedExpiries(ReadIntLongMapField(cmd.RawDataJson, "expiries"), UpSmCharm.NowUnixMs());
+                    break;
+                case "skill_learn_sync":
+                    skillLearn.ApplySyncedLearnState(ReadLongField(cmd.RawDataJson, "ready_at", 0L), ReadStringField(cmd.RawDataJson, "label"), ReadIntField(cmd.RawDataJson, "master_map", -1), ReadIntField(cmd.RawDataJson, "master_npc", -1));
+                    break;
+                case "group_farm_sync":
+                {
+                    bool prevHold = groupDrop.HoldQuest;
+                    groupDrop.ApplyGroupFarmSync(
+                        ReadBoolField(cmd.RawDataJson, "enabled", false),
+                        ReadIntField(cmd.RawDataJson, "map_id", -1),
+                        ReadIntField(cmd.RawDataJson, "zone_id", -1),
+                        ReadBoolField(cmd.RawDataJson, "sat_turn", false),
+                        ReadIntField(cmd.RawDataJson, "sat_item_id", UpSmGroupAndDrop.SatTriTue),
+                        ReadIntField(cmd.RawDataJson, "sat_target", 3),
+                        ReadBoolField(cmd.RawDataJson, "hold_quest", false),
+                        ReadBoolField(cmd.RawDataJson, "zone_pinned", false));
+                    CancelQuestTravelIfHoldActivated(prevHold, GameOps.Me);
+                    break;
+                }
+                case "challenge_assign":
+                case "challenge_clear": challenge.HandleServerCommand(cmd.Cmd, cmd.RawDataJson); break;
                 case "pause": ModHost.SetPaused(true); break;
                 case "resume": ModHost.SetPaused(false); break;
                 case "set_black_screen":
@@ -483,15 +682,13 @@ namespace Mod.UpSm
                 case "reset_milestone": milestoneSent = false; pendingExitAtMs = 0; break;
                 case "trim_memory": GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, false); break;
                 case "captcha_answer":
-                    string ans = ReadStringField(cmd.RawDataJson, "answer");
-                    if (!string.IsNullOrWhiteSpace(ans)) CaptchaSender.Instance.EnqueueAnswer(ans, requireActiveCaptcha: true);
+                    HandleCaptchaAnswerCmd(cmd.RawDataJson, nowMs);
                     break;
                 case "exit": hostRef?.RequestQuit(); break;
             }
         }
 
-        internal static void ApplyBlackScreenMode(bool enabled)
-            => EcoRender.Apply(enabled ? EcoMode.Blackout : EcoMode.Full);
+        internal static void ApplyBlackScreenMode(bool enabled) => EcoRender.Apply(enabled ? EcoMode.Blackout : EcoMode.Full);
 
         private void ApplyProfileSettings()
         {
@@ -504,29 +701,10 @@ namespace Mod.UpSm
             EcoRender.ShowMobsOverride = profile.ShowMobGraphics;
             EcoRender.ShowCharsOverride = profile.ShowCharGraphics;
             blackScreenActive = profile.HeadlessMode || profile.BlackScreenVPS;
-            if (blackScreenActive)
-                ApplyBlackScreenMode(true);
-            else if (ModConfig.InitialEcoMode != EcoMode.Full)
-                EcoRender.Apply(ModConfig.InitialEcoMode);
-            else if (ModConfig.ManagedMode)
-                EcoRender.Apply(EcoMode.Lite);
-            else
-                ApplyBlackScreenMode(false);
-        }
-
-        internal static string FormatPreWorldSessionStatus(SessionPhase phase, long remainSec, string reason)
-        {
-            string r = string.IsNullOrWhiteSpace(reason) ? "" : $" ({reason})";
-            return phase switch
-            {
-                SessionPhase.Cooldown => remainSec > 0 ? $"Chờ cooldown đăng nhập ({remainSec}s){r}" : $"Hết cooldown đăng nhập{r}",
-                SessionPhase.Backoff => remainSec > 0 ? $"Thử kết nối lại sau {remainSec}s{r}" : $"Đang kết nối lại{r}",
-                SessionPhase.Maintenance => remainSec > 0 ? $"Server bảo trì — thử lại sau {remainSec}s" : "Đang kiểm tra lại server...",
-                SessionPhase.Authenticating => "Đang đăng nhập server...",
-                SessionPhase.Fatal => string.IsNullOrWhiteSpace(reason) ? "Lỗi đăng nhập nghiêm trọng" : reason,
-                SessionPhase.CreateChar => "Đang tạo nhân vật / khai báo 18+...",
-                _ => "Đang kết nối server..."
-            };
+            if (blackScreenActive) ApplyBlackScreenMode(true);
+            else if (ModConfig.InitialEcoMode != EcoMode.Full) EcoRender.Apply(ModConfig.InitialEcoMode);
+            else if (ModConfig.ManagedMode) EcoRender.Apply(EcoMode.Lite);
+            else ApplyBlackScreenMode(false);
         }
 
         private void SyncPreWorldSessionStatus(long nowMs, bool onCreateOrRegisterScreen)
@@ -567,6 +745,8 @@ namespace Mod.UpSm
 
         private bool HandleMilestoneCompletion(Char me, long nowMs)
         {
+            if (clanCreate.AutoCreateActive || clanCreate.ShouldActivateProfileAutoCreate(me, profile, clanCoord.IsClonePipelineActive))
+                return false;
             if (clanCoord.IsClonePipelineActive && !clanCoord.IsClonePipelineDone(me))
                 return false;
             string sub = UpSmQuestCatalog.GetCurrentSubNameLower(me);
@@ -595,85 +775,6 @@ namespace Mod.UpSm
             if (pendingExitAtMs == 0) pendingExitAtMs = nowMs + 750L;
             if (nowMs >= pendingExitAtMs) hostRef?.RequestQuit();
             return true;
-        }
-
-        private void SamplePowerRate(Char me, long nowMs)
-        {
-            if (me.cPower <= 0) return;
-            if (sessionStartAtMs == 0 || sessionStartPower <= 0 || me.cPower < sessionStartPower)
-            { sessionStartAtMs = nowMs; sessionStartPower = me.cPower; return; }
-            long elapsed = nowMs - sessionStartAtMs;
-            if (elapsed >= 10000L && me.cPower > sessionStartPower)
-                cachedPowerPerMin = (me.cPower - sessionStartPower) * 60000L / elapsed;
-        }
-
-        private void MaybeSendTelemetry(long nowMs)
-        {
-            if (nowMs - lastTelemetryAtMs < 1500L) return;
-            PushTelemetryNow(nowMs);
-        }
-
-        private void PushTelemetryNow(long nowMs)
-        {
-            lastTelemetryAtMs = nowMs;
-            UpSmTelemetry.Push(bridge, profile, combat, nowMs, cachedPowerPerMin, milestoneSent, blackScreenActive, fsmState, statusText,
-                knownSkhCounts, skhTrackerInit, init => skhTrackerInit = init, targetTaskOverride, targetPowerOverride);
-        }
-
-        private void SetState(string state, string text)
-        {
-            fsmState = state ?? "IDLE";
-            statusText = text ?? "";
-            ModHost.HudStatus = $"[{fsmState}] {statusText}";
-        }
-
-        private static bool ReadBoolField(string json, string key, bool def)
-        {
-            if (string.IsNullOrWhiteSpace(json)) return def;
-            try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v)) return v.ValueKind == JsonValueKind.True || (v.ValueKind == JsonValueKind.False ? false : def); }
-            catch { }
-            return def;
-        }
-
-        private static int ReadIntField(string json, string key, int def)
-        {
-            if (string.IsNullOrWhiteSpace(json)) return def;
-            try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)) return n; }
-            catch { }
-            return def;
-        }
-
-        private static long ReadLongField(string json, string key, long def)
-        {
-            if (string.IsNullOrWhiteSpace(json)) return def;
-            try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long n)) return n; }
-            catch { }
-            return def;
-        }
-
-        private static List<string> ReadStringArrayField(string json, string key)
-        {
-            var list = new List<string>();
-            if (string.IsNullOrWhiteSpace(json)) return list;
-            try
-            {
-                using JsonDocument d = JsonDocument.Parse(json);
-                if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (JsonElement it in v.EnumerateArray())
-                        if (it.ValueKind == JsonValueKind.String) list.Add(it.GetString() ?? "");
-                }
-            }
-            catch { }
-            return list;
-        }
-
-        private static string ReadStringField(string json, string key, string def = "")
-        {
-            if (string.IsNullOrWhiteSpace(json)) return def;
-            try { using JsonDocument d = JsonDocument.Parse(json); if (d.RootElement.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.String) return v.GetString() ?? def; }
-            catch { }
-            return def;
         }
     }
 }

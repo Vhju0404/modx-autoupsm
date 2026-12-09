@@ -81,6 +81,16 @@ type Manager struct {
 	leaderCloseGen     map[string]uint64
 	leaderIDs          map[string]bool
 	lastClanAssignAt   map[string]int64
+	activeAutoCreators map[string]int64
+	goldPumpSessions   map[string]*goldPumpSession
+	pvpKillSessions    map[string]*pvpKillSession
+	squadClans         map[string]*squadClanState
+	squadActiveFounder map[string]string
+	dailyExhaustedDay  map[string]string
+	groupFarms         map[string]*groupFarmState
+	groupFarmLastSig   map[string]string
+	challengeSessions  map[string]*challengeSession
+	challengeDummies   map[string]*ephemChallengeDummy
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -116,6 +126,13 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 		leaderCloseGen:      make(map[string]uint64),
 		leaderIDs:           make(map[string]bool),
 		lastClanAssignAt:    make(map[string]int64),
+		activeAutoCreators:  make(map[string]int64),
+		goldPumpSessions:    make(map[string]*goldPumpSession),
+		pvpKillSessions:     make(map[string]*pvpKillSession),
+		groupFarms:          make(map[string]*groupFarmState),
+		groupFarmLastSig:    make(map[string]string),
+		challengeSessions:   make(map[string]*challengeSession),
+		challengeDummies:    make(map[string]*ephemChallengeDummy),
 		logs:                make([]model.LogEntry, 0, maxLogEntries),
 		onStateChanged: onStateChanged,
 		ctx:            ctx,
@@ -265,6 +282,7 @@ func (m *Manager) handleSwarmAccountExit(accountID, reason string) {
 	}
 	m.mu.Unlock()
 	m.onClanClientDisconnect(accountID)
+	m.onChallengeClientDisconnect(accountID)
 	m.notifyUI()
 }
 
@@ -758,7 +776,7 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	nowPre := model.NowUnixMs()
 	delete(m.fatalErrors, accountID)
 	m.desiredRunning[accountID] = true
-	if acc.AccountRole == "clan_leader" {
+	if isAuxRole(acc.AccountRole) {
 		m.leaderIDs[accountID] = true
 	} else {
 		delete(m.leaderIDs, accountID)
@@ -814,7 +832,7 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	sv, _ := m.store.GetServerByID(acc.ServerID)
 	prof, _ := m.store.GetProfileByID(acc.ProfileID)
 	headless := prof.HeadlessMode
-	if acc.AccountRole == "clan_leader" && modeOverride == "" {
+	if isAuxRole(acc.AccountRole) && modeOverride == "" {
 		headless = m.store.GetClanConfig().LeaderHeadless
 	}
 	if modeOverride == "headless" {
@@ -1355,6 +1373,7 @@ func (m *Manager) StopAllTabs() {
 }
 
 func (m *Manager) stopAllTabsInternal(reason string, keepDesired bool) {
+	m.stopAllChallengeDummies()
 	m.mu.RLock()
 	ids := make([]string, 0, len(m.runtimes))
 	for id, rt := range m.runtimes {
@@ -1530,6 +1549,10 @@ func (m *Manager) PushProfileUpdate(prof model.FarmProfile) {
 		m.notifyUI()
 		m.triggerAutoArrange(250 * time.Millisecond)
 	}
+	m.mu.Lock()
+	m.resetAllGroupFarmSyncLocked()
+	m.mu.Unlock()
+	m.tickGroupFarm()
 	m.addLog("INFO", "SYSTEM", fmt.Sprintf("Đã đồng bộ live Profile '%s' xuống các tab đang chạy", prof.Name))
 }
 
@@ -1854,7 +1877,7 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 	var totalRate int64
 	pctSum := 0
 	for _, r := range rows {
-		if r.Account.AccountRole == "clan_leader" {
+		if isAuxRole(r.Account.AccountRole) {
 			continue
 		}
 		cloneTotal++
@@ -1971,6 +1994,9 @@ func (m *Manager) TestTelegram() error {
 // --- Socket Handlers ---
 
 func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
+	if m.handleChallengeDummyHello(accountID, username, pid, sig) {
+		return
+	}
 	acc, exists := m.store.GetAccountByID(accountID)
 	if exists && m.tryCommitPendingRegOnHello(accountID, username) {
 		acc, exists = m.store.GetAccountByID(accountID)
@@ -2076,6 +2102,12 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 		}
 	}
 	m.onClanClientHello(acc)
+	m.sendCharmSyncOnHello(acc)
+	m.sendSkillLearnSyncOnHello(acc)
+	m.mu.Lock()
+	m.resetGroupFarmSyncForAccountLocked(accountID)
+	m.mu.Unlock()
+	m.tickGroupFarm()
 	m.addLog("INFO", acc.Username, "Client đã kết nối Socket NDJSON")
 	m.notifyUI()
 }
@@ -2159,6 +2191,9 @@ func (m *Manager) SetPrivacyMode(on bool) {
 }
 
 func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload) {
+	if m.handleChallengeDummyTelemetry(accountID, t) {
+		return
+	}
 	if _, exists := m.store.GetAccountByID(accountID); !exists {
 		_ = m.hub.SendTo(accountID, protocol.ServerCmd{Cmd: "exit"})
 		m.hub.Disconnect(accountID)
@@ -2229,12 +2264,26 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.ProgressPct = t.ProgressPct
 	rt.PowerPerMin = t.PowerPerMin
 	rt.HasClan = t.HasClan
+	rt.ClanID = t.ClanID
 	rt.ClanName = t.ClanName
+	rt.ClanCurr = t.ClanCurr
+	rt.ClanMax = t.ClanMax
+	rt.ClanRole = t.ClanRole
 	rt.Gold = t.Gold
 	rt.Gem = t.Gem
 	rt.GemLock = t.GemLock
 	rt.TDLTMinutes = t.TDLTMinutes
 	rt.HasTDLTActive = t.HasTDLTActive
+	if t.CharmSummary != "" || len(t.CharmExpiries) > 0 {
+		rt.CharmSummary = t.CharmSummary
+		rt.CharmExpiries = t.CharmExpiries
+	} else {
+		rt.CharmSummary = ""
+	}
+	rt.SkillLearnReadyAt = t.SkillLearnReadyAt
+	rt.SkillLearnLabel = t.SkillLearnLabel
+	rt.SkillLearnMasterMap = t.SkillLearnMasterMap
+	rt.SkillLearnMasterNpc = t.SkillLearnMasterNpc
 	rt.CFlag = t.CFlag
 	rt.HasLuckyGrass = t.HasLuckyGrass
 	rt.IsNewMember = t.IsNewMember
@@ -2248,6 +2297,8 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.BagMax = t.BagMax
 	rt.BoxUsed = t.BoxUsed
 	rt.BoxMax = t.BoxMax
+	rt.SatBagCount = t.SatBagCount
+	rt.SatMapCount = t.SatMapCount
 	rt.FSMState = t.FSMState
 	rt.StatusText = t.StatusText
 	rt.Paused = t.Paused
@@ -2265,6 +2316,12 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.SKHCount = skhCount
 	rt.StarCount = starCount
 	rt.LastHeartbeat = model.NowUnixMs()
+	if len(t.CharmExpiries) > 0 {
+		go m.persistCharmExpiriesIfChanged(accountID, t.CharmExpiries)
+	}
+	if t.FSMState != "LOGIN" && t.FSMState != "IDLE" && t.CharName != "" {
+		go m.persistSkillLearnIfChanged(accountID, t.SkillLearnReadyAt, t.SkillLearnLabel, t.SkillLearnMasterMap, t.SkillLearnMasterNpc)
+	}
 	if prevState != t.FSMState || prevStatus != t.StatusText || prevMap != t.MapName || prevPriv != t.InPrivateMap {
 		locTag := t.MapName
 		if t.InPrivateMap {
@@ -2312,6 +2369,9 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 }
 
 func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
+	if m.handleChallengeDummyEvent(accountID, e) {
+		return
+	}
 	acc, hasAcc := m.store.GetAccountByID(accountID)
 	if !hasAcc {
 		_ = m.hub.SendTo(accountID, protocol.ServerCmd{Cmd: "exit"})
@@ -2489,6 +2549,8 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		appendAccHistoryLocked(m.getOrCreateRuntimeLocked(accountID), "[STUCK] "+e.Message)
 		m.mu.Unlock()
 		m.addLog("WARN", uname, "Chống kẹt: "+e.Message)
+	case "boss_zone":
+		m.handleGroupBossZoneEvent(accountID, e.Message)
 	case "login_status":
 		m.mu.Lock()
 		rt := m.getOrCreateRuntimeLocked(accountID)
@@ -2628,6 +2690,10 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 	case "user_registered":
 		m.handleUserRegisteredEvent(accountID, e.Message)
 	default:
+		if m.handleChallengeEvent(acc, e) {
+			m.notifyUI()
+			return
+		}
 		if m.handleClanEvent(acc, e) {
 			m.notifyUI()
 			return
@@ -2681,6 +2747,7 @@ func (m *Manager) handleDisconnect(accountID string) {
 	}
 	m.mu.Unlock()
 	m.onClanClientDisconnect(accountID)
+	m.onChallengeClientDisconnect(accountID)
 	m.notifyUI()
 	if stoppedVisible {
 		m.triggerAutoArrange(250 * time.Millisecond)
@@ -2794,14 +2861,14 @@ func (m *Manager) spreadCrowdedOwnZones(nowTime time.Time, nowMs int64) {
 		if rt.FSMState != "FARM" && rt.FSMState != "QUEST" {
 			continue
 		}
-		if rt.ZoneID < 0 || isExemptZoneSpreadMap(rt.MapID) || nowMs-rt.StartedAt < 18000 {
+		if rt.ZoneID < 0 || isExemptZoneSpreadMap(rt.MapID) || m.isChallengeParticipantLocked(id) || nowMs-rt.StartedAt < 18000 {
 			continue
 		}
 		acc, ok := accMap[id]
 		if !ok || acc.ZoneMode == "fixed" {
 			continue
 		}
-		if prof, okP := m.store.GetProfileByID(acc.ProfileID); okP && acc.ZoneMode == "profile" && prof.ZoneStrategy == "fixed" {
+		if prof, okP := m.store.GetProfileByID(acc.ProfileID); okP && (prof.GroupFarmEnabled || (acc.ZoneMode == "profile" && prof.ZoneStrategy == "fixed")) {
 			continue
 		}
 		k := zoneKey{serverID: acc.ServerID, mapID: rt.MapID, zoneID: rt.ZoneID}
@@ -3194,7 +3261,8 @@ func (m *Manager) tickSupervisor() {
 		m.triggerServerMaintenanceProbeAsync("Tab mất kết nối / quá hạn khởi động")
 	}
 
-	// Điều phối tách khu thông minh giữa các clone nội bộ (tối đa 3 clone chung 1 khu trên cùng Server + Map)
+	// Điều phối Up cùng nhau (gom 1 khu + luân phiên cắm Vệ tinh theo danh sách) & giãn khu solo
+	m.tickGroupFarm()
 	m.spreadCrowdedOwnZones(nowTime, now)
 
 	// 2.5. Watchdog 24/7 Auto-Reopen: mọi tab người dùng đã bấm Chạy mà bị tắt/lag/crash sẽ TỰ ĐỘNG MỞ LẠI!
@@ -3342,7 +3410,7 @@ func (m *Manager) tickSupervisor() {
 		if len(toLaunch) >= freeSlots {
 			break
 		}
-		if acc.Done || acc.AccountRole == "clan_leader" {
+		if acc.Done || isAuxRole(acc.AccountRole) {
 			continue
 		}
 		m.mu.RLock()

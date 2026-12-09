@@ -1,9 +1,16 @@
+use crate::bot::charm::CharmEngine;
 use crate::bot::clan::ClanCoordinator;
+use crate::bot::clan_bean::ClanBeanEngine;
+use crate::bot::clan_create::ClanCreateEngine;
 use crate::bot::combat::{effective_no_exp_restart_sec, should_run_zone_watchdog, CombatEngine};
-use crate::bot::potential::{choose_next_stat, compute_potential_batch, tick_auto_equip};
+use crate::bot::daily::DailyEngine;
+use crate::bot::group_drop::GroupDropEngine;
+use crate::bot::potential::{choose_next_stat, compute_potential_batch, tick_auto_equip, PotentialPending};
 use crate::bot::profile::{evaluate_milestone_with_overrides, is_clan_quest_reached, FarmProfile};
 use crate::bot::quest::{should_restart_stalled_quest_step, QuestEngine};
 use crate::bot::quest_catalog::task_title;
+use crate::bot::skill3::Skill3Engine;
+use crate::bot::skill_learn::SkillLearnEngine;
 use crate::bot::survival::SurvivalEngine;
 use crate::proto::codec::Packet;
 use crate::proto::tx;
@@ -35,6 +42,15 @@ pub struct BotFsm {
     pub paused: bool,
 
     pub clan: ClanCoordinator,
+    pub clan_create: ClanCreateEngine,
+    pub daily: DailyEngine,
+    pub challenge: crate::bot::challenge::ChallengeEngine,
+    pub charm: CharmEngine,
+    pub skill3: Skill3Engine,
+    pub skill_learn: SkillLearnEngine,
+    pub shop_gear: crate::bot::shop_gear::ShopGearEngine,
+    pub group_drop: GroupDropEngine,
+    pub clan_bean: ClanBeanEngine,
     pub survival: SurvivalEngine,
     pub quest: QuestEngine,
     pub combat: CombatEngine,
@@ -46,6 +62,9 @@ pub struct BotFsm {
     pub last_task_sig: String,
     pub last_pot_ms: i64,
     pub pot_backoff_until_ms: i64,
+    pub pot_pending: PotentialPending,
+    pub captcha_active_since_ms: i64,
+    pub captcha_clear_hold_until_ms: i64,
     pub last_equip_ms: i64,
     pub session_start_power: i64,
     pub session_start_ms: i64,
@@ -56,6 +75,10 @@ impl BotFsm {
     pub fn new(profile: FarmProfile) -> Self {
         let zm = profile.zone_strategy.clone();
         let zid = profile.fixed_zone_id as i8;
+        let mut charm = CharmEngine::default();
+        charm.on_profile_changed(&profile);
+        let mut shop_gear = crate::bot::shop_gear::ShopGearEngine::default();
+        shop_gear.on_profile_changed(&profile);
         Self {
             profile,
             override_map_id: None,
@@ -65,6 +88,15 @@ impl BotFsm {
             target_power_override: 0,
             paused: false,
             clan: ClanCoordinator::default(),
+            clan_create: ClanCreateEngine::default(),
+            daily: DailyEngine::default(),
+            challenge: crate::bot::challenge::ChallengeEngine::default(),
+            charm,
+            skill3: Skill3Engine::default(),
+            skill_learn: SkillLearnEngine::default(),
+            shop_gear,
+            group_drop: GroupDropEngine::new(),
+            clan_bean: ClanBeanEngine::default(),
             survival: SurvivalEngine::default(),
             quest: QuestEngine::default(),
             combat: CombatEngine::default(),
@@ -75,6 +107,9 @@ impl BotFsm {
             last_task_sig: String::new(),
             last_pot_ms: 0,
             pot_backoff_until_ms: 0,
+            pot_pending: PotentialPending { stat: -1, prev_val: 0, prev_tn: 0, sent_at_ms: 0 },
+            captcha_active_since_ms: 0,
+            captcha_clear_hold_until_ms: 0,
             last_equip_ms: 0,
             session_start_power: -1,
             session_start_ms: 0,
@@ -98,6 +133,13 @@ impl BotFsm {
 
     pub fn on_reconnect(&mut self) {
         self.clan.on_reconnect();
+        self.pot_pending.clear();
+        self.captcha_active_since_ms = 0;
+        self.captcha_clear_hold_until_ms = 0;
+        self.charm.on_disconnected();
+        self.skill3.on_reconnect();
+        self.skill_learn.on_reconnect();
+        self.shop_gear.on_reconnect();
         self.nav.cancel();
         self.combat.last_exp_ms = 0;
         self.combat.pending_zone = None;
@@ -138,22 +180,47 @@ impl BotFsm {
         }
         let f = fold_vi(text);
         if f.contains("canitnhat") && f.contains("tiemnang") {
-            self.pot_backoff_until_ms = now_ms + 4000;
+            self.pot_pending.clear();
+            self.pot_backoff_until_ms = now_ms + 10_000;
         }
         if f.contains("khongthevao") || f.contains("chuahoanthanhnhiemvu") || f.contains("chuatheden") {
+            let cur_task = st.task.task_id as i32;
+            let unlock = cur_task + 1;
+            let goal = self.nav.target_map;
+            if goal.map(|m| (42..=44).contains(&m)).unwrap_or(false) {
+                self.charm.abort_on_locked_map(&mut self.nav, now_ms);
+            }
             if let Some(step_to) = self.nav.current_step_to_map() {
-                if Some(step_to) != self.nav.target_map {
+                if Some(step_to) != goal {
                     self.nav.penalize_current_edge(st.map_id, now_ms, 60_000);
-                    self.survival.mark_map_locked(step_to, st.task.task_id as i32 + 1);
+                    self.survival.mark_map_locked(step_to, unlock.max(crate::bot::daily_db::min_task_for_map(step_to)));
+                    if let Some(g) = goal {
+                        if !crate::bot::daily_db::is_map_accessible_for_task(g, cur_task) {
+                            self.survival.mark_map_locked(g, unlock.max(crate::bot::daily_db::min_task_for_map(g)));
+                            self.nav.cancel();
+                        }
+                    }
                 } else {
-                    self.survival.mark_map_locked(step_to, st.task.task_id as i32 + 1);
+                    self.survival.mark_map_locked(step_to, unlock.max(crate::bot::daily_db::min_task_for_map(step_to)));
+                    self.nav.cancel();
                 }
+            } else if let Some(g) = goal {
+                self.survival.mark_map_locked(g, unlock.max(crate::bot::daily_db::min_task_for_map(g)));
+                self.nav.cancel();
             }
         }
         if let Some(qmsg) = self.quest.on_server_info(text, st) {
             events.push(BotEvent::QuestInfo(qmsg));
         }
         self.clan.on_server_notice(text);
+        self.charm.on_server_notice(text);
+        self.clan_create.on_server_notice(text);
+        self.survival.on_server_notice_with_gems(text, crate::bot::survival::SurvivalEngine::available_gems(st), now_ms);
+        self.group_drop.on_server_notice(text, now_ms);
+        self.clan_bean.on_server_notice(text, now_ms);
+        self.skill_learn.on_server_notice(text, now_ms, events);
+        self.shop_gear.on_server_notice(text);
+        self.daily.on_server_notice(text, st.map_id, now_ms, events);
     }
 
     pub fn tick(
@@ -188,37 +255,86 @@ impl BotFsm {
             return (out, events);
         }
 
-        // Leader Isolation Invariant: clan_leader accounts NEVER farm/quest/move/spend
+        // Leader, Gold Mule & PvP Sparring Target Isolation Invariants
         if self.clan.is_clan_leader {
             let lmsg = self.clan.tick_leader(st, now_ms, &mut out, &mut events);
             self.set_state("CLAN_LEADER", &lmsg);
             return (out, events);
         }
+        if self.clan_create.is_gold_mule {
+            if self.nav.is_busy() {
+                let dst = self.nav.target_map.unwrap_or(st.map_id);
+                out.extend(self.nav.tick(st, graph, world, now_ms));
+                self.set_state("TRAVEL", &format!("Đi map {}", dst));
+                return (out, events);
+            }
+            let mmsg = self.clan_create.tick_gold_mule(st, world, &mut self.nav, now_ms, &mut out, &mut events);
+            if self.nav.is_busy() {
+                out.extend(self.nav.tick(st, graph, world, now_ms));
+            }
+            self.set_state("GOLD_MULE", &mmsg);
+            return (out, events);
+        }
+        if self.daily.is_sparring_target() || self.challenge.is_target_role() {
+            self.combat.last_exp_ms = now_ms;
+            if self.nav.is_busy() {
+                let dst = self.nav.target_map.unwrap_or(st.map_id);
+                out.extend(self.nav.tick(st, graph, world, now_ms));
+                self.set_state("TRAVEL", &format!("Đi map {}", dst));
+                return (out, events);
+            }
+            let pmsg = if self.challenge.is_target_role() {
+                self.challenge.tick_target(st, &mut self.quest, world, &mut self.nav, now_ms, &mut out, &mut events)
+            } else { self.daily.tick_sparring_target(st, &mut self.nav, now_ms, &mut out) };
+            if let Some(m) = pmsg {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state("PVP", &m);
+                return (out, events);
+            }
+        }
 
         // Power rate + EXP watchdog + death tracking
         self.sample_power_rate(st.power, now_ms);
         self.combat.track_exp_progress(st, now_ms);
-        if let Some(dmsg) = self.survival.track_death_and_penalty(st, now_ms, self.quest.was_fighting_quest_boss) {
+        let pvp_or_boss = self.quest.was_fighting_quest_boss || self.daily.is_pvp_active() || self.challenge.is_active();
+        if let Some(dmsg) = self.survival.track_death_and_penalty(st, now_ms, pvp_or_boss) {
             events.push(BotEvent::QuestInfo(dmsg));
         }
-        if let Some(fmsg) = self.survival.track_flag_death(st, now_ms, self.quest.was_fighting_quest_boss) {
+        if let Some(fmsg) = self.survival.track_flag_death(st, now_ms, pvp_or_boss) {
             events.push(BotEvent::QuestInfo(fmsg));
         }
 
         // Dead -> free return town
         if self.survival.try_auto_revive(st, now_ms, &mut out) {
+            self.skill3.abort_charge(st, now_ms, &mut out);
             self.set_state("DEAD", "Đang hồi sinh về nhà...");
             return (out, events);
         }
 
-        // Captcha pause
+        // Captcha pause (khóa cứng đổi khu/combat + giữ timer no-exp 55s + chờ ổn định 450ms sau khi nổ)
         if st.captcha.is_some() {
+            if self.captcha_active_since_ms == 0 {
+                self.captcha_active_since_ms = now_ms;
+            }
+            self.skill3.abort_charge(st, now_ms, &mut out);
+            if now_ms - self.captcha_active_since_ms < 55_000 {
+                self.combat.last_exp_ms = now_ms;
+            }
             self.set_state("BUFF", "Đang chờ QLTK giải Captcha...");
             return (out, events);
         }
+        if self.captcha_active_since_ms > 0 {
+            self.captcha_active_since_ms = 0;
+            self.captcha_clear_hold_until_ms = now_ms + 450;
+        }
+        if self.captcha_clear_hold_until_ms > 0 && now_ms < self.captcha_clear_hold_until_ms {
+            self.set_state("BUFF", "Captcha đã giải -> ổn định...");
+            return (out, events);
+        }
+        self.captcha_clear_hold_until_ms = 0;
 
-        // Clone Clan Pipeline coordination once NV #12 is reached
-        if self.clan.is_clone_pipeline_active() {
+        // Clone Clan Pipeline coordination once NV #12 is reached (skip when elected as SLL Auto-Creator)
+        if !self.clan_create.auto_create_active && self.clan.is_clone_pipeline_active() {
             let sub = st.task.current_sub_name().to_lowercase();
             let main = st.task.name.to_lowercase();
             if is_clan_quest_reached(st.task.task_id as i32, 12, &sub, &main) {
@@ -235,32 +351,36 @@ impl BotFsm {
             return (out, events);
         }
 
-        // Beans, home pea, Auto TDLT & Auto PK Flag
-        self.survival.try_eat_bean(st, &self.profile, world, now_ms, &mut out);
-        self.survival.try_silent_harvest_home_pea(st, &self.profile, now_ms, &mut out);
+        // Skill 3 auto-learn & hotbar attach + clan bean + TDLT / PK flag
+        self.skill3.tick_learn_and_attach(st, &self.profile, world, now_ms, &mut out, &mut events);
+        self.clan_bean.tick(st, &self.profile, world, now_ms, &mut out, &mut events);
         if let Some(tmsg) = self.survival.try_auto_use_tdlt(st, &self.profile, now_ms, &mut out) {
             events.push(BotEvent::QuestInfo(tmsg));
         }
-        if let Some(fmsg) = self.survival.try_auto_enable_flag(st, &self.profile, now_ms, &mut out) {
-            events.push(BotEvent::QuestInfo(fmsg));
+        if !self.challenge.is_active() {
+            if let Some(fmsg) = self.survival.try_auto_enable_flag(st, &self.profile, now_ms, &mut out) { events.push(BotEvent::QuestInfo(fmsg)); }
         }
 
-        // Zero-gem home recovery
-        if let Some(label) = self.survival.handle_zero_gem_home_recovery(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
-            if self.nav.is_busy() {
-                out.extend(self.nav.tick(st, graph, world, now_ms));
-            }
-            self.set_state("BUFF", label);
-            return (out, events);
-        }
-
-        // Wild boss dodge
-        if let Some((label, want_sw)) = self.survival.handle_wild_boss_dodge(st, &self.nav, now_ms, &mut out) {
+        // Wild boss dodge (aborts TTNL charge immediately; respects pinned group zone & planted satellites)
+        let (eff_zm_top, eff_zid_top, is_group_top) = self.resolve_effective_zone_config(st);
+        let group_zone_pinned = self.group_drop.is_group_zone_pinned(&self.profile);
+        let hold_pinned_zone = (is_group_top && (group_zone_pinned || crate::bot::group_drop::GroupDropEngine::count_planted_satellites_in_map(st, world) > 0))
+            || (!is_group_top && eff_zm_top == "fixed" && eff_zid_top >= 0 && st.zone_id == eff_zid_top);
+        if let Some((label, want_sw)) = self.survival.handle_wild_boss_dodge(st, &self.nav, hold_pinned_zone, now_ms, &mut out) {
+            self.skill3.abort_charge(st, now_ms, &mut out);
             if want_sw {
-                self.combat.request_zone_switch(-1);
+                if is_group_top {
+                    if eff_zid_top >= 0 && st.zone_id != eff_zid_top {
+                        self.combat.request_zone_switch(eff_zid_top);
+                    } else if !group_zone_pinned {
+                        events.push(BotEvent::Custom("boss_zone".into(), format!("{}:{}", st.map_id, st.zone_id)));
+                    }
+                } else {
+                    self.combat.request_zone_switch(-1);
+                }
             }
             if let Some(zmsg) = self.combat.process_zone_switch(
-                st, &self.profile, &mut self.survival, &self.override_zone_mode, self.override_zone_id, now_ms, &mut out
+                st, &self.profile, &mut self.survival, &eff_zm_top, eff_zid_top, is_group_top, group_zone_pinned, now_ms, &mut out
             ) {
                 self.set_state("ZONE", &zmsg);
                 return (out, events);
@@ -269,11 +389,39 @@ impl BotFsm {
             return (out, events);
         }
 
-        // Smart potential & auto-equip
-        self.tick_smart_potential(st, now_ms, &mut out);
-        if self.profile.auto_equip_gear {
-            tick_auto_equip(st, world, self.quest.hold_armor_off_for_pay_pay, now_ms, &mut self.last_equip_ms, &mut out);
+        // Skill 3 support (XD TTNL < 30% / NM Trị thương self-heal) runs before beans & home recovery
+        if let Some(s3_label) = self.skill3.tick_support(st, &self.profile, world, self.nav.is_busy(), now_ms, &mut out) {
+            if self.skill3.charging_ttnl && self.nav.is_busy() {
+                self.nav.cancel();
+            }
+            self.set_state("BUFF", &s3_label);
+            return (out, events);
         }
+
+        // Beans (deferred when Skill 3 is ready unless HP <= 15%) & Zero-gem home recovery
+        if !self.challenge.no_home_bean_active() && !self.skill3.should_defer_bean(st, &self.profile, world, now_ms) {
+            self.survival.try_eat_bean(st, &self.profile, world, now_ms, &mut out);
+        }
+        if !self.challenge.no_home_bean_active() {
+            if let Some(label) = self.survival.handle_zero_gem_home_recovery(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
+                self.clan_bean.notify_home_bean_activity();
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state("BUFF", label);
+                return (out, events);
+            }
+        }
+
+        // Smart potential & auto-equip (nhường TN cho Sư Phụ nếu đang bật prioritize_skill)
+        if !self.skill_learn.should_reserve_potential(st, &self.profile, world, now_ms) {
+            self.tick_smart_potential(st, now_ms, &mut out);
+        }
+        if self.profile.auto_equip_gear || self.profile.auto_use_punch_book || self.profile.auto_use_blast_book {
+            tick_auto_equip(
+                st, world, self.profile.auto_equip_gear, self.quest.hold_armor_off_for_pay_pay,
+                self.profile.auto_use_punch_book, self.profile.auto_use_blast_book, now_ms, &mut self.last_equip_ms, &mut out,
+            );
+        }
+        self.shop_gear.tick_post_purchase_equip(st, world, self.quest.hold_armor_off_for_pay_pay, now_ms, &mut out);
 
         // Forced giftcode
         if self.quest.force_giftcode {
@@ -299,42 +447,110 @@ impl BotFsm {
             }
         }
 
-        // Abort stalled TĐLT shop travel > 60s before nav early-return
+        // Abort stalled TĐLT / Charm shop travel > 60s before nav early-return
         if let Some(ev) = self.survival.abort_timed_out_tdlt_travel(st, &mut self.nav, now_ms) {
             events.push(BotEvent::QuestInfo(ev));
         }
-
-        // Active Xmap travel
+        if let Some(ev) = self.charm.abort_timed_out_travel(st, &mut self.nav, now_ms) {
+            events.push(BotEvent::QuestInfo(ev));
+        }
+        if let Some(ev) = self.skill_learn.abort_timed_out_travel(&mut self.nav, now_ms) { events.push(BotEvent::QuestInfo(ev)); }
+        if let Some(ev) = self.shop_gear.abort_timed_out_travel(&mut self.nav, now_ms) { events.push(BotEvent::QuestInfo(ev)); }
+        self.combat.abort_timed_out_sell_travel(st, &mut self.nav, now_ms);
         if self.nav.is_busy() {
             let dst = self.nav.target_map.unwrap_or(st.map_id);
+            let stuck_sec = self.nav.get_stuck_travel_sec(st.map_id, now_ms);
+            let lim = self.profile.no_exp_restart_sec.max(75);
+            if !st.is_training_map() && st.captcha.is_none() && self.profile.no_exp_restart_sec > 30
+                && stuck_sec >= 75 && self.combat.last_exp_sec(now_ms) >= lim {
+                events.push(BotEvent::StuckRestart(format!("Kẹt di chuyển {}s tại map {} -> {} ({},{})", stuck_sec, st.map_id, dst, st.cx, st.cy)));
+                return (out, events);
+            }
             out.extend(self.nav.tick(st, graph, world, now_ms));
             self.set_state("TRAVEL", &format!("Đi map {}", dst));
             return (out, events);
         }
 
-        // Store SKH/Stars & Sell trash
-        if let Some((fstate, label)) = self.combat.handle_store_and_sell(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
-            if self.nav.is_busy() {
-                out.extend(self.nav.tick(st, graph, world, now_ms));
+        // Mutual exclusion across Store/Sell / TDLT / Charm / SkillLearn / ShopGear / ClanCreate / PvP / QuestBoss
+        let event_busy = self.quest.was_fighting_quest_boss || self.clan_create.auto_create_active || self.daily.is_pvp_active() || self.challenge.is_active();
+        let mut tdlt_busy = self.survival.tdlt_travel_started_ms > 0;
+        if !event_busy && !tdlt_busy && !self.charm.buy_active && !self.skill_learn.active_session && !self.shop_gear.active_session {
+            if let Some((fstate, label)) = self.combat.handle_store_and_sell(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state(fstate, &label);
+                return (out, events);
             }
-            self.set_state(fstate, &label);
-            return (out, events);
+        }
+        if !event_busy && !self.skill_learn.active_session && !self.charm.buy_active && !self.shop_gear.active_session {
+            if let Some((label, ev_opt)) = self.survival.handle_auto_buy_tdlt(st, &self.profile, graph, &mut self.nav, now_ms, &mut out) {
+                if let Some(ev) = ev_opt { events.push(BotEvent::QuestInfo(ev)); }
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "BUFF" }, &label);
+                return (out, events);
+            }
+        }
+        tdlt_busy = self.survival.tdlt_travel_started_ms > 0;
+        if !event_busy && !self.skill_learn.active_session && !tdlt_busy && !self.shop_gear.active_session {
+            if let Some((label, ev_opt)) = self.charm.try_opportunistic_free_charm(st, now_ms, &mut out) {
+                if let Some(ev) = ev_opt { events.push(BotEvent::QuestInfo(ev)); }
+                self.set_state("BUFF", &label);
+                return (out, events);
+            }
+            let charm_map_locked = self.survival.is_map_locked(crate::bot::charm::ba_hat_mit_map(st.gender), st.task.task_id as i32);
+            if let Some((label, ev_opt)) = self.charm.handle_auto_buy_charm(st, &self.profile, world, &mut self.nav, charm_map_locked, now_ms, &mut out) {
+                if let Some(ev) = ev_opt { events.push(BotEvent::QuestInfo(ev)); }
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "BUFF" }, &label);
+                return (out, events);
+            }
+        }
+        if !event_busy && !tdlt_busy && !self.charm.buy_active && !self.shop_gear.active_session {
+            if let Some(label) = self.skill_learn.tick_learn_skills(st, &self.profile, &mut self.survival, graph, world, &mut self.nav, now_ms, &mut out, &mut events) {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                st.last_exp_ms = now_ms; self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "BUFF" }, &label);
+                return (out, events);
+            }
+        }
+        if !event_busy && !tdlt_busy && !self.charm.buy_active && !self.skill_learn.active_session {
+            if let Some(label) = self.shop_gear.tick(st, &self.profile, world, &mut self.nav, self.quest.hold_armor_off_for_pay_pay, now_ms, &mut out, &mut events) {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                st.last_exp_ms = now_ms; self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "SELL" }, &label);
+                return (out, events);
+            }
         }
 
-        // Auto-buy TĐLT at home village shop (or Santa if NV > 11 & strictly closer)
-        if let Some((label, ev_opt)) = self.survival.handle_auto_buy_tdlt(st, &self.profile, graph, &mut self.nav, now_ms, &mut out) {
-            if let Some(ev) = ev_opt {
-                events.push(BotEvent::QuestInfo(ev));
-            }
-            if self.nav.is_busy() {
-                out.extend(self.nav.tick(st, graph, world, now_ms));
-            }
-            self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "BUFF" }, &label);
+        // Tự Tạo Bang (SLL Pipeline hoặc Profile NV #12) + NV Hằng Ngày Bò Mộng
+        if let Some((fstate, label)) = self.clan_create.tick_founder(st, &self.profile, world, &mut self.nav, &mut self.clan, now_ms, &mut out, &mut events) {
+            if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+            self.set_state(if self.nav.is_busy() { "TRAVEL" } else { fstate }, &label);
             return (out, events);
         }
+        let hold_quest_for_group = self.group_drop.should_hold_quest_for_group_full(
+            &self.profile, st.task.task_id as i32, st.power, st.has_clan(),
+        );
+        if !self.quest.was_fighting_quest_boss && !self.challenge.is_active() {
+            if let Some((fstate, label)) = self.daily.tick_daily(
+                st, &self.profile, &mut self.survival, &self.clan_create, &mut self.combat, &self.quest, world,
+                &mut self.nav, self.clan.is_clone_pipeline_active(),
+                hold_quest_for_group || self.quest.should_run_quest_now_with_override(st, &self.profile, self.target_task_override),
+                now_ms, &mut out, &mut events,
+            ) {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.set_state(if self.nav.is_busy() { "TRAVEL" } else { fstate }, &label);
+                return (out, events);
+            }
+        }
 
+        self.combat.has_thu_hut_active = self.charm.is_charm_active(219, crate::bot::charm::now_unix_ms());
         // Main Quest Engine
-        if self.quest.should_run_quest_now_with_override(st, &self.profile, self.target_task_override) {
+        if !hold_quest_for_group && !self.quest.was_fighting_quest_boss {
+            if let Some(cmsg) = self.challenge.tick_hunter(st, &self.profile, world, &mut self.nav, now_ms, &mut out, &mut events) {
+                if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
+                self.combat.last_exp_ms = now_ms; self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "QUEST" }, &cmsg);
+                return (out, events);
+            }
+        }
+        if !hold_quest_for_group && self.quest.should_run_quest_now_with_override(st, &self.profile, self.target_task_override) {
             let (handled, want_combat, label, want_sw) =
                 self.quest.run_quest_step(st, &self.profile, world, &mut self.survival, &mut self.nav, now_ms, &mut out);
             if want_sw {
@@ -366,15 +582,18 @@ impl BotFsm {
                         }
                     }
                     if want_combat || self.combat.pending_zone.is_some() {
+                        let (q_zm, q_zid, q_grp) = self.resolve_effective_zone_config(st);
                         if let Some(zmsg) = self.combat.process_zone_switch(
-                            st, &self.profile, &mut self.survival, &self.override_zone_mode, self.override_zone_id, now_ms, &mut out
+                            st, &self.profile, &mut self.survival, &q_zm, q_zid, q_grp, group_zone_pinned, now_ms, &mut out
                         ) {
                             self.set_state("ZONE", &zmsg);
                             return (out, events);
                         }
                     }
                     if want_combat {
-                        let _ = self.combat.tick_combat(st, &self.profile, &self.quest, world, now_ms, &mut out);
+                        self.group_drop.tick_auto_drop(st, &self.profile, world, self.nav.is_busy(), now_ms, &mut out);
+                        self.group_drop.tick_satellite(st, &self.profile, world, self.nav.is_busy(), self.combat.pending_zone.is_some(), now_ms, &mut out, &mut events);
+                        let _ = self.combat.tick_combat(st, &self.profile, &self.quest, world, now_ms, None, &mut out);
                     } else if self.quest.step_entered_ms > 0
                         && should_restart_stalled_quest_step(
                             now_ms - self.quest.step_entered_ms,
@@ -397,7 +616,7 @@ impl BotFsm {
             }
         }
 
-        // Dynamic grind map
+        // Dynamic / Custom / Group grind map (chỉ thu đậu/nâng đậu khi chết hoặc tiện đường về nhà, không tự bỏ bãi chạy về)
         let grind_map = self.resolve_grind_map(st);
         if st.map_id != grind_map {
             self.nav.goto(grind_map, st.map_id);
@@ -427,59 +646,108 @@ impl BotFsm {
             }
         }
 
-        // Zone switch
+        // Zone switch (respects Group Farm shared zone & Profile FarmZoneID)
+        let (eff_zm, eff_zid, is_group) = self.resolve_effective_zone_config(st);
         if let Some(zmsg) = self.combat.process_zone_switch(
-            st, &self.profile, &mut self.survival, &self.override_zone_mode, self.override_zone_id, now_ms, &mut out
+            st, &self.profile, &mut self.survival, &eff_zm, eff_zid, is_group, group_zone_pinned, now_ms, &mut out
         ) {
             self.set_state("ZONE", &zmsg);
             return (out, events);
         }
 
+        // Auto-drop trash & ordered satellite planting
+        self.group_drop.tick_auto_drop(st, &self.profile, world, self.nav.is_busy(), now_ms, &mut out);
+        self.group_drop.tick_satellite(st, &self.profile, world, self.nav.is_busy(), self.combat.pending_zone.is_some(), now_ms, &mut out, &mut events);
+
         // Standard combat
-        let clabel = self.combat.tick_combat(st, &self.profile, &self.quest, world, now_ms, &mut out);
+        let clabel = self.combat.tick_combat(st, &self.profile, &self.quest, world, now_ms, None, &mut out);
         self.set_state("FARM", &clabel);
         (out, events)
     }
 
     fn tick_smart_potential(&mut self, st: &SessionState, now_ms: i64, out: &mut Vec<Packet>) {
-        if !self.profile.auto_up_potential || now_ms < self.pot_backoff_until_ms || now_ms - self.last_pot_ms < 800 {
+        if !self.profile.auto_up_potential || st.is_loading_map || st.captcha.is_some()
+            || now_ms < self.pot_backoff_until_ms || now_ms - self.last_pot_ms < 1150
+        {
             return;
         }
-        let stat = choose_next_stat(st.hp_goc, st.mp_goc, st.dam_goc, self.profile.target_hp, self.profile.target_ki, self.profile.target_sd);
+        if self.pot_pending.check_in_flight(st, now_ms, &mut self.pot_backoff_until_ms) {
+            return;
+        }
+        let stat = choose_next_stat(
+            st.hp_goc, st.mp_goc, st.dam_goc, &self.profile.potential_mode,
+            self.profile.target_hp, self.profile.target_ki, self.profile.target_sd,
+        );
         if stat < 0 {
             return;
         }
         let batch = compute_potential_batch(
-            st.potential, st.hp_goc, st.mp_goc, st.dam_goc, stat,
+            st.potential, st.hp_goc, st.mp_goc, st.dam_goc, st.exp_for_one_add,
+            stat, &self.profile.potential_mode,
             self.profile.target_hp, self.profile.target_ki, self.profile.target_sd,
         );
         if batch > 0 {
             self.last_pot_ms = now_ms;
+            self.pot_pending.arm(st, stat, now_ms);
             out.push(tx::up_potential(stat, batch));
         }
     }
 
+    fn resolve_effective_zone_config(&self, st: &SessionState) -> (String, i8, bool) {
+        crate::bot::combat_helper::resolve_effective_zone_config_pure(
+            self.profile.group_farm_enabled,
+            self.profile.group_by_clan,
+            st.has_clan(),
+            self.group_drop.group_enabled,
+            self.group_drop.group_map_id,
+            self.group_drop.group_zone_id,
+            self.profile.farm_map_id,
+            self.profile.farm_zone_id,
+            st.map_id as i32,
+            &self.override_zone_mode,
+            self.override_zone_id,
+        )
+    }
+
+    fn can_use_grind_map(&mut self, map_id: u16, cur_task: i32) -> bool {
+        crate::bot::daily_db::is_map_accessible_for_task(map_id, cur_task) && !self.survival.is_map_locked(map_id, cur_task)
+    }
+
     fn resolve_grind_map(&mut self, st: &SessionState) -> u16 {
         let cur_task = st.task.task_id as i32;
-        if let Some(om) = self.override_map_id {
-            if !self.survival.is_map_locked(om, cur_task) {
-                return om;
+        let pre_clan_solo = self.profile.group_farm_enabled && self.profile.group_by_clan && !st.has_clan();
+        if !pre_clan_solo && self.group_drop.group_enabled && self.group_drop.group_map_id >= 0 {
+            let gm = self.group_drop.group_map_id as u16;
+            if self.can_use_grind_map(gm, cur_task) { return gm; }
+            if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(gm, cur_task, |m| self.survival.is_map_locked(m, cur_task)) {
+                return sd;
             }
         }
-        if !self.profile.dynamic_power_map {
-            let def = match st.gender {
-                1 => self.profile.default_map_nm,
-                2 => self.profile.default_map_xd,
-                _ => self.profile.default_map_td,
-            };
-            if def >= 0 && !self.survival.is_map_locked(def as u16, cur_task) {
-                return def as u16;
+        if self.profile.farm_map_id >= 0 {
+            let fm = self.profile.farm_map_id as u16;
+            if self.can_use_grind_map(fm, cur_task) { return fm; }
+            if self.profile.group_farm_enabled && !pre_clan_solo {
+                if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(fm, cur_task, |m| self.survival.is_map_locked(m, cur_task)) {
+                    return sd;
+                }
             }
+        }
+        if let Some(om) = self.override_map_id {
+            if self.can_use_grind_map(om, cur_task) { return om; }
+        }
+        if !self.profile.dynamic_power_map {
+            let def = match st.gender { 1 => self.profile.default_map_nm, 2 => self.profile.default_map_xd, _ => self.profile.default_map_td };
+            if def >= 0 && self.can_use_grind_map(def as u16, cur_task) { return def as u16; }
         }
         self.survival.select_dynamic_power_map(st.gender, st.power, cur_task)
     }
 
     fn handle_milestone(&mut self, st: &SessionState, events: &mut Vec<BotEvent>) -> bool {
+        if self.clan_create.auto_create_active
+            || self.clan_create.should_activate_profile_auto_create(st, &self.profile, self.clan.is_clone_pipeline_active())
+        {
+            return false;
+        }
         if self.clan.is_clone_pipeline_active() && !self.clan.is_clone_pipeline_done(st) {
             return false;
         }
@@ -488,27 +756,14 @@ impl BotFsm {
         let effective_has_clan = st.has_clan()
             || (self.clan.is_clone_pipeline_active() && self.clan.is_clone_pipeline_done(st));
         if !evaluate_milestone_with_overrides(
-            &self.profile,
-            self.target_task_override,
-            self.target_power_override,
-            st.power,
-            st.task.task_id as i32,
-            effective_has_clan,
-            &sub,
-            &main,
-        ) {
-            return false;
-        }
+            &self.profile, self.target_task_override, self.target_power_override,
+            st.power, st.task.task_id as i32, effective_has_clan, &sub, &main,
+        ) { return false; }
         if !self.milestone_sent {
             self.milestone_sent = true;
-            events.push(BotEvent::MilestoneDone(format!(
-                "Đạt mốc {} — SM={} | {}",
-                self.profile.milestone_mode, st.power, task_title(st)
-            )));
+            events.push(BotEvent::MilestoneDone(format!("Đạt mốc {} — SM={} | {}", self.profile.milestone_mode, st.power, task_title(st))));
         }
-        if self.profile.on_milestone_done == "keep_farming" {
-            return false;
-        }
+        if self.profile.on_milestone_done == "keep_farming" { return false; }
         if self.profile.on_milestone_done == "stand_home" {
             let home = st.gender as u16 + 21;
             if st.map_id != home {
@@ -525,13 +780,9 @@ impl BotFsm {
     }
 
     fn sample_power_rate(&mut self, power: i64, now_ms: i64) {
-        if power <= 0 {
-            return;
-        }
+        if power <= 0 { return; }
         if self.session_start_ms == 0 || self.session_start_power <= 0 || power < self.session_start_power {
-            self.session_start_ms = now_ms;
-            self.session_start_power = power;
-            return;
+            self.session_start_ms = now_ms; self.session_start_power = power; return;
         }
         let elapsed = now_ms - self.session_start_ms;
         if elapsed >= 10_000 && power > self.session_start_power {
@@ -539,46 +790,5 @@ impl BotFsm {
         }
     }
 
-    pub fn set_state(&mut self, state: &str, text: &str) {
-        self.fsm_state = state.to_string();
-        self.status_text = text.to_string();
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::ScreenPhase;
-
-    #[test]
-    fn tutorial_zero_and_potential_backoff_dst() {
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let graph = MapGraph::nro_default();
-        let mut fsm = BotFsm::new(FarmProfile::default());
-        let mut st = SessionState::default();
-        st.phase = ScreenPhase::InWorld;
-        st.char_name = "testacc".into();
-        st.gender = 0;
-        st.map_id = 39; // Vách núi Aru training map
-        st.hp = 100;
-        st.hp_max = 100;
-        st.mp = 100;
-        st.mp_max = 100;
-        st.potential = 2000;
-        st.hp_goc = 100;
-        st.waypoints.push(crate::state::Waypoint {
-            min_x: 100, min_y: 200, max_x: 140, max_y: 240,
-            is_enter: false, is_offline: true, name: "Nhà Gôhan".into(),
-        });
-
-        let (pkts, _evs) = fsm.tick(&mut st, &graph, &world, 1000);
-        assert_eq!(fsm.fsm_state, "TRAVEL");
-        assert!(pkts.iter().any(|p| p.cmd == -7));
-
-        // Potential backoff on server message
-        st.pending_info_queue.push("Cần ít nhất 2000 điểm tiềm năng".into());
-        let mut evs = Vec::new();
-        fsm.on_server_notice("Cần ít nhất 2000 điểm tiềm năng", &st, 2000, &mut evs);
-        assert_eq!(fsm.pot_backoff_until_ms, 6000);
-    }
+    pub fn set_state(&mut self, state: &str, text: &str) { self.fsm_state = state.to_string(); self.status_text = text.to_string(); }
 }

@@ -18,7 +18,8 @@ namespace Mod.UpSm
 
         private bool leaderAcceptAll;
         private readonly HashSet<string> leaderAllowedChars = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly HashSet<int> leaderAcceptedMsgIds = new HashSet<int>();
+        private readonly Dictionary<int, long> leaderAcceptedUntilMs = new Dictionary<int, long>();
+        private readonly HashSet<int> leaderLoggedMsgIds = new HashSet<int>();
         private long leaderWorldEnteredMs;
         private bool leaderInfoSent;
         private long leaderLastInfoMs;
@@ -31,10 +32,14 @@ namespace Mod.UpSm
         private long cloneLastReqMs;
         private long cloneLastSearchMs;
         private int cloneSearchAttempts;
+        private bool cloneSearchedBeforeJoin;
+        private long cloneSearchedAtMs;
         private bool cloneJoinedSent;
         private bool cloneSendOnlyDone;
         private bool cloneFeedbackFull;
         private bool cloneFeedbackSent;
+        private string pendingFeedbackLog = "";
+        private string lastLoggedFeedback = "";
 
         public bool IsClonePipelineActive => !IsClanLeader
             && (ClanJoinMode == "pipeline_wait" || ClanJoinMode == "wait_accept" || ClanJoinMode == "send_only");
@@ -45,6 +50,24 @@ namespace Mod.UpSm
             AssignedClanId = assignedClanId;
             AssignedClanName = (assignedClanName ?? "").Trim();
             ClanJoinMode = (clanJoinMode ?? "").Trim();
+        }
+
+        /// <summary>Chuyển clone Founder vừa tự tạo Bang SLL thành Chủ Bang trực duyệt các clone còn lại trong pool.</summary>
+        public void PromoteToAutoLeader()
+        {
+            IsClanLeader = true;
+            leaderWorldEnteredMs = 0;
+            leaderInfoSent = false;
+            leaderErrSent = false;
+        }
+
+        public void ReleaseAutoLeader()
+        {
+            IsClanLeader = false;
+            leaderAcceptAll = false;
+            leaderAllowedChars.Clear();
+            leaderAcceptedUntilMs.Clear();
+            leaderLoggedMsgIds.Clear();
         }
 
         public bool IsClonePipelineDone(Char me)
@@ -63,6 +86,8 @@ namespace Mod.UpSm
             cloneLastReadyMs = 0;
             cloneLastSearchMs = 0;
             cloneLastReqMs = 0;
+            cloneSearchedBeforeJoin = false;
+            cloneSearchedAtMs = 0;
             cloneFeedbackFull = false;
             cloneFeedbackSent = false;
         }
@@ -76,6 +101,8 @@ namespace Mod.UpSm
             cloneLastReqMs = 0;
             cloneLastSearchMs = 0;
             cloneSearchAttempts = 0;
+            cloneSearchedBeforeJoin = false;
+            cloneSearchedAtMs = 0;
             cloneSendOnlyDone = false;
             cloneFeedbackFull = false;
             cloneFeedbackSent = false;
@@ -100,13 +127,20 @@ namespace Mod.UpSm
             cloneLastReqMs = 0;
             cloneLastSearchMs = 0;
             cloneSearchAttempts = 0;
+            cloneSearchedBeforeJoin = false;
+            cloneSearchedAtMs = 0;
             cloneSendOnlyDone = false;
             cloneFeedbackFull = false;
             cloneFeedbackSent = false;
         }
 
-        public void ApplyLeaderConfig(bool acceptAll, IEnumerable<string> allowed)
+        public void ApplyLeaderConfig(bool acceptAll, IEnumerable<string> allowed, bool promote = false)
         {
+            if (promote && !IsClanLeader)
+            {
+                PromoteToAutoLeader();
+                Mod.Core.MapRouter.Instance.Cancel();
+            }
             leaderAcceptAll = acceptAll;
             leaderAllowedChars.Clear();
             if (allowed == null) return;
@@ -120,16 +154,22 @@ namespace Mod.UpSm
         public bool IsCharAllowed(string playerName)
         {
             if (leaderAcceptAll) return true;
-            string t = (playerName ?? "").Trim();
-            return t.Length > 0 && leaderAllowedChars.Contains(t);
+            string t = (playerName ?? "").Trim().TrimStart('$');
+            if (t.Length == 0) return false;
+            if (leaderAllowedChars.Contains(t)) return true;
+            int sp = t.IndexOf(' ');
+            return sp > 0 && leaderAllowedChars.Contains(t.Substring(0, sp));
         }
 
         public void OnServerFeedback(string text)
         {
             if (!IsClonePipelineActive || string.IsNullOrWhiteSpace(text)) return;
+            string f = ModConfig.Fold(text);
+            if (cloneReqSent && (f.Contains("bang") || f.Contains("duyet") || f.Contains("yeucau") || f.Contains("day"))
+                && !string.Equals(text, lastLoggedFeedback, StringComparison.Ordinal))
+                pendingFeedbackLog = text;
             bool searching = AssignedClanId <= 0 && !string.IsNullOrEmpty(AssignedClanName) && cloneSearchAttempts > 0;
             if (!cloneReqSent && !searching) return;
-            string f = ModConfig.Fold(text);
             if (cloneReqSent && (f.Contains("banghoidaday") || f.Contains("bangday")
                 || f.Contains("thanhvienday") || f.Contains("daduthanhvien")
                 || f.Contains("banghoidadu") || f.Contains("sothanhvientoida")))
@@ -187,17 +227,22 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (nowMs - leaderLastAcceptMs >= 900L && ClanMessage.vMessage != null)
+            int msgCnt = ClanMessage.vMessage?.size() ?? 0;
+            if (ClanMessage.vMessage != null)
             {
                 for (int i = 0; i < ClanMessage.vMessage.size(); i++)
                 {
                     ClanMessage cm = ClanMessage.vMessage.elementAt(i) as ClanMessage;
-                    if (cm == null || cm.type != 2) continue;
-                    if (leaderAcceptedMsgIds.Contains(cm.id)) continue;
-                    if (!IsCharAllowed(cm.playerName)) continue;
+                    if (cm == null) continue;
+                    if (leaderLoggedMsgIds.Count < 32 && leaderLoggedMsgIds.Add(cm.id))
+                        bridge?.SendEvent("quest_info", $"ClanMsg type={cm.type} id={cm.id} name='{cm.playerName}' allowed={IsCharAllowed(cm.playerName)}");
+                    if (cm.type != 2 || !IsCharAllowed(cm.playerName)) continue;
+                    if (leaderAcceptedUntilMs.TryGetValue(cm.id, out long retryAt) && nowMs < retryAt) continue;
+                    // Ground-truth TeaMobi SV7: server cooldown duyệt đơn joinClan (-49) là ~5 giây -> giãn nhịp 5.2s + retry TTL 15s!
+                    if (leaderLastAcceptMs > 0 && nowMs - leaderLastAcceptMs < 5200L) continue;
 
-                    if (leaderAcceptedMsgIds.Count >= 512) leaderAcceptedMsgIds.Clear();
-                    leaderAcceptedMsgIds.Add(cm.id);
+                    if (leaderAcceptedUntilMs.Count >= 512) leaderAcceptedUntilMs.Clear();
+                    leaderAcceptedUntilMs[cm.id] = nowMs + 15_000L;
                     leaderLastAcceptMs = nowMs;
                     Service.gI().joinClan(cm.id, 0); // cmd=-49, action=0 ACCEPT
                     bridge?.SendEvent("clan_leader_accepted",
@@ -208,7 +253,7 @@ namespace Mod.UpSm
             }
 
             string scope = leaderAcceptAll ? "ALL" : $"{leaderAllowedChars.Count} clone";
-            setState?.Invoke("CLAN_LEADER", $"Chủ bang [{cl.name}] ({curMem}/{cl.maxMember}) — Trực duyệt ({scope})");
+            setState?.Invoke("CLAN_LEADER", $"Chủ bang [{cl.name}] ({curMem}/{cl.maxMember}, đơn={msgCnt}) — Trực duyệt ({scope})");
         }
 
         public static Clan FindExactClanCandidate(Clan[] clans, string exactName)
@@ -291,6 +336,30 @@ namespace Mod.UpSm
                     setState?.Invoke("CLAN", $"Tìm Bang chính xác: {AssignedClanName} ({cloneSearchAttempts}/4)");
                     return true;
                 }
+            }
+
+            if (!string.IsNullOrEmpty(pendingFeedbackLog))
+            {
+                lastLoggedFeedback = pendingFeedbackLog;
+                pendingFeedbackLog = "";
+                bridge?.SendEvent("quest_info", $"Xin Bang [{AssignedClanName}]: {lastLoggedFeedback}");
+            }
+
+            if (AssignedClanId > 0 && !cloneSearchedBeforeJoin && !string.IsNullOrEmpty(AssignedClanName))
+            {
+                if (cloneSearchedAtMs == 0)
+                {
+                    cloneSearchedAtMs = nowMs;
+                    Service.gI().searchClan(AssignedClanName);
+                    setState?.Invoke("CLAN", $"Nạp danh sách Bang {AssignedClanName}...");
+                    return true;
+                }
+                if (nowMs - cloneSearchedAtMs < 1500L)
+                {
+                    setState?.Invoke("CLAN", $"Nạp danh sách Bang {AssignedClanName}...");
+                    return true;
+                }
+                cloneSearchedBeforeJoin = true;
             }
 
             long retryGap = ClanJoinMode == "wait_accept" ? 18000L : 8000L;

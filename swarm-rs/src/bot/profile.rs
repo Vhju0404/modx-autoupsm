@@ -10,6 +10,12 @@ where
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillLearnRule {
+    pub skill_id: i32,
+    pub target_level: i32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FarmProfile {
@@ -26,10 +32,22 @@ pub struct FarmProfile {
     pub char_name_prefix: String,
     pub auto_equip_gear: bool,
     pub auto_harvest_pea: bool,
+    pub auto_upgrade_punch_lv2: bool,
+    pub auto_upgrade_pea_lv2: bool,
     pub auto_join_clan: bool,
     pub target_clan_name: String,
     pub max_clones_per_clan: i32,
 
+    pub farm_map_id: i32,
+    pub farm_zone_id: i32,
+    pub group_farm_enabled: bool,
+    pub group_by_clan: bool,
+    pub group_quest_mode: String,
+    pub group_farm_target_power_enabled: bool,
+    pub group_farm_target_power: i64,
+    pub auto_satellite: bool,
+    pub satellite_item_id: i32,
+    pub satellite_target_count: i32,
     pub default_map_td: i32,
     pub default_map_nm: i32,
     pub default_map_xd: i32,
@@ -42,12 +60,30 @@ pub struct FarmProfile {
 
     pub auto_bean_hp: i32,
     pub auto_bean_mp: i32,
+    pub auto_ask_clan_bean: bool,
+    pub auto_donate_clan_bean: bool,
     pub auto_buy_tdlt: bool,
     pub tdlt_item_id: i32,
     pub tdlt_min_minutes: i32,
     pub min_gem_keep: i32,
+    pub auto_buy_charm: bool,
+    pub charm_duration: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub charm_ids: Vec<i32>,
     pub auto_flag_type: i32, // 0=Tắt, 1..7=Cờ màu, 8=Cờ Đen (+10% TNSM)
+    pub profile_clan_mode: String, // "join_list" | "auto_create_gold_mule" | "auto_create_daily" | "auto_create_farm"
+    pub auto_daily_quest: bool,
+    pub daily_level: i32, // 0=Dễ, 1=Khó, 2=Siêu khó
+    pub daily_do_mob: bool,
+    pub daily_do_gold: bool,
+    pub daily_do_kill: bool,
+    pub daily_do_thief: bool,
+    pub daily_gold_target: i64,
+    pub challenge_quest_mode: String, // "auto_guest_user" | "custom_helper" | "self_spar" | "off"
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub challenge_helper_accounts: Vec<String>,
     pub auto_up_potential: bool,
+    pub potential_mode: String,
     pub target_hp: i32,
     pub target_ki: i32,
     pub target_sd: i32,
@@ -58,15 +94,38 @@ pub struct FarmProfile {
     pub min_keep_stars: i32,
     pub auto_store_house: bool,
     pub auto_sell_trash: bool,
+    pub auto_shop_gear_enabled: bool,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub auto_shop_gear_milestones: Vec<i64>,
+    pub auto_shop_gear_min_power: i64,
+    pub auto_shop_gear_max_power: i64,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub auto_shop_gear_slot_order: Vec<i32>,
+    pub auto_drop_items: bool,
+    pub drop_speed_ms: i32,
     pub pick_all: bool,
     #[serde(default, deserialize_with = "null_to_default")]
     pub pick_item_ids: Vec<i32>,
     #[serde(default, deserialize_with = "null_to_default")]
     pub sell_item_ids: Vec<i32>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub drop_item_ids: Vec<i32>,
 
     pub attack_skill_mode: String, // "auto_all" | "punch_only" | "melee_only" | "slots"
     #[serde(default, deserialize_with = "null_to_default")]
     pub attack_skill_slots: Vec<i32>,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub attack_skill_ids: Vec<i32>,
+    pub auto_use_punch_book: bool,
+    pub auto_use_blast_book: bool,
+    pub auto_skill3: bool,
+    pub skill3_hp_ki_pct: i32,
+    pub nm_heal_team: bool,
+    pub nm_heal_team_pct: i32,
+    pub auto_learn_skills: bool,
+    pub learn_skill_mode: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub learn_skill_plan: Vec<SkillLearnRule>,
     pub tele_to_mob_tdlt: bool,
     pub freeze_mobs: bool,
 }
@@ -87,9 +146,21 @@ impl Default for FarmProfile {
             char_name_prefix: String::new(),
             auto_equip_gear: true,
             auto_harvest_pea: true,
+            auto_upgrade_punch_lv2: false,
+            auto_upgrade_pea_lv2: false,
             auto_join_clan: false,
             target_clan_name: String::new(),
             max_clones_per_clan: 3,
+            farm_map_id: -1,
+            farm_zone_id: -1,
+            group_farm_enabled: false,
+            group_by_clan: true,
+            group_quest_mode: "quest_first".into(),
+            group_farm_target_power_enabled: false,
+            group_farm_target_power: 0,
+            auto_satellite: false,
+            satellite_item_id: 343,
+            satellite_target_count: 3,
             default_map_td: 1,
             default_map_nm: 8,
             default_map_xd: 15,
@@ -100,12 +171,28 @@ impl Default for FarmProfile {
             no_exp_restart_sec: 180,
             auto_bean_hp: 35,
             auto_bean_mp: 20,
+            auto_ask_clan_bean: true,
+            auto_donate_clan_bean: true,
             auto_buy_tdlt: false,
             tdlt_item_id: 521,
             tdlt_min_minutes: 60,
             min_gem_keep: 0,
+            auto_buy_charm: false,
+            charm_duration: "1h".into(),
+            charm_ids: Vec::new(),
             auto_flag_type: 0,
+            profile_clan_mode: "join_list".into(),
+            auto_daily_quest: false,
+            daily_level: 0,
+            daily_do_mob: true,
+            daily_do_gold: false,
+            daily_do_kill: true,
+            daily_do_thief: false,
+            daily_gold_target: 0,
+            challenge_quest_mode: "auto_guest_user".into(),
+            challenge_helper_accounts: Vec::new(),
             auto_up_potential: true,
+            potential_mode: "default_400_sd".into(),
             target_hp: 400,
             target_ki: 400,
             target_sd: 0,
@@ -114,11 +201,29 @@ impl Default for FarmProfile {
             min_keep_stars: 3,
             auto_store_house: true,
             auto_sell_trash: true,
+            auto_shop_gear_enabled: false,
+            auto_shop_gear_milestones: Vec::new(),
+            auto_shop_gear_min_power: 0,
+            auto_shop_gear_max_power: 0,
+            auto_shop_gear_slot_order: vec![2, 0, 1, 3, 4],
+            auto_drop_items: false,
+            drop_speed_ms: 1000,
             pick_all: false,
             pick_item_ids: Vec::new(),
             sell_item_ids: Vec::new(),
+            drop_item_ids: Vec::new(),
             attack_skill_mode: "auto_all".into(),
             attack_skill_slots: Vec::new(),
+            attack_skill_ids: vec![0, 2, 4, 17],
+            auto_use_punch_book: false,
+            auto_use_blast_book: false,
+            auto_skill3: true,
+            skill3_hp_ki_pct: 30,
+            nm_heal_team: true,
+            nm_heal_team_pct: 55,
+            auto_learn_skills: false,
+            learn_skill_mode: "excess_tn".into(),
+            learn_skill_plan: Vec::new(),
             tele_to_mob_tdlt: false,
             freeze_mobs: true,
         }
@@ -227,6 +332,9 @@ pub fn evaluate_milestone_reached(
         if need_pow > 0 && power < need_pow {
             return false;
         }
+        if prof.profile_clan_mode.starts_with("auto_create_") && !has_clan {
+            return false;
+        }
         return !prof.auto_join_clan || prof.target_clan_name.trim().is_empty() || has_clan;
     }
     if need_pow > 0 && power < need_pow {
@@ -235,7 +343,11 @@ pub fn evaluate_milestone_reached(
     if need_task > 0 && !is_milestone_task_reached(cur_task, need_task, sub_low, main_low) {
         return false;
     }
-    if need_task == 12 && prof.auto_join_clan && !prof.target_clan_name.trim().is_empty() && !has_clan {
+    if need_task == 12
+        && (prof.profile_clan_mode.starts_with("auto_create_")
+            || (prof.auto_join_clan && !prof.target_clan_name.trim().is_empty()))
+        && !has_clan
+    {
         return false;
     }
     need_pow > 0 || need_task > 0
@@ -291,8 +403,8 @@ pub fn evaluate_milestone_with_overrides(
     let task_ok = is_milestone_task_reached(cur_task, need_task, sub_low, main_low);
     let pow_ok = need_pow <= 0 || power >= need_pow;
     let clan_ok = !(need_task == 12
-        && prof.auto_join_clan
-        && !prof.target_clan_name.trim().is_empty()
+        && (prof.profile_clan_mode.starts_with("auto_create_")
+            || (prof.auto_join_clan && !prof.target_clan_name.trim().is_empty()))
         && !has_clan);
     task_ok && pow_ok && clan_ok && (need_task > 0 || need_pow > 0)
 }

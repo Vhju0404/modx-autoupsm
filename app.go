@@ -187,6 +187,7 @@ type BootstrapPayload struct {
 	ClanRows    []model.ClanTargetRow    `json:"clan_rows"`
 	ClanSummary model.ClanPipelineSummary `json:"clan_summary"`
 	ClanConfig  model.ClanPipelineConfig `json:"clan_config"`
+	GoldMules   []model.GoldMuleRow      `json:"gold_mules"`
 	Profiles    []model.FarmProfile      `json:"profiles"`
 	Servers     []model.ServerConfig     `json:"servers"`
 	Proxies     []model.ProxyItem        `json:"proxies"`
@@ -205,6 +206,7 @@ type LiveSnapshot struct {
 	ClanRows    []model.ClanTargetRow     `json:"clan_rows"`
 	ClanSummary model.ClanPipelineSummary `json:"clan_summary"`
 	ClanConfig  model.ClanPipelineConfig  `json:"clan_config"`
+	GoldMules   []model.GoldMuleRow       `json:"gold_mules"`
 	LootReport  loot.LootReport           `json:"loot_report"`
 	LootHistory []model.LootHistoryEntry  `json:"loot_history"`
 	Logs        []model.LogEntry          `json:"logs"`
@@ -225,6 +227,7 @@ func (a *App) GetBootstrap() BootstrapPayload {
 		ClanRows:    clanRows,
 		ClanSummary: clanSum,
 		ClanConfig:  clanCfg,
+		GoldMules:   a.mgr.GetGoldMuleRows(),
 		Profiles:    a.store.GetProfiles(),
 		Servers:     a.store.GetServers(),
 		Proxies:     a.store.GetProxies(),
@@ -251,6 +254,7 @@ func (a *App) GetLiveSnapshot() LiveSnapshot {
 		ClanRows:    clanRows,
 		ClanSummary: clanSum,
 		ClanConfig:  clanCfg,
+		GoldMules:   a.mgr.GetGoldMuleRows(),
 		LootReport:  report,
 		LootHistory: a.store.GetLootHistory(),
 		Logs:        a.mgr.GetLogs(),
@@ -711,7 +715,7 @@ func (a *App) ExportAccountsText(ids []string, onlyDone bool, includePassword bo
 
 	var b strings.Builder
 	for _, r := range rows {
-		if r.Account.AccountRole == "clan_leader" {
+		if r.Account.AccountRole == "clan_leader" || r.Account.AccountRole == "gold_mule" {
 			continue
 		}
 		if filterIDs && !idSet[r.Account.ID] {

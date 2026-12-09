@@ -6,7 +6,7 @@ use crate::proto::rx_map::{parse_load_info_map, parse_other_char, read_item_arra
 use crate::proto::rx_static::{parse_item_new, parse_update_map, parse_update_skill};
 use crate::proto::tx;
 use crate::state::{ScreenPhase, SessionState};
-use crate::world::shared::SharedWorld;
+use crate::world::shared::{MapGrid, SharedWorld};
 
 pub fn handle_not_map(
     rd: &mut Reader<'_>,
@@ -67,9 +67,20 @@ pub fn handle_not_map(
             let tmh = rd.read_u8()? as u16;
             let n = (tmw as usize) * (tmh as usize);
             let maps = rd.read_bytes(n)?.to_vec();
+            let reply_map_id = st.pending_map_template_queue.pop_front();
+            if st.pending_map_info_raw.is_none() {
+                return Ok(());
+            }
+            let mid = st.pending_map_id;
+            if let Some(rid) = reply_map_id {
+                if rid != mid && st.pending_map_template_queue.contains(&mid) {
+                    // Stale reply belonging to an earlier map; keep pending_map_info_raw for `mid`.
+                    return Ok(());
+                }
+            }
             if let Some(raw_rest) = st.pending_map_info_raw.take() {
-                let mid = st.pending_map_id;
-                let grid = world.store_map_grid(mid, tmw, tmh, maps);
+                let exact_match = reply_map_id.map(|rid| rid == mid).unwrap_or(true);
+                let grid = Arc::new(MapGrid { tmw, tmh, maps });
                 st.map_id = mid;
                 st.tile_id = st.pending_tile_id;
                 st.zone_id = st.pending_zone_id;
@@ -77,7 +88,7 @@ pub fn handle_not_map(
                 st.tile_types = world.build_tile_types(st.tile_id, &grid);
                 st.map_grid = Some(grid);
                 let mut rest_rd = Reader::new(&raw_rest);
-                parse_load_info_map(&mut rest_rd, st, now_ms, replies)?;
+                parse_load_info_map(&mut rest_rd, st, world, exact_match, now_ms, replies)?;
             }
         }
         35 => {

@@ -12,12 +12,16 @@ public class Controller : IMessageHandler
 	public int messWaitMapId = -1;
 	private int pendingMapTemplateId = -1;
 	private long pendingMapTemplateAtMs;
+	private readonly System.Collections.Generic.Queue<int> pendingMapTemplateQueue = new();
 
 	public static bool ShouldProcessMapTemplate(Message pendingMsg)
 		=> pendingMsg != null && pendingMsg.reader() != null;
 
 	public static bool ShouldRequestMapTemplate(int mapId, int lastRequestedId, long lastRequestedAtMs, long nowMs)
 		=> mapId != lastRequestedId || lastRequestedAtMs <= 0 || nowMs - lastRequestedAtMs >= 3000L;
+
+	public static bool ShouldAcceptMapTemplateReply(int replyMapId, int waitingMapId, bool hasMoreQueuedForWaiting)
+		=> replyMapId < 0 || waitingMapId < 0 || replyMapId == waitingMapId || !hasMoreQueuedForWaiting;
 
 	public void ResetPendingMapTemplate()
 	{
@@ -26,6 +30,7 @@ public class Controller : IMessageHandler
 		messWaitMapId = -1;
 		pendingMapTemplateId = -1;
 		pendingMapTemplateAtMs = 0;
+		pendingMapTemplateQueue.Clear();
 	}
 
 	public static bool isLoadingData = false;
@@ -1609,11 +1614,19 @@ public class Controller : IMessageHandler
 						GameCanvas.panel.myMember = new MyVector();
 					}
 					GameCanvas.panel.myMember.addElement(member2);
+					if (Char.myCharz().clan != null)
+					{
+						Char.myCharz().clan.currMember = GameCanvas.panel.myMember.size();
+					}
 					GameCanvas.panel.initTabClans();
 				}
 				if (b22 == 1)
 				{
 					GameCanvas.panel.myMember.removeElementAt(msg.reader().readByte());
+					if (Char.myCharz().clan != null)
+					{
+						Char.myCharz().clan.currMember = GameCanvas.panel.myMember.size();
+					}
 					GameCanvas.panel.currentListLength--;
 					GameCanvas.panel.initTabClans();
 				}
@@ -3566,6 +3579,8 @@ public class Controller : IMessageHandler
 					{
 						pendingMapTemplateId = TileMap.mapID;
 						pendingMapTemplateAtMs = nowReqMs;
+						while (pendingMapTemplateQueue.Count >= 16) pendingMapTemplateQueue.Dequeue();
+						pendingMapTemplateQueue.Enqueue(TileMap.mapID);
 						Service.gI().requestMaptemplate(TileMap.mapID);
 					}
 					msg.RetainIncoming();
@@ -4457,7 +4472,9 @@ public class Controller : IMessageHandler
 				}
 				Char.myCharz().liveFromDead();
 				Char.myCharz().isLockMove = false;
+				Char.myCharz().isDie = false;
 				Char.myCharz().meDead = false;
+				Char.isLockKey = false;
 				break;
 			case 44:
 			{
@@ -4840,7 +4857,7 @@ public class Controller : IMessageHandler
 		ModKit.ModHost.OnMapLoaded(TileMap.mapID, TileMap.zoneID);
 	}
 
-	public void loadInfoMap(Message msg)
+	public void loadInfoMap(Message msg, bool cacheTemplateIfValid = false)
 	{
 		try
 		{
@@ -4854,8 +4871,15 @@ public class Controller : IMessageHandler
 			}
 			Char.myCharz().cx = (Char.myCharz().cxSend = (Char.myCharz().cxFocus = msg.reader().readShort()));
 			Char.myCharz().cy = (Char.myCharz().cySend = (Char.myCharz().cyFocus = msg.reader().readShort()));
+			int maxReqX = System.Math.Max(0, Char.myCharz().cx);
+			int maxReqY = System.Math.Max(0, Char.myCharz().cy);
+			bool templateTooSmall = false;
 			Char.myCharz().xSd = Char.myCharz().cx;
 			Char.myCharz().ySd = Char.myCharz().cy;
+			Char.myCharz().wdx = (Char.myCharz().wdy = 0);
+			Char.myCharz().isHide = (Char.myCharz().stone = (Char.myCharz().blindEff = (Char.myCharz().sleepEff = false)));
+			Char.myCharz().holdEffID = 0;
+			if (Char.myCharz().statusMe == 16) { Char.myCharz().statusMe = 1; Char.myCharz().cp1 = (Char.myCharz().cp2 = (Char.myCharz().cp3 = 0)); }
 			Res.outz("head= " + Char.myCharz().head + " body= " + Char.myCharz().body + " left= " + Char.myCharz().leg + " x= " + Char.myCharz().cx + " y= " + Char.myCharz().cy + " chung toc= " + Char.myCharz().cgender);
 			if (Char.myCharz().cx >= 0 && Char.myCharz().cx <= 100)
 			{
@@ -4873,11 +4897,32 @@ public class Controller : IMessageHandler
 				GameScr.info1.cmx = Char.myCharz().cx - GameScr.cmx;
 				GameScr.info1.cmy = Char.myCharz().cy - GameScr.cmy;
 			}
+			var rawWps = num > 0 ? new (short minX, short minY, short maxX, short maxY, bool isEnter, bool isOffline, string name)[num] : null;
 			for (int i = 0; i < num; i++)
 			{
-				Waypoint waypoint = new Waypoint(msg.reader().readShort(), msg.reader().readShort(), msg.reader().readShort(), msg.reader().readShort(), msg.reader().readBoolean(), msg.reader().readBoolean(), msg.reader().readUTF());
-				if ((TileMap.mapID != 21 && TileMap.mapID != 22 && TileMap.mapID != 23) || waypoint.minX < 0 || waypoint.minX <= 24)
+				short wpMinX = msg.reader().readShort();
+				short wpMinY = msg.reader().readShort();
+				short wpMaxX = msg.reader().readShort();
+				short wpMaxY = msg.reader().readShort();
+				bool wpEnter = msg.reader().readBoolean();
+				bool wpOffline = msg.reader().readBoolean();
+				string wpName = msg.reader().readUTF();
+				rawWps[i] = (wpMinX, wpMinY, wpMaxX, wpMaxY, wpEnter, wpOffline, wpName);
+				if (wpMaxX > maxReqX) maxReqX = wpMaxX;
+				if (wpMaxY > maxReqY) maxReqY = wpMaxY;
+			}
+			if (TileMap.IsMapTemplateTooSmall(TileMap.tmw, TileMap.tmh, maxReqX, maxReqY))
+			{
+				templateTooSmall = true;
+				TileMap.InvalidateMapTemplateCache(TileMap.mapID);
+				TileMap.ExpandGridToFit(maxReqX, maxReqY);
+			}
+			if (rawWps != null)
+			{
+				for (int i = 0; i < rawWps.Length; i++)
 				{
+					var w = rawWps[i];
+					_ = new Waypoint(w.minX, w.minY, w.maxX, w.maxY, w.isEnter, w.isOffline, w.name);
 				}
 			}
 			GameCanvas.debug("SA75x5", 2);
@@ -4963,6 +5008,8 @@ public class Controller : IMessageHandler
 				short num2 = msg.reader().readShort();
 				sbyte b4 = msg.reader().readByte();
 				short num3 = msg.reader().readShort();
+				if (cx > maxReqX) maxReqX = cx;
+				if (num2 > maxReqY) maxReqY = num2;
 				if (b4 != 6 && ((Char.myCharz().taskMaint.taskId >= 7 && (Char.myCharz().taskMaint.taskId != 7 || Char.myCharz().taskMaint.index > 1)) || (b4 != 7 && b4 != 8 && b4 != 9)) && (Char.myCharz().taskMaint.taskId >= 6 || b4 != 16))
 				{
 					if (b4 == 4)
@@ -4977,6 +5024,16 @@ public class Controller : IMessageHandler
 						GameScr.vNpc.addElement(o);
 					}
 				}
+			}
+			if (TileMap.IsMapTemplateTooSmall(TileMap.tmw, TileMap.tmh, maxReqX, maxReqY))
+			{
+				templateTooSmall = true;
+				TileMap.InvalidateMapTemplateCache(TileMap.mapID);
+				TileMap.ExpandGridToFit(maxReqX, maxReqY);
+			}
+			if (cacheTemplateIfValid && !templateTooSmall && TileMap.mapID >= 0 && TileMap.maps != null)
+			{
+				TileMap.CacheMapTemplate(TileMap.mapID, TileMap.tmw, TileMap.tmh, TileMap.maps);
 			}
 			GameCanvas.debug("SA75x7", 2);
 			num = msg.reader().readByte();
@@ -5346,40 +5403,41 @@ public class Controller : IMessageHandler
 				createItemNew(msg.reader());
 				break;
 			case 10:
-				if (!ShouldProcessMapTemplate(messWait))
-				{
-					break;
-				}
 				try
 				{
+					int rxTmw = msg.reader().readUnsignedByte();
+					int rxTmh = msg.reader().readUnsignedByte();
+					int[] rxMaps = new int[rxTmw * rxTmh];
+					for (int i = 0; i < rxMaps.Length; i++)
+					{
+						rxMaps[i] = (ushort)msg.reader().readUnsignedByte();
+					}
+					int replyMapId = pendingMapTemplateQueue.Count > 0 ? pendingMapTemplateQueue.Dequeue() : messWaitMapId;
+					if (!ShouldProcessMapTemplate(messWait))
+					{
+						break;
+					}
+					bool hasMoreForWaiting = messWaitMapId >= 0 && pendingMapTemplateQueue.Contains(messWaitMapId);
+					if (!ShouldAcceptMapTemplateReply(replyMapId, messWaitMapId, hasMoreForWaiting))
+					{
+						break;
+					}
 					Char.isLoadingMap = true;
 					Res.outz("REQUEST MAP TEMPLATE");
 					GameCanvas.isLoading = true;
-					TileMap.maps = null;
-					TileMap.types = null;
 					GameCanvas.debug("SA99", 2);
-					TileMap.tmw = msg.reader().readByte();
-					TileMap.tmh = msg.reader().readByte();
-					TileMap.maps = new int[TileMap.tmw * TileMap.tmh];
+					TileMap.tmw = rxTmw;
+					TileMap.tmh = rxTmh;
+					TileMap.pxw = TileMap.tmw * TileMap.size;
+					TileMap.pxh = TileMap.tmh * TileMap.size;
+					TileMap.maps = rxMaps;
 					Res.err("   M apsize= " + TileMap.tmw * TileMap.tmh);
-					for (int i = 0; i < TileMap.maps.Length; i++)
-					{
-						int num = msg.reader().readByte();
-						if (num < 0)
-						{
-							num += 256;
-						}
-						TileMap.maps[i] = (ushort)num;
-					}
-					if (messWaitMapId >= 0)
-					{
-						TileMap.CacheMapTemplate(messWaitMapId, TileMap.tmw, TileMap.tmh, TileMap.maps);
-					}
 					pendingMapTemplateId = -1;
 					pendingMapTemplateAtMs = 0;
 					TileMap.types = new int[TileMap.maps.Length];
+					bool exactReplyMatch = replyMapId < 0 || messWaitMapId < 0 || replyMapId == messWaitMapId;
 					msg = messWait;
-					loadInfoMap(msg);
+					loadInfoMap(msg, cacheTemplateIfValid: exactReplyMatch);
 					try
 					{
 						sbyte b2 = msg.reader().readByte();

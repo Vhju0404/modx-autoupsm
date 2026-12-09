@@ -18,7 +18,10 @@ impl QuestEngine {
         out: &mut Vec<Packet>,
     ) -> Option<String> {
         let sub_fold = fold_vi(st.task.current_sub_name());
-        if st.map_id == 47 && is_pay_pay_encounter_step(st.task.task_id, st.task.index, &sub_fold) {
+        if st.map_id == 47
+            && (st.task.task_id < 10
+                || is_pay_pay_encounter_step(st.task.task_id, st.task.index, &sub_fold))
+        {
             self.was_fighting_quest_boss = false;
             return None;
         }
@@ -186,9 +189,11 @@ impl QuestEngine {
                 continue;
             }
             let id = im.template_id;
+            let iname = fold_vi(&world.item_name(id));
+            if world.item_type(id) == 21 { return Some(im.clone()); }
             if (id == 73 || id == 75) && want_meat { return Some(im.clone()); }
-            if want_baby && (id == 78 || fold_vi(&world.item_name(id)).contains("duabe")) { return Some(im.clone()); }
-            if id == 85 && want_book { return Some(im.clone()); }
+            if want_baby && (id == 78 || iname.contains("duabe")) { return Some(im.clone()); }
+            if want_book && (id == 85 || iname.contains("truyen") || iname.contains("doremon")) { return Some(im.clone()); }
             if (14..=20).contains(&id) && (want_ball || (id == 20 && st.free_bag_slots() > 0)) { return Some(im.clone()); }
         }
         None
@@ -276,11 +281,11 @@ impl QuestEngine {
         out: &mut Vec<Packet>,
     ) -> Option<String> {
         if find_gift_capsule(st, world).is_some() && st.free_bag_slots() >= 1 {
-            tick_auto_equip(st, world, self.hold_armor_off_for_pay_pay, now_ms, &mut self.last_equip_ms, out);
+            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
             return Some("Đang mở Cap thời trang lấy Cải trang...".into());
         }
         if self.giftcode_submitted_ms > 0 && now_ms - self.giftcode_submitted_ms < 3500 {
-            tick_auto_equip(st, world, self.hold_armor_off_for_pay_pay, now_ms, &mut self.last_equip_ms, out);
+            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
             return Some("Chờ nhận và mặc quà mã tân thủ...".into());
         }
         if self.giftcode_done {

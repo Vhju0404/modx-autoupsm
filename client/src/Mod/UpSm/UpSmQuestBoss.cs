@@ -12,6 +12,7 @@ namespace Mod.UpSm
     public sealed partial class UpSmQuest
     {
         private bool needReequipArmorAtKarin;
+        private bool payPayUnequipLogged;
         private bool payPayReequipLogged;
         private int payPayRemovedArmorId = -1;
         private long payPayArmorStartMs;
@@ -23,7 +24,8 @@ namespace Mod.UpSm
 
         private bool TryAttackQuestBoss(Char me, long nowMs, Action<string, string> setStatus)
         {
-            if (TileMap.mapID == 47 && UpSmQuestCatalog.IsPayPayEncounterStep(me.taskMaint, ModConfig.Fold(UpSmQuestCatalog.GetCurrentSubNameLower(me))))
+            if (TileMap.mapID == 47 && (GetCurrentTaskId(me) < 10
+                || UpSmQuestCatalog.IsPayPayEncounterStep(me.taskMaint, ModConfig.Fold(UpSmQuestCatalog.GetCurrentSubNameLower(me)))))
             {
                 WasFightingQuestBoss = false;
                 return false;
@@ -89,7 +91,11 @@ namespace Mod.UpSm
             if (nowMs - payPayLastActMs >= 400L && ActionGate.TryPass(ActionChannel.Item, nowMs))
             {
                 payPayLastActMs = nowMs;
-                logEvent?.Invoke("Tháo Áo trên Tháp Karin trước khi xuống đánh Tàu Pảy Pảy");
+                if (!payPayUnequipLogged)
+                {
+                    payPayUnequipLogged = true;
+                    logEvent?.Invoke("Tháo Áo trên Tháp Karin trước khi xuống đánh Tàu Pảy Pảy");
+                }
                 Service.gI().getItem(5, (sbyte)idx);
             }
             setStatus?.Invoke("QUEST", "Tháo Áo trên Tháp Karin...");
@@ -98,7 +104,7 @@ namespace Mod.UpSm
 
         private bool HandlePayPayArmorReequip(Char me, long nowMs, long mapEnteredAtMs, Action<string, string> setStatus, Action<string> logEvent)
         {
-            if (TileMap.mapID != 46) payPayArmorStartMs = 0;
+            if (TileMap.mapID != 46) { payPayArmorStartMs = 0; payPayUnequipLogged = false; }
             if (TileMap.mapID != 46 && TileMap.mapID != 47) HoldArmorOffForPayPay = false;
             if (!needReequipArmorAtKarin || TileMap.mapID == 46 || Char.ischangingMap || Char.isLockKey) return false;
             if (me.arrItemBody != null && me.arrItemBody.Length > 0 && me.arrItemBody[0]?.template?.type == 0)
@@ -122,7 +128,7 @@ namespace Mod.UpSm
                     Item it = me.arrItemBag[i];
                     if (it?.template == null || it.template.type != 0) continue;
                     if (it.template.gender != 3 && it.template.gender != me.cgender) continue;
-                    if (it.template.strRequire > me.cPower) continue;
+                    if (UpSmPotentialAndGear.GetEffectiveStrRequire(it) > me.cPower) continue;
                     if (payPayRemovedArmorId < 0 || it.template.id == payPayRemovedArmorId)
                     { found = it; break; }
                 }
@@ -162,9 +168,11 @@ namespace Mod.UpSm
                 if (unpickableUntil.TryGetValue(im.itemMapID, out long until) && nowMs < until) continue;
                 if (im.playerId != -1 && im.playerId != me.charID && im.playerId != -me.charID) continue;
                 int id = im.template.id;
+                string itemFold = ModConfig.Fold(im.template.name ?? "");
+                if (im.template.type == 21) return im; // Mọi vật phẩm nhiệm vụ chuẩn TeaMobi
                 if ((id == 73 || id == 75) && wantMeat) return im;
-                if (wantBaby && (id == 78 || ModConfig.Fold(im.template.name ?? "").Contains("duabe"))) return im;
-                if (id == 85 && wantBook) return im;
+                if (wantBaby && (id == 78 || itemFold.Contains("duabe"))) return im;
+                if (wantBook && (id == 85 || itemFold.Contains("truyen") || itemFold.Contains("doremon"))) return im;
                 if (id >= 14 && id <= 20 && (wantBall || (id == 20 && GameOps.FreeBagSlots() > 0))) return im;
             }
             return null;

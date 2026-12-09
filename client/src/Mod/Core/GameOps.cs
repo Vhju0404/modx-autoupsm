@@ -123,12 +123,31 @@ namespace Mod.Core
             }
         }
 
+        public static bool EvaluateIsDeadPure(bool isDie, long hp, int statusMe, int mapId, int homeMapId)
+        {
+            if (hp > 0 && mapId == homeMapId) return false;
+            return isDie || hp <= 0 || statusMe == 14;
+        }
+
         public static bool IsDead
         {
             get
             {
                 Char me = Me;
-                return me != null && (me.isDie || me.cHP <= 0 || me.statusMe == 14);
+                if (me == null) return false;
+                int homeMap = me.cgender + 21;
+                if (me.cHP > 0 && TileMap.mapID == homeMap)
+                {
+                    if (me.isDie || me.meDead || me.statusMe == 14)
+                    {
+                        me.isDie = false;
+                        me.meDead = false;
+                        Char.isLockKey = false;
+                        if (me.statusMe == 14) me.statusMe = 1;
+                    }
+                    return false;
+                }
+                return EvaluateIsDeadPure(me.isDie, me.cHP, me.statusMe, TileMap.mapID, homeMap);
             }
         }
 

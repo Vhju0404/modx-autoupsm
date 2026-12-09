@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::proto::codec::{Packet, Reader};
 use crate::proto::rx_map::{handle_map_info, parse_load_point, parse_other_char, read_item_array, recount_potions};
+use crate::proto::rx_shop::{parse_clan_emblems, parse_shop};
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
 use crate::proto::rx_world::{handle_not_map, handle_sub_command, maybe_send_client_ok};
 use crate::proto::tx;
@@ -104,6 +105,14 @@ fn dispatch_inner(
             st.last_info = Some(text.clone());
             st.pending_info_queue.push(text);
         }
+        65 => {
+            let _id = rd.read_i8()?;
+            let text = rd.read_utf()?;
+            let secs = rd.read_i16().unwrap_or(0);
+            if secs != 0 && !text.trim().is_empty() {
+                st.pending_info_queue.push(text);
+            }
+        }
         -24 => handle_map_info(&mut rd, &pkt.data, st, world, now_ms, replies)?,
         -42 => parse_load_point(&mut rd, st)?,
         -37 => {
@@ -146,6 +155,23 @@ fn dispatch_inner(
                 st.magic_tree.level = rd.read_i8()?;
                 st.magic_tree.curr_peas = rd.read_i16()?;
                 st.magic_tree.max_peas = rd.read_i16()?;
+                st.magic_tree.is_update = false;
+                if rd.read_utf().is_ok() && rd.read_i32().is_ok() {
+                    if let Ok(cnt) = rd.read_i8() {
+                        let mut pos_ok = true;
+                        for _ in 0..cnt.max(0) {
+                            if rd.read_i8().is_err() || rd.read_i8().is_err() {
+                                pos_ok = false;
+                                break;
+                            }
+                        }
+                        if pos_ok {
+                            if let Ok(upd) = rd.read_bool() {
+                                st.magic_tree.is_update = upd;
+                            }
+                        }
+                    }
+                }
                 st.magic_tree.present = true;
             } else if act == 1 {
                 let mut opts = Vec::new();
@@ -171,9 +197,26 @@ fn dispatch_inner(
                 let _secs = rd.read_i32()?;
             }
         }
+        -43 => {
+            let item_action = rd.read_i8()?;
+            let where_loc = rd.read_i8()?;
+            let index = rd.read_i8()?;
+            let info = rd.read_utf()?;
+            st.pending_item_confirm = Some((item_action, where_loc, index, info));
+        }
+        -45 => {
+            let sub = rd.read_i8()?;
+            let cid = rd.read_i32()?;
+            let _sk_id = rd.read_i16()?;
+            if sub == 3 && cid == st.char_id {
+                st.is_charge = false;
+            }
+        }
         -44 => {
-            st.shop_open = true;
-            st.menu = None;
+            parse_shop(&mut rd, st);
+        }
+        -46 => {
+            let _ = parse_clan_emblems(&mut rd, st);
         }
         -116 => {
             st.can_auto_play = rd.read_i8()? == 1;
@@ -193,8 +236,20 @@ fn dispatch_inner(
                 let new_flag = rd.read_i8()?;
                 if cid == st.char_id {
                     st.c_flag = new_flag;
+                } else {
+                    st.other_flags.insert(cid, new_flag);
+                    if let Some(oc) = st.others.iter_mut().find(|c| c.char_id == cid) {
+                        oc.c_flag = new_flag;
+                    }
                 }
             }
+        }
+        -59 => {
+            let type_pk = rd.read_i8()?;
+            let player_id = rd.read_i32()?;
+            let xu = rd.read_i32()?;
+            let info = rd.read_utf()?;
+            st.pending_pvp_invite = Some((type_pk, player_id, xu, info));
         }
         7 => {
             let sale_type = rd.read_i8()?;
@@ -325,12 +380,31 @@ fn dispatch_inner(
                 let len = rd.read_u16()? as usize;
                 let png = rd.read_bytes(len)?.to_vec();
                 let challenge = rd.read_utf().unwrap_or_default();
-                st.captcha = Some(CaptchaState { png_bytes: png, challenge });
+                st.captcha_seq = st.captcha_seq.wrapping_add(1).max(1);
+                st.captcha = Some(CaptchaState { png_bytes: png, challenge, seq: st.captcha_seq });
             } else if sub == 2 {
                 st.captcha = None;
             }
         }
+        -113 => {
+            let mut arr = [-1i8; 10];
+            for slot in &mut arr {
+                if let Ok(v) = rd.read_i8() {
+                    *slot = v;
+                } else {
+                    break;
+                }
+            }
+            st.key_skill = arr;
+            st.key_skill_loaded = true;
+        }
         -111 => replies.push(tx::image_source_ack()),
+        122 => {
+            let secs = rd.read_i16().unwrap_or(0);
+            if secs > 0 {
+                st.pending_info_queue.push(format!("Xin chờ {} giây", secs));
+            }
+        }
         -110 => {
             if rd.read_i8()? == 1 {
                 let _id = rd.read_i32()?;
@@ -381,6 +455,7 @@ fn dispatch_inner(
                 st.clan_max_member = 0;
                 st.clan_role = -1;
                 st.clan_join_requests.clear();
+                st.clan_bean_requests.clear();
             } else {
                 st.clan_name = rd.read_utf().unwrap_or_default();
                 if rd.remaining() > 0 {
@@ -446,6 +521,7 @@ fn dispatch_inner(
             }
             if delta > 0 {
                 st.last_exp_ms = now_ms;
+                st.last_hit_confirm_ms = now_ms;
                 st.last_power_seen = st.power;
             }
         }
@@ -453,6 +529,9 @@ fn dispatch_inner(
             let idx = rd.read_u8()? as usize;
             let hp = rd.read_i64()?;
             if let Some(m) = st.mobs.get_mut(idx) {
+                if hp < m.hp {
+                    st.last_hit_confirm_ms = now_ms;
+                }
                 m.hp = hp;
                 if hp <= 0 {
                     m.is_die = true;
@@ -462,6 +541,7 @@ fn dispatch_inner(
         }
         -12 => {
             let idx = rd.read_u8()? as usize;
+            st.last_hit_confirm_ms = now_ms;
             let (mx, my) = if let Some(m) = st.mobs.get_mut(idx) {
                 m.hp = 0;
                 m.is_die = true;
@@ -540,6 +620,7 @@ fn dispatch_inner(
             let cid = rd.read_i32()?;
             let clan_id = rd.read_i32()?;
             if let Ok(oc) = parse_other_char(cid, clan_id, &mut rd) {
+                st.other_flags.insert(cid, oc.c_flag);
                 if let Some(ex) = st.others.iter_mut().find(|c| c.char_id == cid) {
                     *ex = oc;
                 } else {
@@ -601,9 +682,23 @@ fn read_clan_msg_entry(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result
         let _text = rd.read_utf()?;
         let _color = rd.read_i8()?;
     } else if msg_type == 1 {
-        let _recv = rd.read_i8()?;
-        let _max_cap = rd.read_i8()?;
+        let recv = rd.read_i8()?;
+        let max_cap = rd.read_i8()?;
         let _is_new = rd.read_i8()?;
+        st.clan_bean_requests
+            .retain(|r| r.id != id && (r.max_cap == 0 || r.recieve < r.max_cap));
+        if max_cap > 0 && recv < max_cap {
+            if st.clan_bean_requests.len() >= 32 {
+                st.clan_bean_requests.remove(0);
+            }
+            st.clan_bean_requests.push(ClanBeanRequest {
+                id,
+                player_id,
+                player_name,
+                recieve: recv,
+                max_cap,
+            });
+        }
     } else if msg_type == 2 {
         if let Some(ex) = st.clan_join_requests.iter_mut().find(|r| r.id == id) {
             ex.player_id = player_id;

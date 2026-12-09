@@ -7475,6 +7475,12 @@ public class Char : IMapObject
 		cHP = cHPFull;
 		cMP = cMPFull;
 		statusMe = 1;
+		isDie = false;
+		meDead = false;
+		if (me)
+		{
+			isLockKey = false;
+		}
 		cp1 = (cp2 = (cp3 = 0));
 		ServerEffect.addServerEffect(109, this, 2);
 		GameScr.gI().center = null;

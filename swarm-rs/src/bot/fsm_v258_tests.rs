@@ -22,6 +22,7 @@ fn mk_v258_world() -> Arc<SharedWorld> {
             SkillMeta {
                 skill_id: 100,
                 template_id: 0,
+                point: 1,
                 name: "Đấm Dragon".into(),
                 skill_type: 1,
                 mana_use_type: 0,
@@ -121,9 +122,12 @@ fn v258_no_1hp_pre_reply_abandon_and_sweeps_wounded_mobs_first() {
     assert_eq!(mob_priority_tier(500, 500), 2);
     assert_eq!(estimate_conservative_hit_damage(200, 100), 110);
 
+    // v260 true TĐLT stand-still: stands still in 1 spot firing across whole map when !tele_to_mob_tdlt && mob != 0 && whiff < 8
     assert!(can_tdlt_stand_still(true, false, 10, 0, 150, 48, 186, 84));
-    assert!(!can_tdlt_stand_still(true, false, 10, 0, 180, 120, 52, 42));
-    assert!(!can_tdlt_stand_still(true, false, 10, 2, 40, 0, 52, 42));
+    assert!(can_tdlt_stand_still(true, false, 10, 4, 480, 120, 52, 42));
+    assert!(!can_tdlt_stand_still(true, true, 10, 0, 40, 0, 52, 42));
+    assert!(!can_tdlt_stand_still(true, false, 0, 0, 40, 0, 52, 42));
+    assert!(!can_tdlt_stand_still(true, false, 10, 8, 40, 0, 52, 42));
 
     let world = mk_v258_world();
     let graph = MapGraph::nro_default();
@@ -354,6 +358,21 @@ fn v258_stalled_non_combat_quest_step_restarts_and_late_case10_never_poisons_map
     let _ = rx::handle_packet(&Packet { cmd: -28, data: bad_case10 }, &mut st, &world, 102_000);
     let after = world.get_map_grid(47).expect("map 47 grid must remain");
     assert_eq!((after.tmw, after.tmh), (50, 25), "late case 10 must not poison SharedWorld map grid");
+
+    // 4) Map 44 FIFO template guard: stale Map 14 (52x24) reply must NOT poison waiting Map 44 (60x24, WP maxX=1440)
+    st.pending_map_id = 44;
+    st.pending_map_info_raw = Some(vec![0, 100, 1, 100, 0]);
+    st.pending_map_template_queue.clear();
+    st.pending_map_template_queue.push_back(14);
+    st.pending_map_template_queue.push_back(44);
+    let mut m14_tpl = vec![10u8, 52u8, 24u8];
+    m14_tpl.extend(std::iter::repeat(0u8).take(52 * 24));
+    let _ = rx::handle_packet(&Packet { cmd: -28, data: m14_tpl }, &mut st, &world, 103_000);
+    assert!(st.pending_map_info_raw.is_some(), "stale M14 template must keep M44 pending");
+    assert!(world.get_map_grid(44).is_none(), "stale M14 template must never cache under M44");
+    assert!(crate::world::shared::is_map_grid_too_small(52, 24, 1440, 432));
+    let exp = crate::world::shared::expand_map_grid_to_fit(&MapGrid { tmw: 52, tmh: 24, maps: vec![7; 52 * 24] }, 1440, 432);
+    assert_eq!((exp.tmw, exp.tmh, exp.pxw(), exp.maps[17 * 60 + 59]), (60, 24, 1440, 7));
 }
 
 #[test]
@@ -424,15 +443,15 @@ fn v259_no_48px_hover_cooldown_gating_tdlt_zero_chase_and_crowd_switch() {
     assert!(p1.iter().any(|p| p.cmd == 54), "must attack once landed on floor");
     assert_eq!(fsm.combat.active_skill_name, "Đấm Dragon");
 
-    // Tick 2 at t=2350 (global gap 350ms >= 320ms, BUT skill raw CD is 500ms -> eff_cd=515ms):
+    // Tick 2 at t=2350 (skill raw CD=500ms -> AIMD initial eff_cd=564ms):
     // Rust MUST NOT bypass cooldown and emit cmd=54!
     let (p2, _) = fsm.tick(&mut st, &graph, &world, 2_350);
-    assert!(!p2.iter().any(|p| p.cmd == 54), "must NEVER emit cmd=54 while skill is on cooldown (515ms)");
+    assert!(!p2.iter().any(|p| p.cmd == 54), "must NEVER emit cmd=54 while skill is on cooldown (564ms)");
     assert_eq!(fsm.combat.active_skill_name, "Đấm Dragon", "active_skill_name must stay populated during CD");
 
-    // Tick 3 at t=2520 (520ms >= 515ms): fires cleanly!
-    let (p3, _) = fsm.tick(&mut st, &graph, &world, 2_520);
-    assert!(p3.iter().any(|p| p.cmd == 54), "must fire cleanly once skill cooldown elapses");
+    // Tick 3 at t=2570 (570ms >= 564ms): fires cleanly!
+    let (p3, _) = fsm.tick(&mut st, &graph, &world, 2_570);
+    assert!(p3.iter().any(|p| p.cmd == 54), "must fire cleanly once AIMD skill cooldown elapses");
 
     // 3) Crowd zone switch >= 1 with max_players_in_zone=1 (fixes Map 1 K3 KS stall!) + anti-ping-pong
     assert!(should_crowd_switch_zone(1, 1));
@@ -443,7 +462,7 @@ fn v259_no_48px_hover_cooldown_gating_tdlt_zero_chase_and_crowd_switch() {
 
     st.zone_id = 3;
     st.others.push(OtherCharState {
-        char_id: 9999, clan_id: -1, name: "KSer".into(), gender: 0, type_pk: 0,
+        char_id: 9999, clan_id: -1, name: "KSer".into(), gender: 0, type_pk: 0, c_flag: 0,
         hp: 500, max_hp: 500, x: 560, y: 384, is_die: false,
     });
     st.zones = vec![
@@ -466,7 +485,7 @@ fn v259_no_48px_hover_cooldown_gating_tdlt_zero_chase_and_crowd_switch() {
         m.skills.insert(
             14,
             SkillMeta {
-                skill_id: 14, template_id: 2, name: "Chiêu đấm Demon".into(),
+                skill_id: 14, template_id: 2, point: 1, name: "Chiêu đấm Demon".into(),
                 skill_type: 1, mana_use_type: 0, mana_use: 5, cooldown_ms: 500,
                 dx: 60, dy: 60, max_fight: 1, damage: 100,
             },
@@ -474,7 +493,7 @@ fn v259_no_48px_hover_cooldown_gating_tdlt_zero_chase_and_crowd_switch() {
         m.skills.insert(
             15,
             SkillMeta {
-                skill_id: 15, template_id: 2, name: "Chiêu đấm Demon".into(),
+                skill_id: 15, template_id: 2, point: 2, name: "Chiêu đấm Demon".into(),
                 skill_type: 1, mana_use_type: 0, mana_use: 6, cooldown_ms: 480,
                 dx: 60, dy: 60, max_fight: 1, damage: 115,
             },
@@ -492,4 +511,271 @@ fn v259_no_48px_hover_cooldown_gating_tdlt_zero_chase_and_crowd_switch() {
     w23_up.write_i16(15);
     let _ = rx::handle_packet(&Packet { cmd: -30, data: w23_up.into_bytes() }, &mut fresh, &world, 2000);
     assert_eq!(fresh.skill_ids, vec![15], "sub=23 skill upgrade must replace old level of same template");
+}
+
+#[test]
+fn v260_tdlt_stand_still_fires_across_map_without_teleport_and_ghost_mob_clears() {
+    let world = mk_v258_world();
+    let graph = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_td = 4;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+    prof.tele_to_mob_tdlt = false;
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+
+    let mut st = mk_state(0, 4);
+    st.task.task_id = 8;
+    st.can_auto_play = true; // TĐLT active
+    st.cx = 120;
+    st.cy = 336;
+    st.mobs = vec![MobState {
+        mob_id: 5, template_id: 10, hp: 500, max_hp: 500,
+        x: 780, y: 336, x_first: 780, y_first: 336, // 660px away!
+        status: 5, level_boss: 0, is_boss: false, is_die: false,
+    }];
+
+    let (pkts, _) = fsm.tick(&mut st, &graph, &world, 3_000);
+    assert!(pkts.iter().any(|p| p.cmd == 54 && p.data[0] == 5), "TĐLT stand-still must attack 660px-away mob");
+    assert!(!pkts.iter().any(|p| p.cmd == -7), "TĐLT stand-still must NOT teleport toward mob");
+    assert_eq!(st.cx, 120, "player must stay standing in 1 spot");
+}
+
+#[test]
+fn tutorial_zero_and_potential_backoff_dst() {
+    let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+    let graph = MapGraph::nro_default();
+    let mut fsm = BotFsm::new(FarmProfile::default());
+    let mut st = SessionState::default();
+    st.phase = ScreenPhase::InWorld;
+    st.char_name = "testacc".into();
+    st.gender = 0;
+    st.map_id = 39;
+    st.hp = 100;
+    st.hp_max = 100;
+    st.mp = 100;
+    st.mp_max = 100;
+    st.potential = 2000;
+    st.hp_goc = 100;
+    st.waypoints.push(crate::state::Waypoint {
+        min_x: 100, min_y: 200, max_x: 140, max_y: 240,
+        is_enter: false, is_offline: true, name: "Nhà Gôhan".into(),
+    });
+
+    let (pkts, _evs) = fsm.tick(&mut st, &graph, &world, 1000);
+    assert_eq!(fsm.fsm_state, "TRAVEL");
+    assert!(pkts.iter().any(|p| p.cmd == -7));
+
+    st.pending_info_queue.push("Cần ít nhất 2000 điểm tiềm năng".into());
+    let mut evs = Vec::new();
+    fsm.on_server_notice("Cần ít nhất 2000 điểm tiềm năng", &st, 2000, &mut evs);
+    assert_eq!(fsm.pot_backoff_until_ms, 12000);
+}
+
+#[test]
+fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
+    use crate::bot::combat::CombatEngine;
+    use crate::bot::combat_helper::{classify_loot_priority, is_loot_owner_accessible};
+    use crate::bot::quest::QuestEngine;
+    use crate::state::ItemMapState;
+
+    let pick_ids = vec![73, 74, 77, 78, 85, 190, 861];
+    let drop_ids = vec![225];
+    assert_eq!(classify_loot_priority(true, false, false, &drop_ids, &pick_ids, 188, 9, 10), 2);
+    assert_eq!(classify_loot_priority(true, false, false, &drop_ids, &pick_ids, 76, 9, 0), 2);
+    assert_eq!(classify_loot_priority(true, false, false, &drop_ids, &pick_ids, 861, 34, -1), 3);
+    assert_eq!(classify_loot_priority(false, false, false, &drop_ids, &pick_ids, 17, 12, 10), 3);
+    assert_eq!(classify_loot_priority(false, false, false, &drop_ids, &pick_ids, 6, 1, 10), 3);
+    assert_eq!(classify_loot_priority(true, false, false, &drop_ids, &pick_ids, 6, 1, 10), 0);
+    assert_eq!(classify_loot_priority(false, true, false, &drop_ids, &pick_ids, 343, 22, -2), 0);
+    assert_eq!(classify_loot_priority(false, true, true, &drop_ids, &pick_ids, 225, 14, 10), 0);
+    assert!(is_loot_owner_accessible(0, 10, 0));
+    assert!(!is_loot_owner_accessible(-2, 10, 60_000));
+    assert!(!is_loot_owner_accessible(99, 10, 5_000));
+    assert!(is_loot_owner_accessible(99, 10, 35_000));
+
+    let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+    let mut prof = FarmProfile::default();
+    prof.pick_item_ids = pick_ids;
+    prof.tele_to_mob_tdlt = false;
+    let mut st = SessionState::default();
+    st.char_id = 10;
+    st.map_id = 37;
+    st.zone_id = 13;
+    st.cx = 1135;
+    st.cy = 248;
+    st.can_auto_play = true;
+    st.items.push(ItemMapState {
+        item_map_id: 501,
+        template_id: 188, // Vàng rơi xa 585px khi đang TĐLT đứng im
+        x: 550,
+        y: 360,
+        player_id: 10,
+    });
+    let mut combat = CombatEngine::default();
+    let quest = QuestEngine::default();
+    let mut out = Vec::new();
+    // Try 1 & 2 under TĐLT: stand-still remote vacuum (zero teleport, identical to UpSmPro!)
+    combat.tick_combat(&mut st, &prof, &quest, &world, 10_000, None, &mut out);
+    assert_eq!(st.cx, 1135, "TDLT try 1 must vacuum standing still without teleporting");
+    assert!(out.iter().any(|p| p.cmd == -20), "must send pick_item immediately standing still");
+    out.clear();
+    combat.tick_combat(&mut st, &prof, &quest, &world, 10_500, None, &mut out);
+    assert_eq!(st.cx, 1135, "TDLT try 2 must still vacuum standing still");
+    assert!(out.iter().any(|p| p.cmd == -20));
+    out.clear();
+    // Try 3 if server rejected remote pick: auto-blink fallback into range + pick_item!
+    combat.tick_combat(&mut st, &prof, &quest, &world, 11_000, None, &mut out);
+    assert_eq!(st.cx, 550);
+    assert_eq!(st.cy, 360);
+    assert!(out.iter().any(|p| p.cmd == -7), "try 3 fallback must blink into range");
+    assert!(out.iter().any(|p| p.cmd == -20), "must send pick_item once blinked in range");
+
+    // NV#12 with 4-member clan (<5) MUST immediately report to Master NPC (no fake >=5 lock!)
+    let mut qst = SessionState::default();
+    qst.gender = 2;
+    qst.map_id = 18;
+    qst.hp = 500;
+    qst.hp_max = 500;
+    qst.clan_id = 1754429;
+    qst.clan_curr_member = 4;
+    qst.task.task_id = 12;
+    qst.task.index = 0;
+    qst.task.sub_names = vec!["Vào 1 bang hội".into()];
+    qst.task.sub_npc_ids = vec![-1];
+    qst.task.sub_map_ids = vec![-1];
+    qst.task.sub_counts = vec![-1];
+    let mut qeng = QuestEngine::default();
+    let mut qsurv = crate::bot::survival::SurvivalEngine::default();
+    let mut qnav = crate::world::xmap::Navigator::default();
+    let mut qout = Vec::new();
+    let (q_handled, _, q_label, _) = qeng.run_quest_step(&mut qst, &prof, &world, &mut qsurv, &mut qnav, 12_000, &mut qout);
+    assert!(q_handled && qnav.target_map == Some(20), "NV#12 with 4-member clan must report to Master M20, got {} {:?}", q_label, qnav.target_map);
+    assert!(crate::bot::charm::is_charm_shop_matching_duration("1h", 1, 5));
+    assert!(!crate::bot::charm::is_charm_shop_matching_duration("1h", 4, 20));
+    assert!(crate::bot::charm::is_charm_shop_matching_duration("8h", 4, 20));
+    assert!(crate::bot::survival::should_recover_empty_ki_at_home(13, 32, 21, false, false, false, false, 54, 4000, 10000, 0));
+    assert!(!crate::bot::survival::should_recover_empty_ki_at_home(13, 32, 21, false, true, false, false, 54, 4000, 10000, 0));
+    assert!(!crate::bot::survival::should_recover_empty_ki_at_home(13, 32, 21, false, false, true, false, 54, 4000, 10000, 0));
+    assert!(!crate::bot::survival::should_recover_empty_ki_at_home(13, 32, 21, false, false, false, true, 54, 4000, 10000, 0));
+    assert!(!crate::bot::survival::should_recover_empty_ki_at_home(13, 32, 21, false, false, false, false, 20, 4000, 10000, 0));
+
+    // Exact TeaMobi v250 live wire-capture Magic Tree Lv1->Lv2 & cmd=32 confirm + home tree load wait
+    use crate::bot::survival::{is_safe_magic_tree_confirm_chat, pick_magic_tree_menu_option, SurvivalEngine};
+    let live_tree_opts = vec![
+        "Thu\nhoạch".to_string(),
+        "Nâng cấp\n10'\n5 k\nvàng".to_string(),
+        "Kết hạt\nnhanh\n1 ngọc".to_string(),
+    ];
+    assert_eq!(pick_magic_tree_menu_option(&live_tree_opts, true, true, false), Some(0));
+    assert_eq!(pick_magic_tree_menu_option(&live_tree_opts, false, true, false), Some(1));
+    assert_eq!(pick_magic_tree_menu_option(&["OK".into(), "Từ chối".into()], false, true, true), Some(0));
+    assert!(is_safe_magic_tree_confirm_chat("Bạn có chắc chắn nâng cấp cây đậu?"));
+    assert!(!is_safe_magic_tree_confirm_chat("Bạn có muốn kết hạt nhanh bằng 1 ngọc?"));
+    assert!(!is_safe_magic_tree_confirm_chat("Ngươi muốn đi đâu?"));
+
+    // Rust handle_home_chores MUST wait when magic_tree.present=true but level=0 (before cmd=-34 act=0 arrives!)
+    let mut surv = SurvivalEngine::default();
+    let mut nav = crate::world::xmap::Navigator::default();
+    let mut hst = SessionState::default();
+    hst.gender = 0;
+    hst.map_id = 21;
+    hst.task.task_id = 14;
+    hst.hp = 200;
+    hst.hp_max = 200;
+    hst.mp = 100;
+    hst.mp_max = 100;
+    hst.xu = 20_000;
+    hst.magic_tree.present = true;
+    hst.magic_tree.level = 0; // rx_map sets present=true BEFORE cmd=-34 act=0!
+    let mut hout = Vec::new();
+    let wait_res = surv.handle_home_chores(&mut hst, &prof, &world, &mut nav, 1_000, &mut hout);
+    assert!(wait_res.is_some(), "must wait for cmd=-34 act=0 when magic_tree.level==0");
+
+    // cmd=122 relogin cooldown decoded into pending_info_queue
+    let mut lst = SessionState::default();
+    let _ = crate::proto::rx::handle_packet(
+        &crate::proto::codec::Packet { cmd: 122, data: vec![0, 27] },
+        &mut lst,
+        &world,
+        1_000,
+    );
+    assert!(lst.pending_info_queue.iter().any(|s| s.contains("27")));
+}
+
+#[test]
+fn v263_pre_clan_empty_zone_vs_post_clan_group_zone_zero_conflict() {
+    use crate::bot::combat_helper::resolve_effective_zone_config_pure;
+    use crate::state::{OtherCharState, ZoneEntry};
+
+    assert_eq!(
+        resolve_effective_zone_config_pure(true, true, false, true, 37, 13, 37, 13, 12, "empty", -1),
+        ("empty".into(), -1, false)
+    );
+    assert_eq!(
+        resolve_effective_zone_config_pure(true, true, false, false, -1, -1, 37, 13, 37, "empty", -1),
+        ("empty".into(), -1, false)
+    );
+    assert_eq!(
+        resolve_effective_zone_config_pure(true, true, true, true, 37, 13, 37, 13, 18, "empty", -1),
+        ("empty".into(), -1, false)
+    );
+    assert_eq!(
+        resolve_effective_zone_config_pure(true, true, true, true, 37, 13, 37, 13, 37, "empty", -1),
+        ("fixed".into(), 13, true)
+    );
+    assert_eq!(
+        resolve_effective_zone_config_pure(false, true, false, false, -1, -1, 37, 13, 12, "empty", -1),
+        ("empty".into(), -1, false)
+    );
+    assert_eq!(
+        resolve_effective_zone_config_pure(false, true, false, false, -1, -1, 37, 13, 37, "empty", -1),
+        ("fixed".into(), 13, false)
+    );
+
+    // End-to-end FSM: pre-clan account with group_farm_enabled=true & farm_zone_id=13 on M12 K13
+    // with 1 rival griefer MUST dodge to empty K1 instead of staying trapped in K13!
+    let world = mk_v258_world();
+    let graph = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "none".into();
+    prof.do_main_quest = false;
+    prof.dynamic_power_map = false;
+    prof.default_map_nm = 12;
+    prof.group_farm_enabled = true;
+    prof.group_by_clan = true;
+    prof.farm_map_id = 37;
+    prof.farm_zone_id = 13;
+    prof.max_players_in_zone = 1;
+    prof.auto_up_potential = false;
+    prof.auto_equip_gear = false;
+
+    let mut fsm = BotFsm::new(prof);
+    fsm.quest.giftcode_done = true;
+
+    let mut st = mk_state(1, 12);
+    st.task.task_id = 8;
+    st.clan_id = -1; // Pre-clan!
+    st.zone_id = 13;
+    st.zones_updated_ms = 5_000;
+    st.zones = vec![
+        ZoneEntry { zone_id: 1, num_players: 0, max_players: 15 },
+        ZoneEntry { zone_id: 13, num_players: 2, max_players: 15 },
+    ];
+    st.others.push(OtherCharState {
+        char_id: 7777, clan_id: -1, name: "ToolPha".into(), gender: 1, type_pk: 0, c_flag: 0,
+        x: 200, y: 336, hp: 500, max_hp: 500, is_die: false,
+    });
+
+    let (pkts, _) = fsm.tick(&mut st, &graph, &world, 6_000);
+    assert!(
+        pkts.iter().any(|p| p.cmd == 21 && p.data.first() == Some(&1)),
+        "pre-clan account on M12 K13 with rival must switch to empty K1 (cmd=21 data=[1]), got {:?}",
+        pkts.iter().map(|p| (p.cmd, &p.data)).collect::<Vec<_>>()
+    );
 }

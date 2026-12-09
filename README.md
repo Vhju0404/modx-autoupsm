@@ -1,18 +1,19 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.8" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.9" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.8
+# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.9
 
-Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — tích hợp **Tự Tạo Acc User (`-101`)**, **Xuất User Chuẩn cho tool khác**, **Dây Chuyền Bơm Bang 2 Chế Độ (Chủ Bang Tự Duyệt / List Tên Bang)** và **3 Mốc Cày Sức Mạnh**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
+Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — tích hợp **Tự Tạo Acc User (`-101`)**, **Xuất User Chuẩn cho tool khác**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
 
-## 🔥 Nâng Cấp Lớn Ở v2.5.8 (Đồng Bộ C# & Rust 1-1)
-- **Lõi Chiến Đấu Mượt & Không Bỏ Sót Quái 1 Máu (Lock-Until-Dead):** Bỏ hoàn toàn lỗi đứng treo bậc thềm `48px` trên đầu quái đất; bám chuẩn tâm server (`xFirst/yFirst`) & tâm cụm quái, khóa chặt mục tiêu tới khi server xác nhận chết (`cmd=-12`), ưu tiên quét quái `1 HP → mất máu → gần nhất`.
-- **TĐLT `InstantBlinkTo` + Zero-Chase & Tự Mua TĐLT Cửa Hàng Làng:** Khi bật TĐLT, đang hồi chiêu đứng im không rượt, hết hồi chiêu nháy 1 gói thẳng tâm cụm + xả đòn cùng tick (tự lùi hop 108px nếu dính `RESET_POINT`). Tự mua TĐLT tại cửa hàng làng sau NV#7.1 (dùng cả ngọc xanh + hồng ngọc), tự bật Cờ PK (+TNSM) kèm cầu chì tự tắt cờ 10p nếu chết 5 lần/phút.
-- **Nhịp Đánh Sát Trần Server & Fix Chiêu Khởi Đầu Rust (`cmd=-30 sub=23`):** Cooldown chuẩn `max(320ms, cd + 15ms)`, lọc sạch chiêu hỗ trợ, chống spam `selectSkill`, hạ tick FSM Rust xuống `80ms`, nhận chiêu khởi đầu/sách kỹ năng tức thì không cần reconnect, tự đổi khu né KS chuẩn `>= max_players_zone`.
-- **Chống Kẹt Tháp Karin (46→47), Lòng Đất Map 47 & Dẫn Đường BFS:** Rơi đúng cột tâm Tháp Karin (`|cx - 100| <= 96`), leo thuần dọc thoát lòng đất Map 47, TilePathfinder BFS vượt vách núi, watchdog tự gỡ kẹt bước NV phi-combat, RAM cache `MapTemplate` + chế độ hình siêu nhẹ **Eco Grid**.
+## 🔥 Nâng Cấp Lớn Ở v2.5.9 (Đồng Bộ C# & Rust 1-1 · Đã Test Thực Chiến NV#0→NV#20)
+- **Tự Lập Bang 10K Vàng + NV Hàng Ngày Bò Mộng + Up Chung Khu Theo Bang & Cắm Vệ Tinh Luân Phiên:** Gom 10 acc vào 1 bang, tự xoay vòng 1 acc làm NV Bò Mộng kiếm 10K vàng lập bang → kéo cả bang vào khu riêng (tách khu từng bang, tự né khu đông trước khi vào bang) → luân phiên từng acc cắm đủ `3/3` Vệ Tinh (né chồng vị trí) + 2 chế độ ưu tiên (`Ưu tiên NV` / `Ưu tiên Up tới mốc SM`).
+- **Auto Học Kỹ Năng Tuần Tự Tại Sư Phụ (0 Tốn Ngọc) + Combo 27 Skill 3 Hành Tinh + Skill 3 Thông Minh:** Tự chạy Sư Phụ gần nhất (Quy Lão / Guru / Vua Vegeta) đặt học bằng Tiềm Năng (chặn tuyệt đối Cấp tốc ngọc), hiện đồng hồ đếm ngược trên màn hình & tự quay lại nhận khi hết giờ; tự học/gắn Skill 3 đúng cấp kế tiếp (XD tự gồng TTNL `<30%`, NM tự buff & hồi sinh đồng đội cùng khu, TĐ bỏ qua TĐHS); tự bật/tắt dùng sách đấm/chưởng.
+- **Auto NV Thách Đấu (`NV#16.0`) 3 Chế Độ:** (1) Tự sinh acc User cờ đen dùng 1 lần ra khu vắng cho dàn acc vào đánh xong tự hủy, (2) Nhập acc phụ mục tiêu cố định, (3) Các acc tự thách đấu nhau; tự tắt ăn đậu nhà trong lúc thách đấu, chuẩn cooldown + áp sát + watchdog tự hồi phục dummy treo.
+- **Auto Mua Đồ Cửa Hàng Nhà Theo Mốc SM + Auto Vứt Rác Theo ID + Hành Trang Dọc/Ngang Hiện ID:** Tự bán rác & ghé Appule / Bunma / Dende mua đồ mặc theo thứ tự ưu tiên món khi chạm mốc SM; tự vứt rác theo danh sách ID & tốc độ tùy chỉnh (ms) có bảo vệ đồ SKH/Sao/Đậu/Vệ tinh/TĐLT; nút chuyển Hành trang Dọc/Ngang hiện sẵn ID vật phẩm; hiện thời gian Bùa Hạt Mít, xóa cây cỏ & tắt chat thế giới siêu gọn.
+- **Giữ Trọn Lõi Combat v2.5.8:** Khóa mục tiêu tới khi server xác nhận chết (`0` sót quái `1 HP`), TĐLT `InstantBlinkTo`, tự mua TĐLT cửa hàng làng (ngọc xanh + hồng ngọc), tự ăn đùi gà / thu & nâng cây đậu / xin & cho đậu bang không spam, chống kẹt Tháp Karin `46→47` & lòng đất Map 47.
 
 ---
 

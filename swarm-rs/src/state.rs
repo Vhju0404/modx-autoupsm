@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use crate::world::shared::MapGrid;
 
@@ -67,6 +67,7 @@ pub struct OtherCharState {
     pub name: String,
     pub gender: i8,
     pub type_pk: i8,
+    pub c_flag: i8,
     pub hp: i64,
     pub max_hp: i64,
     pub x: i16,
@@ -86,6 +87,25 @@ pub struct ItemSlot {
     pub quantity: i32,
     pub index_ui: i8,
     pub options: Vec<ItemOption>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct ShopItem {
+    pub template_id: i16,
+    pub buy_coin: i32,
+    pub buy_gold: i32,
+    pub power_require: i64,
+    pub options: Vec<ItemOption>,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct ClanEmblem {
+    pub id: i16,
+    pub name: String,
+    pub xu: i32,
+    pub luong: i32,
 }
 
 #[allow(dead_code)]
@@ -164,6 +184,7 @@ pub struct ClientInputState {
 pub struct CaptchaState {
     pub png_bytes: Vec<u8>,
     pub challenge: String,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -173,6 +194,15 @@ pub struct ClanJoinRequest {
     pub player_name: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ClanBeanRequest {
+    pub id: i32,
+    pub player_id: i32,
+    pub player_name: String,
+    pub recieve: i8,
+    pub max_cap: i8,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct MagicTreeState {
     pub level: i8,
@@ -180,6 +210,7 @@ pub struct MagicTreeState {
     pub max_peas: i16,
     pub x: i16,
     pub y: i16,
+    pub is_update: bool,
     pub present: bool,
 }
 
@@ -200,6 +231,7 @@ pub struct SessionState {
     pub pending_tile_id: i8,
     pub pending_zone_id: i8,
     pub pending_map_name: String,
+    pub pending_map_template_queue: VecDeque<u16>,
 
     // Character identity & stats
     pub char_id: i32,
@@ -225,6 +257,7 @@ pub struct SessionState {
     pub hp_goc: i32,
     pub mp_goc: i32,
     pub dam_goc: i32,
+    pub exp_for_one_add: i16,
     pub def_goc: i32,
     pub crit_goc: i8,
     pub xu: i64,
@@ -238,6 +271,7 @@ pub struct SessionState {
     pub clan_max_member: i32,
     pub clan_role: i8,
     pub clan_join_requests: Vec<ClanJoinRequest>,
+    pub clan_bean_requests: Vec<ClanBeanRequest>,
     pub registered_user: Option<String>,
     pub hp_potion: i32,
 
@@ -245,6 +279,9 @@ pub struct SessionState {
     pub skill_ids: Vec<i16>,
     pub selected_skill_tpl: i16,
     pub skill_last_use_ms: HashMap<i16, i64>,
+    pub key_skill: [i8; 10],
+    pub key_skill_loaded: bool,
+    pub is_charge: bool,
     pub body: Vec<Option<ItemSlot>>,
     pub bag: Vec<Option<ItemSlot>>,
     pub box_items: Vec<Option<ItemSlot>>,
@@ -272,9 +309,17 @@ pub struct SessionState {
     pub popup_text: Option<(i16, String)>,
     pub last_opened_npc_id: i16,
     pub shop_open: bool,
+    pub shop_type: i8,
+    pub shop_items: Vec<ShopItem>,
+    pub clan_emblems: Vec<ClanEmblem>,
+    pub other_flags: HashMap<i32, i8>,
     pub pending_sale_confirm: Option<(i8, i16)>,
+    pub pending_item_confirm: Option<(i8, i8, i8, String)>,
+    /// `(type_pk, player_id, xu, info)` received from server `cmd=-59`.
+    pub pending_pvp_invite: Option<(i8, i32, i32, String)>,
     pub client_input: Option<ClientInputState>,
     pub captcha: Option<CaptchaState>,
+    pub captcha_seq: u64,
     pub choose_chars: Vec<(i32, String)>,
     pub clan_candidates: Vec<(i32, String, i32, i32)>,
 
@@ -286,6 +331,7 @@ pub struct SessionState {
     pub kyc_have_name: i8,
     pub is_loading_map: bool,
     pub total_hits: u64,
+    pub last_hit_confirm_ms: i64,
     pub last_exp_ms: i64,
     pub last_power_seen: i64,
     pub reset_point_count: u32,
@@ -308,6 +354,7 @@ impl Default for SessionState {
             pending_tile_id: 0,
             pending_zone_id: 0,
             pending_map_name: String::new(),
+            pending_map_template_queue: VecDeque::new(),
             char_id: 0,
             char_name: String::new(),
             gender: 0,
@@ -331,6 +378,7 @@ impl Default for SessionState {
             hp_goc: 0,
             mp_goc: 0,
             dam_goc: 0,
+            exp_for_one_add: 0,
             def_goc: 0,
             crit_goc: 0,
             xu: 0,
@@ -344,11 +392,15 @@ impl Default for SessionState {
             clan_max_member: 0,
             clan_role: -1,
             clan_join_requests: Vec::new(),
+            clan_bean_requests: Vec::new(),
             registered_user: None,
             hp_potion: 0,
             skill_ids: Vec::new(),
             selected_skill_tpl: -1,
             skill_last_use_ms: HashMap::new(),
+            key_skill: [-1; 10],
+            key_skill_loaded: false,
+            is_charge: false,
             body: Vec::new(),
             bag: Vec::new(),
             box_items: Vec::new(),
@@ -372,9 +424,16 @@ impl Default for SessionState {
             popup_text: None,
             last_opened_npc_id: -1,
             shop_open: false,
+            shop_type: -1,
+            shop_items: Vec::new(),
+            clan_emblems: Vec::new(),
+            other_flags: HashMap::new(),
             pending_sale_confirm: None,
+            pending_item_confirm: None,
+            pending_pvp_invite: None,
             client_input: None,
             captcha: None,
+            captcha_seq: 0,
             choose_chars: Vec::new(),
             clan_candidates: Vec::new(),
             last_dialog: None,
@@ -384,6 +443,7 @@ impl Default for SessionState {
             kyc_have_name: 0,
             is_loading_map: false,
             total_hits: 0,
+            last_hit_confirm_ms: 0,
             last_exp_ms: 0,
             last_power_seen: 0,
             reset_point_count: 0,
@@ -405,6 +465,10 @@ impl SessionState {
         matches!(self.map_id, 39 | 40 | 41)
     }
 
+    pub fn is_offline_map(&self) -> bool {
+        matches!(self.map_id, 21 | 22 | 23 | 39 | 40 | 41)
+    }
+
     pub fn hp_percent(&self) -> i32 {
         if self.hp_max <= 0 {
             100
@@ -423,6 +487,27 @@ impl SessionState {
 
     pub fn has_bean_in_bag(&self) -> bool {
         self.hp_potion > 0
+    }
+
+    pub fn count_beans_in_bag(&self, world: &crate::world::shared::SharedWorld) -> i32 {
+        let mut total = 0i32;
+        for it in self.bag.iter().flatten() {
+            if it.quantity > 0 && world.item_type(it.template_id) == 6 {
+                total += it.quantity;
+            }
+        }
+        total
+    }
+
+    /// TeaMobi NRO cho đậu Bang (`cmd -54`) lấy đậu từ RƯƠNG NHÀ (`box_items`), không lấy từ hành trang.
+    pub fn count_beans_in_box(&self, world: &crate::world::shared::SharedWorld) -> i32 {
+        let mut total = 0i32;
+        for it in self.box_items.iter().flatten() {
+            if it.quantity > 0 && world.item_type(it.template_id) == 6 {
+                total += it.quantity;
+            }
+        }
+        total
     }
 
     /// Return the actual item template ID of the first usable Magic Bean (type 6) in bag.

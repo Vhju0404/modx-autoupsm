@@ -109,6 +109,9 @@ func (m *Manager) runningCountLocked() int {
 }
 
 func (m *Manager) validateHello(accountID, username string, pid int, sig string) bool {
+	if m.validateChallengeDummyHello(accountID, sig) {
+		return true
+	}
 	acc, exists := m.store.GetAccountByID(accountID)
 	if !exists {
 		return false

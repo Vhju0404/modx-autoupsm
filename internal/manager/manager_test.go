@@ -522,6 +522,13 @@ func TestSpreadCrowdedOwnZonesMovesOneCloneAtATime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
+	prof, _ := st.GetProfileByID("prof_moc2_clan")
+	prof.GroupFarmEnabled = false
+	prof.ZoneStrategy = "empty"
+	prof.FarmZoneID = -1
+	if err := st.SaveProfile(prof); err != nil {
+		t.Fatalf("SaveProfile: %v", err)
+	}
 	accs := []model.Account{
 		{ID: "c1", Username: "u1", ServerID: "sv7", ZoneMode: "profile"},
 		{ID: "c2", Username: "u2", ServerID: "sv7", ZoneMode: "profile"},

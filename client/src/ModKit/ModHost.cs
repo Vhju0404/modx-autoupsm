@@ -381,7 +381,7 @@ namespace ModKit
                 if (!string.IsNullOrEmpty(HudStatus))
                 {
                     string st = HudStatus.Length > 28 ? HudStatus.Substring(0, 28) : HudStatus;
-                    DrawOutlined(g, mFont.tahoma_7b_green, st, 3, 13);
+                    DrawOutlined(g, mFont.tahoma_7b_green2, st, 3, 13);
                 }
                 return;
             }
@@ -390,7 +390,7 @@ namespace ModKit
             DrawOutlined(g, mFont.tahoma_7b_yellow, line1, 4, 41);
             DrawOutlined(g, mFont.tahoma_7b_white, line2, 4, 52);
             if (!string.IsNullOrEmpty(HudStatus))
-                DrawOutlined(g, mFont.tahoma_7b_green, HudStatus, 4, 63);
+                DrawOutlined(g, mFont.tahoma_7b_green2, HudStatus, 4, 63);
         }
 
         private static void DrawOutlined(mGraphics g, mFont font, string text, int x, int y)

@@ -100,7 +100,7 @@ func (m *Manager) CoordinateClanPoolNow() {
 	inFlightByServer := make(map[string]int)
 	for _, a := range accs {
 		accByID[a.ID] = a
-		if a.AccountRole != "clan_leader" && !a.Done && a.AssignedClanKey == "" && activeIDs[a.ID] && isClanPipelineEligible(a, profByID) {
+		if !isAuxRole(a.AccountRole) && !a.Done && a.AssignedClanKey == "" && activeIDs[a.ID] && isClanPipelineEligible(a, profByID) {
 			inFlightByServer[a.ServerID]++
 		}
 	}
@@ -115,7 +115,7 @@ func (m *Manager) CoordinateClanPoolNow() {
 	oldestReadyByServer := make(map[string]int64)
 	for _, id := range readyIDs {
 		a, ok := accByID[id]
-		if !ok || a.AccountRole == "clan_leader" || a.Done || a.AssignedClanKey != "" {
+		if !ok || isAuxRole(a.AccountRole) || a.Done || a.AssignedClanKey != "" {
 			continue
 		}
 		readyByServer[a.ServerID] = append(readyByServer[a.ServerID], id)
@@ -221,7 +221,7 @@ func (m *Manager) CoordinateClanPoolNow() {
 			c.AssignedCount += len(batch)
 			c.UpdatedAt = nowMs
 			m.lastClanAssignAt[c.ID] = nowMs
-			if c.Mode == "leader_acc" && c.LeaderAccountID != "" {
+			if (c.Mode == "leader_acc" || c.Mode == "auto_created") && c.LeaderAccountID != "" {
 				c.Status = "accepting"
 				leadersToWake = append(leadersToWake, leaderWakeAction{
 					clanKey:     c.ID,
@@ -236,6 +236,7 @@ func (m *Manager) CoordinateClanPoolNow() {
 	})
 
 	if len(assigns) == 0 && len(leadersToWake) == 0 {
+		m.tryElectAutoCreateClans(cfg, readyByServer, accByID, nowMs)
 		return
 	}
 
@@ -313,7 +314,7 @@ func (m *Manager) coordinateProfileClans(
 	assignedAny := false
 	for _, id := range readyIDs {
 		a, ok := accByID[id]
-		if !ok || a.AccountRole == "clan_leader" || a.Done || a.AssignedClanKey != "" {
+		if !ok || isAuxRole(a.AccountRole) || a.Done || a.AssignedClanKey != "" {
 			continue
 		}
 		prof, okP := profByID[a.ProfileID]
@@ -405,6 +406,8 @@ func (m *Manager) tickClanCoordinator() {
 			m.scheduleLeaderIdleClose(item.clanID, item.leaderAccID, "Hết thời gian chờ duyệt")
 		}
 	}
+
+	m.tickAutoCreateAndHelpers()
 
 	m.mu.RLock()
 	hasReady := len(m.clanReadyPool) > 0

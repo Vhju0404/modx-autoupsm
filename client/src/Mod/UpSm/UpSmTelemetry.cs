@@ -57,11 +57,13 @@ namespace Mod.UpSm
             {
                 if (!IsClanQuestReached(curTask, needTask, subLow, mainLow)) return false;
                 if (needPow > 0 && power < needPow) return false;
+                bool needAutoClan = (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal);
+                if (needAutoClan && !hasClan) return false;
                 return !prof.AutoJoinClan || string.IsNullOrWhiteSpace(prof.TargetClanName) || hasClan;
             }
             if (needPow > 0 && power < needPow) return false;
             if (needTask > 0 && !IsMilestoneTaskReached(curTask, needTask, subLow, mainLow)) return false;
-            if (needTask == 12 && prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && !hasClan) return false;
+            if (needTask == 12 && ((prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal) || (prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName))) && !hasClan) return false;
             return needPow > 0 || needTask > 0;
         }
 
@@ -75,7 +77,8 @@ namespace Mod.UpSm
             long needPow = powerOverride > 0 ? powerOverride : (taskOverride > 0 ? 0L : prof.GetEffectiveTargetPower());
             bool taskOk = IsMilestoneTaskReached(curTask, needTask, subLow, mainLow);
             bool powOk = needPow <= 0 || power >= needPow;
-            bool clanOk = !(needTask == 12 && prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && !hasClan);
+            bool needAutoClan = (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal);
+            bool clanOk = !(needTask == 12 && (needAutoClan || (prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName))) && !hasClan);
             return taskOk && powOk && clanOk && (needTask > 0 || needPow > 0);
         }
 
@@ -172,7 +175,7 @@ namespace Mod.UpSm
         public static void Push(UpSmBridge bridge, UpSmProfile profile, UpSmCombatAndZone combat,
             long nowMs, long powerPerMin, bool milestoneSent, bool blackScreenActive, string fsmState, string statusText,
             Dictionary<string, int> knownSkhCounts = null, bool skhTrackerInit = false, Action<bool> setSkhTrackerInit = null,
-            int targetTaskOverride = 0, long targetPowerOverride = 0)
+            int targetTaskOverride = 0, long targetPowerOverride = 0, UpSmCharm charm = null, UpSmGroupAndDrop groupDrop = null, UpSmSkillLearn skillLearn = null)
         {
             Char me = GameOps.Me;
             bool inGame = GameOps.InGame && me != null;
@@ -227,7 +230,11 @@ namespace Mod.UpSm
                 w.WriteNumber("progress_pct", inGame ? ComputeProgressPctWithOverrides(profile, targetTaskOverride, targetPowerOverride, me, milestoneSent) : 0);
                 w.WriteNumber("power_per_min", powerPerMin);
                 w.WriteBoolean("has_clan", inGame && me.clan != null);
+                w.WriteNumber("clan_id", inGame && me.clan != null ? me.clan.ID : 0);
                 w.WriteString("clan_name", inGame ? (me.clan?.name ?? "") : "");
+                w.WriteNumber("clan_curr", inGame && me.clan != null ? UpSmQuest.GetEffectiveClanMembers(me) : 0);
+                w.WriteNumber("clan_max", inGame && me.clan != null ? me.clan.maxMember : 0);
+                w.WriteNumber("clan_role", inGame && me.clan != null ? me.role : -1);
                 w.WriteNumber("gold", inGame ? me.xu : 0);
                 w.WriteNumber("gem", inGame ? me.luong : 0);
                 w.WriteNumber("gem_lock", inGame ? me.luongKhoa : 0);
@@ -238,12 +245,36 @@ namespace Mod.UpSm
                 w.WriteNumber("bag_max", bagMax);
                 w.WriteNumber("box_used", boxUsed);
                 w.WriteNumber("box_max", boxMax);
+                int satId = groupDrop != null ? groupDrop.EffectiveSatItemId(profile) : (profile.SatelliteItemID > 0 ? profile.SatelliteItemID : UpSmGroupAndDrop.SatTriTue);
+                w.WriteNumber("sat_bag_count", inGame ? UpSmGroupAndDrop.CountSatellitesInBag(me, satId) : 0);
+                w.WriteNumber("sat_map_count", inGame ? UpSmGroupAndDrop.CountPlantedSatellitesInMap() : 0);
                 w.WriteString("fsm_state", fsmState);
                 w.WriteString("status_text", statusText);
                 w.WriteBoolean("paused", ModConfig.Paused);
                 w.WriteBoolean("black_screen", blackScreenActive);
                 w.WriteString("active_proxy", string.IsNullOrEmpty(ModConfig.ProxySpec) ? "home" : "proxy");
                 w.WriteBoolean("loot_ready", inGame);
+                if (inGame && charm != null)
+                {
+                    long nowUnix = UpSmCharm.NowUnixMs();
+                    string cSum = charm.FormatCharmSummary(nowUnix);
+                    if (!string.IsNullOrEmpty(cSum)) w.WriteString("charm_summary", cSum);
+                    var exps = charm.GetActiveExpiriesCopy(nowUnix);
+                    if (exps.Count > 0)
+                    {
+                        w.WritePropertyName("charm_expiries");
+                        w.WriteStartObject();
+                        foreach (var kv in exps) w.WriteNumber(kv.Key.ToString(), kv.Value);
+                        w.WriteEndObject();
+                    }
+                }
+                if (inGame && skillLearn != null && skillLearn.LearnReadyUnixMs > 0)
+                {
+                    w.WriteNumber("skill_learn_ready_at", skillLearn.LearnReadyUnixMs);
+                    if (!string.IsNullOrEmpty(skillLearn.LearningSkillLabel)) w.WriteString("skill_learn_label", skillLearn.LearningSkillLabel);
+                    if (skillLearn.LearningMasterMap >= 0) w.WriteNumber("skill_learn_master_map", skillLearn.LearningMasterMap);
+                    if (skillLearn.LearningMasterNpc >= 0) w.WriteNumber("skill_learn_master_npc", skillLearn.LearningMasterNpc);
+                }
                 if (loot != null && loot.Count > 0)
                 {
                     w.WritePropertyName("loot");

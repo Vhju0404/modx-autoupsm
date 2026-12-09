@@ -1635,27 +1635,28 @@ public class Panel : IActionListener, IChatable
 						flag = true;
 						if (item.itemOption[j].param == 1)
 						{
-							text = text + "|0|1|" + item.template.name + text2;
+							text = text + "|0|1|" + ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text2);
 						}
 						if (item.itemOption[j].param == 2)
 						{
-							text = text + "|2|1|" + item.template.name + text2;
+							text = text + "|2|1|" + ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text2);
 						}
 						if (item.itemOption[j].param == 3)
 						{
-							text = text + "|8|1|" + item.template.name + text2;
+							text = text + "|8|1|" + ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text2);
 						}
 						if (item.itemOption[j].param == 4)
 						{
-							text = text + "|7|1|" + item.template.name + text2;
+							text = text + "|7|1|" + ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text2);
 						}
 					}
 				}
 			}
 			if (!flag)
 			{
-				text = text + "|0|1|" + item.template.name + text2;
+				text = text + "|0|1|" + ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text2);
 			}
+			text += ModKit.BagViewMod.FormatDetailIdLine(item.template.id);
 			if (item.itemOption != null)
 			{
 				for (int k = 0; k < item.itemOption.Length; k++)
@@ -2852,7 +2853,34 @@ public class Panel : IActionListener, IChatable
 			return;
 		}
 		bool flag = false;
-		if (GameCanvas.keyPressed[(!GameApplication.isPC) ? 2 : 21])
+		if (isBagGridActive())
+		{
+			bool isBox = isBoxViewActive();
+			int bodyLen = isBox ? 0 : (Char.myCharz().arrItemBody?.Length ?? 0);
+			int gridLen = isBox ? (Char.myCharz().arrItemBox?.Length ?? 0) : (Char.myCharz().arrItemBag?.Length ?? 0);
+			bool gridMoved = false;
+			if (GameCanvas.keyPressed[(!GameApplication.isPC) ? 2 : 21])
+			{ selected = ModKit.BagViewMod.StepHorizontalSelection(selected, bodyLen, gridLen, 0, -1); gridMoved = true; }
+			else if (GameCanvas.keyPressed[(!GameApplication.isPC) ? 8 : 22])
+			{ selected = ModKit.BagViewMod.StepHorizontalSelection(selected, bodyLen, gridLen, 0, 1); gridMoved = true; }
+			else if (selected > 0 && GameCanvas.keyPressed[(!GameApplication.isPC) ? 4 : 23])
+			{ selected = ModKit.BagViewMod.StepHorizontalSelection(selected, bodyLen, gridLen, -1, 0); gridMoved = true; }
+			else if (selected > 0 && GameCanvas.keyPressed[(!GameApplication.isPC) ? 6 : 24])
+			{ selected = ModKit.BagViewMod.StepHorizontalSelection(selected, bodyLen, gridLen, 1, 0); gridMoved = true; }
+			if (gridMoved)
+			{
+				newSelected = 0;
+				lastSelect[currentTabIndex] = selected;
+				cSelected = 0;
+				if (selected > 0)
+				{
+					int topY = ModKit.BagViewMod.GetHorizontalSlotTopY(selected, bodyLen, ITEM_HEIGHT, isBox);
+					cmtoY = System.Math.Clamp(topY - (hScroll - ModKit.BagViewMod.HeaderBarH) / 2, 0, System.Math.Max(0, cmyLim));
+					cmy = cmtoY;
+				}
+			}
+		}
+		else if (GameCanvas.keyPressed[(!GameApplication.isPC) ? 2 : 21])
 		{
 			flag = true;
 			if (isTabInven() && isnewInventory)
@@ -2983,8 +3011,14 @@ public class Panel : IActionListener, IChatable
 				pointerDownTime++;
 				if (pointerDownTime > 5 && pointerDownFirstX == GameCanvas.py && !isDownWhenRunning)
 				{
+					if ((isInventoryViewActive() || isBoxViewActive())
+						&& ModKit.BagViewMod.HitTestToggleButton(GameCanvas.px, GameCanvas.py, xScroll, yScroll, wScroll, isBoxViewActive()))
+					{
+						return;
+					}
 					pointerDownFirstX = -1000;
-					selected = (cmtoY + GameCanvas.py - yScroll) / ITEM_HEIGHT;
+					if (isBagGridActive()) newSelected = 0;
+					selected = resolveInventoryPointerSlot();
 					if (selected >= currentListLength)
 					{
 						selected = -1;
@@ -3037,10 +3071,26 @@ public class Panel : IActionListener, IChatable
 		GameCanvas.isPointerJustRelease = false;
 		if (Res.abs(i2) < 20 && Res.abs(GameCanvas.py - pointerDownFirstX) < 20 && !isDownWhenRunning)
 		{
+			if ((isInventoryViewActive() || isBoxViewActive())
+				&& ModKit.BagViewMod.HitTestToggleButton(GameCanvas.px, GameCanvas.py, xScroll, yScroll, wScroll, isBoxViewActive()))
+			{
+				ModKit.BagViewMod.ToggleLayout();
+				newSelected = 0;
+				cmy = (cmtoY = 0);
+				if (isBoxViewActive()) setTabBox();
+				else setTabInventory(resetSelect: true);
+				selected = -1;
+				cp = null;
+				pointerIsDowning = false;
+				pointerDownTime = 0;
+				SoundMn.gI().panelClick();
+				return;
+			}
 			cmRun = 0;
 			cmtoY = cmy;
 			pointerDownFirstX = -1000;
-			selected = (cmtoY + GameCanvas.py - yScroll) / ITEM_HEIGHT;
+			if (isBagGridActive()) newSelected = 0;
+			selected = resolveInventoryPointerSlot();
 			if (selected >= currentListLength)
 			{
 				selected = -1;
@@ -3093,7 +3143,7 @@ public class Panel : IActionListener, IChatable
 
 	private void updateKeyInTabBar()
 	{
-		if ((scroll != null && scroll.pointerIsDowning) || pointerIsDowning)
+		if ((scroll != null && scroll.pointerIsDowning) || pointerIsDowning || (isBagGridActive() && selected > 0))
 		{
 			return;
 		}
@@ -3655,12 +3705,22 @@ public class Panel : IActionListener, IChatable
 
 	private void setTabBox()
 	{
-		currentListLength = checkCurrentListLength(Char.myCharz().arrItemBox.Length);
 		ITEM_HEIGHT = 24;
-		cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
-		if (cmyLim < 0)
+		int boxLen = Char.myCharz().arrItemBox?.Length ?? 0;
+		if (ModKit.BagViewMod.IsHorizontalGrid)
 		{
-			cmyLim = 9;
+			newSelected = 0;
+			currentListLength = boxLen + 1;
+			cmyLim = ModKit.BagViewMod.ComputeBoxHorizontalMaxScroll(boxLen, hScroll);
+		}
+		else
+		{
+			currentListLength = checkCurrentListLength(boxLen);
+			cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
+			if (cmyLim < 0)
+			{
+				cmyLim = 9;
+			}
 		}
 		cmy = (cmtoY = cmyLast[currentTabIndex]);
 		if (cmy < 0)
@@ -3708,9 +3768,20 @@ public class Panel : IActionListener, IChatable
 			size_tab = (sbyte)(num / 20 + ((num % 20 > 0) ? 1 : 0));
 			return;
 		}
-		currentListLength = checkCurrentListLength(Char.myCharz().arrItemBody.Length + Char.myCharz().arrItemBag.Length);
 		ITEM_HEIGHT = 24;
-		cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
+		if (ModKit.BagViewMod.IsHorizontalGrid)
+		{
+			newSelected = 0;
+			int bodyLen = Char.myCharz().arrItemBody?.Length ?? 0;
+			int bagLen = Char.myCharz().arrItemBag?.Length ?? 0;
+			currentListLength = bodyLen + bagLen + 1;
+			cmyLim = ModKit.BagViewMod.ComputeInventoryHorizontalMaxScroll(bodyLen, bagLen, ITEM_HEIGHT, hScroll);
+		}
+		else
+		{
+			currentListLength = checkCurrentListLength(Char.myCharz().arrItemBody.Length + Char.myCharz().arrItemBag.Length);
+			cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
+		}
 		cmy = (cmtoY = cmyLast[currentTabIndex]);
 		if (cmyLim < 0)
 		{
@@ -4319,7 +4390,7 @@ public class Panel : IActionListener, IChatable
 							}
 						}
 					}
-					mFont2.drawString(g, item.template.name + text, num2 + 5, num3 + 1, 0);
+					mFont2.drawString(g, ModKit.BagViewMod.ClipText(mFont2, ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text), num4 - 6), num2 + 5, num3 + 1, 0);
 					string text2 = string.Empty;
 					if (item.itemOption != null && item.itemOption.Length >= 1)
 					{
@@ -5007,9 +5078,14 @@ public class Panel : IActionListener, IChatable
 		try
 		{
 			Item[] arrItemBox = Char.myCharz().arrItemBox;
+			if (ModKit.BagViewMod.IsHorizontalGrid)
+			{
+				paintBoxHorizontal(g, arrItemBox);
+				return;
+			}
 			currentListLength = checkCurrentListLength(arrItemBox.Length);
 			int num = arrItemBox.Length / 20 + ((arrItemBox.Length % 20 > 0) ? 1 : 0);
-			TAB_W_NEW = wScroll / num;
+			TAB_W_NEW = ModKit.BagViewMod.GetPageTabWidth(wScroll, num);
 			for (int i = 0; i < currentListLength; i++)
 			{
 				int num2 = xScroll + 36;
@@ -5033,6 +5109,7 @@ public class Panel : IActionListener, IChatable
 						g.fillRect(xScroll + j * TAB_W_NEW, num3 + 9 + num9, TAB_W_NEW - 1, 14);
 						mFont.tahoma_7_grey.drawString(g, string.Empty + j, xScroll + j * TAB_W_NEW + TAB_W_NEW / 2, yScroll + 11 + num9, mFont.CENTER);
 					}
+					ModKit.BagViewMod.PaintToggleButton(g, xScroll, yScroll, wScroll, isBox: true);
 					continue;
 				}
 				g.setColor((i != selected) ? 15196114 : 16383818);
@@ -5091,7 +5168,7 @@ public class Panel : IActionListener, IChatable
 						}
 					}
 				}
-				mFont2.drawString(g, item.template.name + text, num2 + 5, num3 + 1, 0);
+				mFont2.drawString(g, ModKit.BagViewMod.ClipText(mFont2, ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, text), num4 - 6), num2 + 5, num3 + 1, 0);
 				string text2 = string.Empty;
 				if (item.itemOption != null)
 				{
@@ -6046,9 +6123,20 @@ public class Panel : IActionListener, IChatable
 		g.setColor(16711680);
 		Item[] arrItemBody2 = Char.myCharz().arrItemBody;
 		Item[] arrItemBag2 = Char.myCharz().arrItemBag;
+		if (ModKit.BagViewMod.IsHorizontalGrid)
+		{
+			newSelected = 0;
+			int bagUsed = 0;
+			for (int u = 0; u < arrItemBag2.Length; u++) if (arrItemBag2[u] != null) bagUsed++;
+			ModKit.BagViewMod.PaintHorizontalHeader(g, "Trang bị · Túi " + bagUsed + "/" + arrItemBag2.Length, xScroll, yScroll, wScroll, isBox: false);
+			ModKit.BagViewMod.PaintToggleButton(g, xScroll, yScroll, wScroll, isBox: false);
+			paintInventoryHorizontal(g, arrItemBody2, arrItemBag2);
+			return;
+		}
 		currentListLength = checkCurrentListLength(arrItemBody2.Length + arrItemBag2.Length);
 		int num18 = (arrItemBody2.Length + arrItemBag2.Length) / 20 + (((arrItemBody2.Length + arrItemBag2.Length) % 20 > 0) ? 1 : 0);
-		TAB_W_NEW = wScroll / num18;
+		if (num18 < 1) num18 = 1;
+		TAB_W_NEW = ModKit.BagViewMod.GetPageTabWidth(wScroll, num18);
 		for (int num19 = 0; num19 < num18; num19++)
 		{
 			int num20 = ((num19 == newSelected && selected == 0) ? ((GameCanvas.gameTick % 10 < 7) ? (-1) : 0) : 0);
@@ -6063,128 +6151,23 @@ public class Panel : IActionListener, IChatable
 			}
 			mFont.tahoma_7_grey.drawString(g, string.Empty + (num19 + 1), xScroll + num19 * TAB_W_NEW + TAB_W_NEW / 2, 91 + num20 - 10, mFont.CENTER);
 		}
+		ModKit.BagViewMod.PaintToggleButton(g, xScroll, yScroll, wScroll, isBox: false);
 		g.setClip(xScroll, yScroll + 21, wScroll, hScroll - 21);
 		g.translate(0, -cmy);
 		try
 		{
 			for (int num22 = 1; num22 < currentListLength; num22++)
 			{
-				int num23 = xScroll + 36;
 				int num24 = yScroll + num22 * ITEM_HEIGHT;
-				int num25 = wScroll - 36;
-				int h2 = ITEM_HEIGHT - 1;
-				int num26 = xScroll;
-				int num27 = yScroll + num22 * ITEM_HEIGHT;
-				int num28 = 34;
-				int num29 = ITEM_HEIGHT - 1;
 				if (num24 - cmy > yScroll + hScroll || num24 - cmy < yScroll - ITEM_HEIGHT)
 				{
 					continue;
 				}
-				bool inventorySelect_isbody = GetInventorySelect_isbody(num22, newSelected, Char.myCharz().arrItemBody);
+				bool inventorySelect_isbody = GetInventorySelect_isbody(num22, newSelected, arrItemBody2);
 				int inventorySelect_body = GetInventorySelect_body(num22, newSelected);
-				int inventorySelect_bag = GetInventorySelect_bag(num22, newSelected, Char.myCharz().arrItemBody);
-				g.setColor((num22 == selected) ? 16383818 : ((!inventorySelect_isbody) ? 15723751 : 15196114));
-				g.fillRect(num23, num24, num25, h2);
-				g.setColor((num22 == selected) ? 9541120 : ((!inventorySelect_isbody) ? 11837316 : 9993045));
-				Item item3 = ((!inventorySelect_isbody) ? arrItemBag2[inventorySelect_bag] : arrItemBody2[inventorySelect_body]);
-				if (item3 != null)
-				{
-					for (int num30 = 0; num30 < item3.itemOption.Length; num30++)
-					{
-						if (item3.itemOption[num30].optionTemplate.id == 72 && item3.itemOption[num30].param > 0)
-						{
-							byte id = (byte)GetColor_Item_Upgrade(item3.itemOption[num30].param);
-							int color_ItemBg = GetColor_ItemBg(id);
-							if (color_ItemBg != -1)
-							{
-								g.setColor((num22 != selected) ? GetColor_ItemBg(id) : GetColor_ItemBg(id));
-							}
-						}
-					}
-				}
-				g.fillRect(num26, num27, num28, num29);
-				if (item3 != null && item3.isSelect && GameCanvas.panel.type == 12)
-				{
-					g.setColor((num22 != selected) ? 6047789 : 7040779);
-					g.fillRect(num26, num27, num28, num29);
-				}
-				if (item3 == null)
-				{
-					continue;
-				}
-				string text3 = string.Empty;
-				mFont mFont4 = mFont.tahoma_7_green2;
-				if (item3.itemOption != null)
-				{
-					for (int num31 = 0; num31 < item3.itemOption.Length; num31++)
-					{
-						if (item3.itemOption[num31].optionTemplate.id == 72)
-						{
-							text3 = " [+" + item3.itemOption[num31].param + "]";
-						}
-						if (item3.itemOption[num31].optionTemplate.id == 41)
-						{
-							if (item3.itemOption[num31].param == 1)
-							{
-								mFont4 = GetFont(0);
-							}
-							else if (item3.itemOption[num31].param == 2)
-							{
-								mFont4 = GetFont(2);
-							}
-							else if (item3.itemOption[num31].param == 3)
-							{
-								mFont4 = GetFont(8);
-							}
-							else if (item3.itemOption[num31].param == 4)
-							{
-								mFont4 = GetFont(7);
-							}
-						}
-					}
-				}
-				mFont4.drawString(g, item3.template.name + text3, num23 + 5, num24 + 1, 0);
-				string text4 = string.Empty;
-				if (item3.itemOption != null)
-				{
-					if (item3.itemOption.Length > 0 && item3.itemOption[0] != null && item3.itemOption[0].optionTemplate.id != 102 && item3.itemOption[0].optionTemplate.id != 107)
-					{
-						text4 += item3.itemOption[0].getOptionString();
-					}
-					mFont mFont5 = mFont.tahoma_7_blue;
-					if (item3.compare < 0 && item3.template.type != 5)
-					{
-						mFont5 = mFont.tahoma_7_red;
-					}
-					if (item3.itemOption.Length > 1)
-					{
-						for (int num32 = 1; num32 < 2; num32++)
-						{
-							if (item3.itemOption[num32] != null && item3.itemOption[num32].optionTemplate.id != 102 && item3.itemOption[num32].optionTemplate.id != 107)
-							{
-								text4 = text4 + "," + item3.itemOption[num32].getOptionString();
-							}
-						}
-					}
-					mFont5.drawString(g, text4, num23 + 5, num24 + 11, mFont.LEFT);
-				}
-				SmallImage.drawSmallImage(g, item3.template.iconID, num26 + num28 / 2, num27 + num29 / 2, 0, 3);
-				if (item3.itemOption != null)
-				{
-					for (int num33 = 0; num33 < item3.itemOption.Length; num33++)
-					{
-						paintOptItem(g, item3.itemOption[num33].optionTemplate.id, item3.itemOption[num33].param, num26, num27, num28, num29);
-					}
-					for (int num34 = 0; num34 < item3.itemOption.Length; num34++)
-					{
-						paintOptSlotItem(g, item3.itemOption[num34].optionTemplate.id, item3.itemOption[num34].param, num26, num27, num28, num29);
-					}
-				}
-				if (item3.quantity > 1)
-				{
-					mFont.tahoma_7_yellow.drawString(g, string.Empty + item3.quantity, num26 + num28, num27 + num29 - mFont.tahoma_7_yellow.getHeight(), 1);
-				}
+				int inventorySelect_bag = GetInventorySelect_bag(num22, newSelected, arrItemBody2);
+				Item item3 = (!inventorySelect_isbody) ? arrItemBag2[inventorySelect_bag] : arrItemBody2[inventorySelect_body];
+				paintInventoryDetailRow(g, item3, num22 == selected, inventorySelect_isbody, xScroll, num24, 34, ITEM_HEIGHT - 1, xScroll + 36, num24, wScroll - 36, ITEM_HEIGHT - 1);
 			}
 		}
 		catch (Exception)
@@ -7956,7 +7939,7 @@ public class Panel : IActionListener, IChatable
 		if (currItem != null)
 		{
 			Char.myCharz().setPartTemp(currItem.headTemp, currItem.bodyTemp, currItem.legTemp, currItem.bagTemp);
-			GameCanvas.menu.startAt(myVector, X, (selected + 1) * ITEM_HEIGHT - cmy + yScroll);
+			GameCanvas.menu.startAt(myVector, X, ModKit.BagViewMod.GetMenuPopupY(isBagGridActive(), false, selected, Char.myCharz().arrItemBody?.Length ?? 0, yScroll, hScroll, cmy, ITEM_HEIGHT, GameCanvas.h));
 			addItemDetail(currItem);
 		}
 		else
@@ -8079,7 +8062,7 @@ public class Panel : IActionListener, IChatable
 						myVector.addElement(new Command(mResources.SALE, this, 3002, currItem));
 					}
 				}
-				GameCanvas.menu.startAt(myVector, X, (selected + 1) * ITEM_HEIGHT - cmy + yScroll);
+				GameCanvas.menu.startAt(myVector, X, ModKit.BagViewMod.GetMenuPopupY(isBagGridActive(), false, selected, Char.myCharz().arrItemBody?.Length ?? 0, yScroll, hScroll, cmy, ITEM_HEIGHT, GameCanvas.h));
 				addItemDetail(currItem);
 			}
 			else
@@ -9178,14 +9161,15 @@ public class Panel : IActionListener, IChatable
 			{
 				myVector.addElement(new Command(mResources.MOVEOUT, this, 2011, currItem));
 			}
-			GameCanvas.menu.startAt(myVector, X, (selected + 1) * ITEM_HEIGHT - cmy + yScroll);
+			GameCanvas.menu.startAt(myVector, X, ModKit.BagViewMod.GetMenuPopupY(isBagGridActive(), isBoxViewActive(), selected, Char.myCharz().arrItemBody?.Length ?? 0, yScroll, hScroll, cmy, ITEM_HEIGHT, GameCanvas.h));
 			addItemDetail(currItem);
 		}
 		else
 		{
 			cp = null;
 		}
-		cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
+		if (!isBagGridActive())
+			cmyLim = currentListLength * ITEM_HEIGHT - hScroll;
 	}
 
 	public void itemRequest(sbyte itemAction, string info, sbyte where, sbyte index)
@@ -11070,6 +11054,251 @@ public class Panel : IActionListener, IChatable
 		return num - arrItem.Length;
 	}
 
+	private bool isInventoryViewActive()
+		=> (type == 0 && currentTabIndex == 1)
+			|| (type == 2 && currentTabIndex == 1)
+			|| type == 7
+			|| (type == 12 && currentTabIndex == 1)
+			|| (type == 13 && currentTabIndex == 0 && Equals(GameCanvas.panel))
+			|| (type == 21 && currentTabIndex == 2)
+			|| (type == 1 && currentTabIndex == currentTabName.Length - 1 && GameCanvas.panel2 == null && typeShop != 2);
+
+	private bool isBoxViewActive()
+		=> type == 2 && currentTabIndex == 0 && !Equals(GameCanvas.panel2);
+
+	private bool isBagGridActive()
+		=> ModKit.BagViewMod.IsHorizontalGrid && (isInventoryViewActive() || isBoxViewActive());
+
+	private int resolveInventoryPointerSlot()
+	{
+		if (isBagGridActive())
+		{
+			if (isBoxViewActive())
+				return ModKit.BagViewMod.HitTestBoxHorizontal(GameCanvas.px, GameCanvas.py, xScroll, yScroll, wScroll, cmtoY, Char.myCharz().arrItemBox?.Length ?? 0);
+			int bodyLen = Char.myCharz().arrItemBody?.Length ?? 0;
+			int bagLen = Char.myCharz().arrItemBag?.Length ?? 0;
+			return ModKit.BagViewMod.HitTestInventoryHorizontal(GameCanvas.px, GameCanvas.py, xScroll, yScroll, wScroll, cmtoY, bodyLen, bagLen, ITEM_HEIGHT);
+		}
+		return (cmtoY + GameCanvas.py - yScroll) / ITEM_HEIGHT;
+	}
+
+	private void paintInventoryDetailRow(mGraphics g, Item item, bool isSel, bool isBody, int iconX, int iconY, int iconW, int iconH, int textX, int textY, int textW, int textH)
+	{
+		g.setColor(isSel ? 16383818 : ((!isBody) ? 15723751 : 15196114));
+		g.fillRect(textX, textY, textW, textH);
+		g.setColor(isSel ? 9541120 : ((!isBody) ? 11837316 : 9993045));
+		if (item?.itemOption != null)
+		{
+			for (int k = 0; k < item.itemOption.Length; k++)
+			{
+				if (item.itemOption[k].optionTemplate.id == 72 && item.itemOption[k].param > 0)
+				{
+					int cBg = GetColor_ItemBg((byte)GetColor_Item_Upgrade(item.itemOption[k].param));
+					if (cBg != -1) g.setColor(cBg);
+				}
+			}
+		}
+		g.fillRect(iconX, iconY, iconW, iconH);
+		if (item != null && item.isSelect && GameCanvas.panel.type == 12)
+		{
+			g.setColor(isSel ? 7040779 : 6047789);
+			g.fillRect(iconX, iconY, iconW, iconH);
+		}
+		if (item?.template == null) return;
+
+		string upSuffix = string.Empty;
+		mFont nameFont = mFont.tahoma_7_green2;
+		if (item.itemOption != null)
+		{
+			for (int l = 0; l < item.itemOption.Length; l++)
+			{
+				if (item.itemOption[l].optionTemplate.id == 72 && item.itemOption[l].param > 0)
+					upSuffix = " [+" + item.itemOption[l].param + "]";
+				if (item.itemOption[l].optionTemplate.id == 41)
+				{
+					if (item.itemOption[l].param == 1) nameFont = GetFont(0);
+					else if (item.itemOption[l].param == 2) nameFont = GetFont(2);
+					else if (item.itemOption[l].param == 3) nameFont = GetFont(8);
+					else if (item.itemOption[l].param == 4) nameFont = GetFont(7);
+				}
+			}
+		}
+		var ov = ModKit.BagViewMod.ExtractOverlayInfo(item);
+		int starCount = System.Math.Max(ov.TotalStars, ov.FilledStars);
+		int topRightReserve = starCount > 0 ? 24 : (!string.IsNullOrEmpty(ov.HsdTag) ? mFont.tahoma_7_blue.getWidth(ov.HsdTag) + 6 : 4);
+		string titleStr = ModKit.BagViewMod.ClipText(nameFont, ModKit.BagViewMod.FormatItemTitle(item.template.id, item.template.name, upSuffix), textW - topRightReserve - 6);
+		nameFont.drawString(g, titleStr, textX + 5, textY + 1, 0);
+
+		string sub = string.Empty;
+		if (item.itemOption != null)
+		{
+			if (item.itemOption.Length > 0 && item.itemOption[0] != null && item.itemOption[0].optionTemplate.id != 102 && item.itemOption[0].optionTemplate.id != 107)
+				sub += item.itemOption[0].getOptionString();
+			mFont subFont = (item.compare < 0 && item.template.type != 5) ? mFont.tahoma_7_red : mFont.tahoma_7_blue;
+			if (string.IsNullOrEmpty(ov.EnchantSummary) && item.itemOption.Length > 1 && item.itemOption[1] != null
+				&& item.itemOption[1].optionTemplate.id != 102 && item.itemOption[1].optionTemplate.id != 107)
+				sub = sub + "," + item.itemOption[1].getOptionString();
+			int botMaxW = textW - 8;
+			if (!string.IsNullOrEmpty(ov.EnchantSummary))
+			{
+				mFont sumFont = ov.IsSkh ? mFont.tahoma_7b_yellow : mFont.tahoma_7_blue;
+				botMaxW = textW - sumFont.getWidth(ov.EnchantSummary) - 10;
+			}
+			subFont.drawString(g, ModKit.BagViewMod.ClipText(subFont, sub, botMaxW), textX + 5, textY + 11, mFont.LEFT);
+		}
+
+		SmallImage.drawSmallImage(g, item.template.iconID, iconX + iconW / 2, iconY + iconH / 2, 0, 3);
+		if (item.itemOption != null)
+		{
+			for (int n = 0; n < item.itemOption.Length; n++)
+				paintOptItem(g, item.itemOption[n].optionTemplate.id, item.itemOption[n].param, iconX, iconY, iconW, iconH);
+			for (int n = 0; n < item.itemOption.Length; n++)
+				paintOptSlotItem(g, item.itemOption[n].optionTemplate.id, item.itemOption[n].param, iconX, iconY, iconW, iconH);
+		}
+		if (item.quantity > 1)
+			mFont.tahoma_7_yellow.drawString(g, item.quantity.ToString(), iconX + iconW, iconY + iconH - mFont.tahoma_7_yellow.getHeight(), 1);
+		paintRowOverlayRight(g, ov, textX + textW, textY);
+	}
+
+	private void paintRowOverlayRight(mGraphics g, ModKit.BagViewMod.ItemOverlayInfo ov, int rightX, int rowY)
+	{
+		int starCount = System.Math.Max(ov.TotalStars, ov.FilledStars);
+		if (starCount > 0)
+		{
+			Image starImg = (ov.FilledStars >= 5) ? (imgStar8 ?? imgStar) : ((ov.FilledStars > 0) ? imgStar : (imgMaxStar ?? imgStar));
+			if (starImg != null) g.drawImage(starImg, rightX - 7, rowY + 5, 3);
+			mFont starFont = (ov.FilledStars >= 5) ? mFont.tahoma_7b_yellow : ((ov.FilledStars > 0) ? mFont.tahoma_7b_green2 : mFont.tahoma_7_grey);
+			starFont.drawString(g, starCount.ToString(), rightX - 13, rowY + 1, mFont.RIGHT);
+		}
+		else if (!string.IsNullOrEmpty(ov.HsdTag))
+		{
+			mFont.tahoma_7_blue.drawString(g, ov.HsdTag, rightX - 2, rowY + 1, mFont.RIGHT);
+		}
+		if (!string.IsNullOrEmpty(ov.EnchantSummary))
+		{
+			mFont sumFont = ov.IsSkh ? mFont.tahoma_7b_yellow : mFont.tahoma_7_blue;
+			sumFont.drawString(g, ov.EnchantSummary, rightX - 2, rowY + 11, mFont.RIGHT);
+		}
+	}
+
+	private void paintInventoryHorizontal(mGraphics g, Item[] arrItemBody, Item[] arrItemBag)
+	{
+		int bodyLen = arrItemBody.Length;
+		int bagLen = arrItemBag.Length;
+		currentListLength = bodyLen + bagLen + 1;
+		int baseY = yScroll + ModKit.BagViewMod.HeaderBarH;
+		cmyLim = ModKit.BagViewMod.ComputeInventoryHorizontalMaxScroll(bodyLen, bagLen, ITEM_HEIGHT, hScroll);
+		if (cmy > cmyLim) cmy = (cmtoY = cmyLim);
+		g.setClip(xScroll, baseY, wScroll, hScroll - ModKit.BagViewMod.HeaderBarH);
+		g.translate(0, -cmy);
+		try
+		{
+			for (int b = 0; b < bodyLen; b++)
+			{
+				int ry = baseY + b * ITEM_HEIGHT;
+				if (ry - cmy > yScroll + hScroll || ry + ITEM_HEIGHT - cmy < baseY) continue;
+				paintInventoryDetailRow(g, arrItemBody[b], selected == b + 1, true, xScroll, ry, 34, ITEM_HEIGHT - 1, xScroll + 36, ry, wScroll - 36, ITEM_HEIGHT - 1);
+			}
+			int gridStartY = baseY + bodyLen * ITEM_HEIGHT + ModKit.BagViewMod.BodyToGridGap;
+			int cellW = ModKit.BagViewMod.GetGridCellW(wScroll);
+			for (int k = 0; k < bagLen; k++)
+			{
+				int cx = xScroll + 2 + (k % ModKit.BagViewMod.GridCols) * cellW;
+				int cy = gridStartY + (k / ModKit.BagViewMod.GridCols) * ModKit.BagViewMod.GridCellH;
+				int cw = cellW - 2;
+				int ch = ModKit.BagViewMod.GridCellH - 2;
+				if (cy - cmy > yScroll + hScroll || cy + ch - cmy < baseY) continue;
+				paintHorizontalGridCell(g, arrItemBag[k], selected == bodyLen + 1 + k, cx, cy, cw, ch, defaultBg: 11837316);
+			}
+		}
+		catch (Exception) { }
+		paintScrollArrow(g);
+	}
+
+	private void paintBoxHorizontal(mGraphics g, Item[] arrItemBox)
+	{
+		g.translate(0, cmy);
+		newSelected = 0;
+		int boxLen = arrItemBox.Length;
+		int used = 0;
+		for (int i = 0; i < boxLen; i++) if (arrItemBox[i] != null) used++;
+		currentListLength = boxLen + 1;
+		ModKit.BagViewMod.PaintHorizontalHeader(g, "Rương " + used + "/" + boxLen, xScroll, yScroll, wScroll, isBox: true);
+		ModKit.BagViewMod.PaintToggleButton(g, xScroll, yScroll, wScroll, isBox: true);
+		int baseY = yScroll + ModKit.BagViewMod.HeaderBarH + 3;
+		cmyLim = ModKit.BagViewMod.ComputeBoxHorizontalMaxScroll(boxLen, hScroll);
+		if (cmy > cmyLim) cmy = (cmtoY = cmyLim);
+		g.setClip(xScroll, baseY, wScroll, hScroll - (ModKit.BagViewMod.HeaderBarH + 3));
+		g.translate(0, -cmy);
+		try
+		{
+			int cellW = ModKit.BagViewMod.GetGridCellW(wScroll);
+			for (int k = 0; k < boxLen; k++)
+			{
+				int cx = xScroll + 2 + (k % ModKit.BagViewMod.GridCols) * cellW;
+				int cy = baseY + (k / ModKit.BagViewMod.GridCols) * ModKit.BagViewMod.GridCellH;
+				int cw = cellW - 2;
+				int ch = ModKit.BagViewMod.GridCellH - 2;
+				if (cy - cmy > yScroll + hScroll || cy + ch - cmy < baseY) continue;
+				paintHorizontalGridCell(g, arrItemBox[k], selected == k + 1, cx, cy, cw, ch, defaultBg: 9993045);
+			}
+		}
+		catch (Exception) { }
+		paintScrollArrow(g);
+	}
+
+	private void paintHorizontalGridCell(mGraphics g, Item it, bool isSel, int cx, int cy, int cw, int ch, int defaultBg)
+	{
+		int bgColor = isSel ? 16383818 : defaultBg;
+		if (it?.itemOption != null)
+		{
+			for (int k = 0; k < it.itemOption.Length; k++)
+				if (it.itemOption[k].optionTemplate.id == 72 && it.itemOption[k].param > 0)
+				{ int up = GetColor_ItemBg((byte)GetColor_Item_Upgrade(it.itemOption[k].param)); if (up != -1) bgColor = up; }
+		}
+		g.setColor(bgColor);
+		g.fillRect(cx, cy, cw, ch);
+		if (it != null && it.isSelect && GameCanvas.panel.type == 12)
+		{
+			g.setColor(isSel ? 7040779 : 6047789);
+			g.fillRect(cx, cy, cw, ch);
+		}
+		if (isSel)
+		{
+			g.setColor(16777215);
+			g.drawRect(cx, cy, cw - 1, ch - 1);
+		}
+		if (it?.template == null) return;
+
+		SmallImage.drawSmallImage(g, it.template.iconID, cx + cw / 2, cy + ch / 2, 0, 3);
+		if (it.itemOption != null)
+		{
+			for (int n = 0; n < it.itemOption.Length; n++)
+				paintOptItem(g, it.itemOption[n].optionTemplate.id, it.itemOption[n].param, cx, cy, cw, ch);
+			for (int n = 0; n < it.itemOption.Length; n++)
+				paintOptSlotItem(g, it.itemOption[n].optionTemplate.id, it.itemOption[n].param, cx, cy, cw, ch);
+		}
+		ModKit.BagViewMod.PaintGridIdTag(g, it.template.id, cx, cy);
+		var ov = ModKit.BagViewMod.ExtractOverlayInfo(it);
+		if (ov.UpgradeLvl > 0)
+			mFont.tahoma_7b_blue.drawString(g, "+" + ov.UpgradeLvl, cx + cw - 1, cy, mFont.RIGHT);
+		else if (!string.IsNullOrEmpty(ov.HsdTag))
+			mFont.tahoma_7b_blue.drawString(g, ov.HsdTag, cx + cw - 1, cy, mFont.RIGHT);
+		if (ov.IsSkh)
+			mFont.tahoma_7b_yellow.drawString(g, "SKH", cx + 1, cy + ch - 10, mFont.LEFT);
+		int starCount = System.Math.Max(ov.TotalStars, ov.FilledStars);
+		if (starCount > 0)
+		{
+			Image starImg = (ov.FilledStars >= 5) ? (imgStar8 ?? imgStar) : ((ov.FilledStars > 0) ? imgStar : (imgMaxStar ?? imgStar));
+			if (starImg != null) g.drawImage(starImg, cx + cw - 5, cy + ch - 5, 3);
+			mFont.tahoma_7b_yellow.drawString(g, starCount.ToString(), cx + cw - 10, cy + ch - 10, mFont.RIGHT);
+		}
+		else if (it.quantity > 1)
+			mFont.tahoma_7_yellow.drawString(g, it.quantity.ToString(), cx + cw - 1, cy + ch - 10, mFont.RIGHT);
+		else if (ov.TdltMinutes >= 0)
+			mFont.tahoma_7_yellow.drawString(g, ov.TdltMinutes + "P", cx + cw - 1, cy + ch - 10, mFont.RIGHT);
+	}
+
 	private bool isTabInven()
 	{
 		if ((type == 0 && currentTabIndex == 1) || (type == 7 && currentTabIndex == 0))
@@ -11171,9 +11400,17 @@ public class Panel : IActionListener, IChatable
 
 	private void setNewSelected(int arrLength, bool resetSelect, bool isTabBox)
 	{
+		if (ModKit.BagViewMod.IsHorizontalGrid)
+		{
+			newSelected = 0;
+			if (!isTabBox) setTabInventory(resetSelect);
+			else setTabBox();
+			return;
+		}
 		int num = arrLength / 20 + ((arrLength % 20 > 0) ? 1 : 0);
 		int num2 = xScroll;
-		newSelected = (GameCanvas.px - num2) / TAB_W_NEW;
+		int tw = TAB_W_NEW > 0 ? TAB_W_NEW : 20;
+		newSelected = (GameCanvas.px - num2) / tw;
 		if (newSelected > num - 1)
 		{
 			newSelected = num - 1;

@@ -41,13 +41,20 @@ namespace Mod.Core
         private long lastPortalMoveAtMs;
         private bool rpProbedOnMap;
         private int dropNudgeDir;
+        private int sameMapTravelId = -1;
+        private long sameMapTravelSinceMs;
 
         public override string Name => "Core.MapRouter";
         public int TargetMapId => targetMapId;
         public int CurrentStepToMapId => (activeRoute != null && stepIndex >= 0 && stepIndex < activeRoute.Count) ? activeRoute[stepIndex].ToMap : -1;
+        public bool IsCurrentStepNpcMenu => activeRoute != null && stepIndex >= 0 && stepIndex < activeRoute.Count && activeRoute[stepIndex].Kind == EdgeKind.NpcMenu;
         public void ReplanCurrentRoute() { activeRoute = null; stepIndex = 0; stepStalls = 0; menuOpened = false; npcMenuStep = 0; }
         public bool IsBusy => targetMapId >= 0;
         public bool OwnsChangingMapFlag => setChangingMapByRouter;
+        public int GetStuckTravelSec(long nowMs)
+            => (IsBusy && sameMapTravelSinceMs > 0 && TileMap.mapID == sameMapTravelId)
+                ? (int)System.Math.Max(0L, (nowMs - sameMapTravelSinceMs) / 1000L)
+                : 0;
         public string StateLabel => IsBusy ? $"Nav->{targetMapId} ({stepIndex + 1}/{activeRoute?.Count ?? 0})" : "Idle";
 
         public bool GoTo(int goalMapId)
@@ -58,6 +65,11 @@ namespace Mod.Core
             targetMapId = goalMapId; activeRoute = null; stepIndex = 0; stepStalls = 0; replanCount = 0;
             stepStartedAtMs = 0; menuOpened = false; npcMenuStep = 0; lastMapChangeReqMs = 0; mapChangeAttempts = 0;
             portalProbeMode = 0; zoneResyncCountOnMap = 0; lastProgressAtMs = 0; rpProbedOnMap = false; dropNudgeDir = 0;
+            if (GameOps.InGame && (sameMapTravelId != TileMap.mapID || sameMapTravelSinceMs == 0))
+            {
+                sameMapTravelId = TileMap.mapID;
+                sameMapTravelSinceMs = Environment.TickCount64;
+            }
             return true;
         }
 
@@ -66,6 +78,8 @@ namespace Mod.Core
             targetMapId = -1; activeRoute = null; stepIndex = 0; stepStalls = 0; replanCount = 0;
             menuOpened = false; npcMenuStep = 0; lastMapChangeReqMs = 0; mapChangeAttempts = 0;
             portalProbeMode = 0; zoneResyncCountOnMap = 0; lastProgressAtMs = 0; rpProbedOnMap = false; dropNudgeDir = 0;
+            ClearRouterChangingMapFlag();
+            if (Char.isLockKey && !Char.isLoadingMap) { Char.isLockKey = false; InfoDlg.hide(); }
             ControlLease.Release(LeaseName);
         }
 
@@ -96,7 +110,21 @@ namespace Mod.Core
             zoneResyncCountOnMap = 0;
             rpProbedOnMap = false;
             dropNudgeDir = 0;
+            sameMapTravelId = mapId;
+            sameMapTravelSinceMs = IsBusy ? Environment.TickCount64 : 0;
             GameOps.ResetMapMoveCounters();
+            Char meMap = GameOps.Me;
+            if (meMap != null)
+            {
+                meMap.wdx = 0;
+                meMap.wdy = 0;
+                meMap.isHide = false;
+                if (meMap.statusMe == 16)
+                {
+                    meMap.statusMe = 1;
+                    meMap.cp1 = meMap.cp2 = meMap.cp3 = 0;
+                }
+            }
             if (!IsBusy) return;
             stepStalls = 0;
             menuOpened = false;
@@ -165,9 +193,15 @@ namespace Mod.Core
             if (TileMap.mapID == targetMapId)
             {
                 int reached = targetMapId;
+                sameMapTravelSinceMs = 0;
                 Cancel();
                 ModIpc.EmitSignal("NAV_ARRIVED", reached.ToString());
                 return;
+            }
+            if (sameMapTravelId != TileMap.mapID || sameMapTravelSinceMs == 0)
+            {
+                sameMapTravelId = TileMap.mapID;
+                sameMapTravelSinceMs = nowMs;
             }
 
             if (!ControlLease.TryAcquire(LeaseName, LeaseTier.Navigation, 2500, nowMs, _ => { menuOpened = false; npcMenuStep = 0; }))
@@ -202,7 +236,7 @@ namespace Mod.Core
             {
                 GameOps.ResetMapMoveCounters();
                 rpProbedOnMap = false;
-                portalProbeMode = (portalProbeMode + 1) % 3;
+                portalProbeMode = (portalProbeMode + 1) % 4;
                 if (!soleExit)
                 {
                     Graph.PenalizeEdge(edge.FromMap, edge.ToMap, nowMs, 30000);
@@ -219,7 +253,7 @@ namespace Mod.Core
             if (GameOps.ResetPointCountOnMap >= 4 && edge.Kind == EdgeKind.Portal && !rpProbedOnMap)
             {
                 rpProbedOnMap = true;
-                portalProbeMode = (portalProbeMode + 1) % 3;
+                portalProbeMode = (portalProbeMode + 1) % 4;
             }
 
             if (lastProgressAtMs == 0)
@@ -269,14 +303,14 @@ namespace Mod.Core
 
                 if (stepStalls == 1 && edge.Kind == EdgeKind.Portal)
                 {
-                    portalProbeMode = (portalProbeMode + 1) % 3;
+                    portalProbeMode = (portalProbeMode + 1) % 4;
                     int awayX = meCur.cx > 140 ? meCur.cx - 84 : meCur.cx + 84;
                     GameOps.TeleportTo(awayX, meCur.cy, snapFloor: true, maxHopPx: 84);
                     return;
                 }
                 if (stepStalls >= 2)
                 {
-                    portalProbeMode = (portalProbeMode + 1) % 3;
+                    portalProbeMode = (portalProbeMode + 1) % 4;
                     if (edge.Kind == EdgeKind.Portal && !TileMap.isOfflineMap() && zoneResyncCountOnMap < 1 && nowMs - lastZoneResyncMs >= 15000L)
                     {
                         lastZoneResyncMs = nowMs;
@@ -332,7 +366,9 @@ namespace Mod.Core
                     ? System.Math.Clamp(minX, safeLoX, safeHiX)
                     : probeMode == 2
                         ? System.Math.Clamp((minX + maxX) / 2, safeLoX, safeHiX)
-                        : System.Math.Clamp(minX + 4, safeLoX, safeHiX);
+                        : probeMode == 3
+                            ? System.Math.Clamp(maxX - 4, safeLoX, safeHiX)
+                            : System.Math.Clamp(minX + 4, safeLoX, safeHiX);
             }
             else
             {
@@ -357,9 +393,13 @@ namespace Mod.Core
                 if (isEnter || isOffline || floorInside) ty = midY;
                 else ty = (effMaxY > minY + 24) ? System.Math.Clamp(effMaxY - 12, minY, effMaxY) : System.Math.Clamp(effMaxY - 2, minY, effMaxY);
             }
-            else
+            else if (probeMode == 2)
             {
                 ty = (effMaxY > minY + 4) ? System.Math.Clamp(minY + 2, minY, effMaxY) : maxY;
+            }
+            else
+            {
+                ty = floorInside ? floorY : maxY;
             }
             return (tx, ty);
         }
@@ -432,7 +472,7 @@ namespace Mod.Core
         {
             Char me = GameOps.Me;
             if (!GameOps.InGame || me == null) { engineLockSinceMs = 0; return; }
-            bool locked = Char.ischangingMap || me.isTeleport || me.isUsePlane;
+            bool locked = Char.ischangingMap || me.isTeleport || me.isUsePlane || me.statusMe == 16;
             if (!locked) { engineLockSinceMs = 0; engineLockMapId = TileMap.mapID; return; }
             if (engineLockSinceMs == 0 || engineLockMapId != TileMap.mapID)
             {
@@ -440,20 +480,38 @@ namespace Mod.Core
                 engineLockMapId = TileMap.mapID;
                 return;
             }
-            long limit = (me.isTeleport || me.isUsePlane) ? 12000L : 5000L;
+            long limit = me.statusMe == 16 ? 3500L : ((me.isTeleport || me.isUsePlane) ? 12000L : 5000L);
             if (nowMs - engineLockSinceMs >= limit)
             {
                 bool wasChanging = Char.ischangingMap;
+                bool wasResetPt = me.statusMe == 16;
                 Char.ischangingMap = false;
                 Char.isLockKey = false;
                 me.isTeleport = false;
                 me.isUsePlane = false;
+                me.isHide = false;
+                if (wasResetPt)
+                {
+                    me.statusMe = 1;
+                    me.cp1 = me.cp2 = me.cp3 = 0;
+                    me.wdx = 0;
+                    me.wdy = 0;
+                    if (TileMap.pxw > 48 && (me.cx < 24 || me.cx > TileMap.pxw - 24))
+                        me.cx = System.Math.Clamp(me.cx, 24, TileMap.pxw - 24);
+                    if (TileMap.pxh > 48 && (me.cy < 24 || me.cy > TileMap.pxh - 24))
+                        me.cy = System.Math.Clamp(GameOps.FindFloorY(me.cx, TileMap.pxh - 48), 24, TileMap.pxh - 24);
+                    me.cxSend = me.cx - 1;
+                    Service.gI().charMove();
+                }
                 setChangingMapByRouter = false;
                 changingMapSetAtMs = 0;
                 InfoDlg.hide();
                 engineLockSinceMs = 0;
                 if (wasChanging && me.isInWaypoint())
                 {
+                    // Đổi chế độ dò tọa độ cổng + tăng stepStalls ngay (tránh ping-pong 5s reset lastProgressAtMs ở cùng 1 điểm chết!)
+                    portalProbeMode = (portalProbeMode + 1) % 4;
+                    stepStalls++;
                     int safeX = TileMap.pxw > 160
                         ? (me.cx < TileMap.pxw / 2 ? me.cx + 72 : me.cx - 72)
                         : (me.cx > 80 ? me.cx - 48 : me.cx + 48);
@@ -486,6 +544,7 @@ namespace Mod.Core
         {
             Char me = GameOps.Me;
             if (me == null || Char.ischangingMap) return;
+            if (GameCanvas.menu != null && GameCanvas.menu.showMenu) GameOps.CloseMenu();
             if (lastMapChangeReqMs > 0 && nowMs - lastMapChangeReqMs < 1050L) return;
             if (mapLoadedAtMs > 0 && nowMs - mapLoadedAtMs < 550L) return;
             Waypoint wp = MatchWaypoint(edge);
@@ -499,13 +558,15 @@ namespace Mod.Core
                 wp.isEnter, wp.isOffline, TileMap.pxw, floorY, portalProbeMode);
 
             bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir);
-            if (!inBox && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 155L)
+            // Nếu lần dò cổng trước vừa thất bại (portalProbeMode > 0) mà vẫn đứng đúng tọa độ cũ -> bắt buộc bước tới (tx, ty) mới!
+            bool alreadyAligned = inBox && (portalProbeMode == 0 || (System.Math.Abs(me.cx - tx) <= 6 && System.Math.Abs(me.cy - ty) <= 12));
+            if (!alreadyAligned && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 155L)
                 return;
             bool nearPortal = System.Math.Abs(me.cx - tx) <= 140 && System.Math.Abs(me.cy - ty) <= 140;
             int hopCap = (GameOps.ResetPointCountOnMap >= 2 || nearPortal) ? 48 : 96;
             ExecuteAtomicTransition(
                 Char.ischangingMap,
-                inBox,
+                alreadyAligned,
                 () => { lastPortalMoveAtMs = nowMs; return GameOps.TeleportTo(tx, ty, snapFloor: false, maxHopPx: hopCap); },
                 () => IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir),
                 () => ActionGate.TryPass(ActionChannel.Move),

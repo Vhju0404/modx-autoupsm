@@ -40,7 +40,10 @@ namespace Mod.UpSm
         private bool activeShopIsSanta;
         private int buyAttempts;
         private int gemsBeforeBuy = -1;
+        private int lastFailedBuyGems = -1;
         private long tdltBuyBackoffUntilMs;
+
+        public bool IsBuySessionActive => travelStartedAtMs > 0;
 
         public void Reset()
         {
@@ -51,7 +54,26 @@ namespace Mod.UpSm
             flagPauseUntilMs = 0;
             recentFlagDeaths.Clear();
             FinishBuySession();
+            lastFailedBuyGems = -1;
             tdltBuyBackoffUntilMs = 0;
+        }
+
+        public void OnServerFeedback(string text, Char me)
+        {
+            if (travelStartedAtMs <= 0 || string.IsNullOrWhiteSpace(text)) return;
+            string f = ModConfig.Fold(text);
+            if (f.Contains("khongdungoc", StringComparison.Ordinal)
+                || f.Contains("thieungoc", StringComparison.Ordinal)
+                || f.Contains("khongduhongngoc", StringComparison.Ordinal)
+                || f.Contains("khongduluong", StringComparison.Ordinal)
+                || f.Contains("khongthemua", StringComparison.Ordinal))
+            {
+                lastFailedBuyGems = GetAvailableGems(me);
+                tdltBuyBackoffUntilMs = Environment.TickCount64 + 300000L;
+                if (MapRouter.Instance.IsBusy && MapRouter.Instance.TargetMapId == activeShopMapId)
+                    MapRouter.Instance.Cancel();
+                FinishBuySession();
+            }
         }
 
         public void SetManualFlagOverride(int flagType)
@@ -136,20 +158,17 @@ namespace Mod.UpSm
             if (item?.template == null || !IsTDLTTemplate(item.template.id)) return 0;
             if (item.itemOption != null)
             {
+                // TeaMobi dùng OPT 1 ("Thời gian sử dụng # phút") hoặc OPT 9 ("Hiệu lực trong # phút") — 0 phút trả 0 (không rơi xuống HSD ngày / quantity!)
                 for (int i = 0; i < item.itemOption.Length; i++)
                 {
                     ItemOption opt = item.itemOption[i];
-                    if (opt?.optionTemplate != null && opt.optionTemplate.id == 9 && opt.param > 0)
-                        return opt.param;
-                }
-                for (int i = 0; i < item.itemOption.Length; i++)
-                {
-                    ItemOption opt = item.itemOption[i];
-                    if (opt != null && opt.param > 0)
-                        return opt.param;
+                    if (opt?.optionTemplate == null) continue;
+                    int oid = opt.optionTemplate.id;
+                    if (oid == 1 || oid == 9 || ModConfig.Fold(opt.optionTemplate.name ?? "").Contains("phut", StringComparison.Ordinal))
+                        return System.Math.Max(0, opt.param);
                 }
             }
-            return item.quantity > 0 ? item.quantity : 1;
+            return 0;
         }
 
         public static int GetBagTDLTMinutes(Char me)
@@ -200,18 +219,38 @@ namespace Mod.UpSm
             return (521, 1);
         }
 
-        private static bool HasShopItem(Char me, int templateId)
+        private static Item FindShopItem(Char me, int templateId)
         {
             Item[][] shop = me?.arrItemShop;
-            if (shop == null) return false;
+            if (shop == null) return null;
             for (int t = 0; t < shop.Length; t++)
             {
                 Item[] tab = shop[t];
                 if (tab == null) continue;
                 for (int i = 0; i < tab.Length; i++)
-                    if (tab[i]?.template != null && tab[i].template.id == templateId) return true;
+                    if (tab[i]?.template != null && tab[i].template.id == templateId) return tab[i];
             }
-            return false;
+            return null;
+        }
+
+        private static bool HasShopItem(Char me, int templateId)
+            => FindShopItem(me, templateId) != null;
+
+        public static int PickAffordableShopTdltPure(int preferredBuyId, bool hasBagOrActiveTdlt,
+            bool has521, int cost521, bool has1523, int cost1523, bool has1524, int cost1524, int spendableGems)
+        {
+            if (spendableGems < 1) return 0;
+            int c521 = cost521 > 0 ? cost521 : 1;
+            int c1523 = cost1523 > 0 ? cost1523 : 9;
+            int c1524 = cost1524 > 0 ? cost1524 : 22;
+            if (!hasBagOrActiveTdlt && has521 && spendableGems >= c521) return 521;
+            if (preferredBuyId == 1524 && has1524 && spendableGems >= c1524) return 1524;
+            if (preferredBuyId == 1523 && has1523 && spendableGems >= c1523) return 1523;
+            if (preferredBuyId == 521 && has521 && spendableGems >= c521) return 521;
+            if (has521 && spendableGems >= c521) return 521;
+            if (has1523 && spendableGems >= c1523) return 1523;
+            if (has1524 && spendableGems >= c1524) return 1524;
+            return 0;
         }
 
         public bool TryAutoUseTDLT(Char me, UpSmProfile prof, long nowMs, Action<string> logEvent)
@@ -219,7 +258,7 @@ namespace Mod.UpSm
             if (me == null || prof == null || GameOps.IsDead || Char.ischangingMap) return false;
             if (!prof.IsTDLTMode && !prof.AutoBuyTDLT) return false;
             int homeMap = me.cgender + 21;
-            if (TileMap.mapID == homeMap || TileMap.isTrainingMap() || TileMap.mapID == SantaMapId) return false;
+            if (TileMap.mapID == homeMap || TileMap.isTrainingMap() || UpSmCombatHelper.IsSafeTownOrNpcMap(TileMap.mapID)) return false;
             if (travelStartedAtMs > 0) return false;
             if (UpSmQuest.GetCurrentTaskId(me) < 1) return false;
             if (IsTDLTActive()) return false;
@@ -230,8 +269,10 @@ namespace Mod.UpSm
             if (!ActionGate.TryPass(ActionChannel.Item, nowMs)) return false;
 
             lastTdltUseMs = nowMs;
-            int tplId = me.arrItemBag[idx]?.template?.id ?? 521;
-            Service.gI().useItem(0, 1, (sbyte)idx, -1);
+            Item tdltItem = me.arrItemBag[idx];
+            int tplId = tdltItem?.template?.id ?? 521;
+            sbyte slotUi = tdltItem != null ? (sbyte)tdltItem.indexUI : (sbyte)idx;
+            Service.gI().useItem(0, 1, slotUi, -1);
             logEvent?.Invoke($"Tự bật TĐLT (item #{tplId})");
             return true;
         }
@@ -250,10 +291,20 @@ namespace Mod.UpSm
             int totalMin = GetTotalTDLTMinutes(me);
             int wantMin = System.Math.Max(10, prof.TDLTMinMinutes);
             int availGems = GetAvailableGems(me);
+            if (lastFailedBuyGems >= 0 && availGems > lastFailedBuyGems)
+                lastFailedBuyGems = -1;
             (int buyId, _) = ResolveAffordableTDLTItem(prof.TDLTItemID, availGems, prof.MinGemKeep);
 
             bool activeSession = travelStartedAtMs > 0;
-            bool needStart = !activeSession && IsVillageShopUnlocked(tid, tIdx) && !IsTDLTActive() && totalMin <= 0
+            if (activeSession && buyId <= 0)
+            {
+                if (MapRouter.Instance.IsBusy && MapRouter.Instance.TargetMapId == activeShopMapId)
+                    MapRouter.Instance.Cancel();
+                FinishBuySession();
+                return false;
+            }
+            bool lockedNoGems = lastFailedBuyGems >= 0 && availGems <= lastFailedBuyGems;
+            bool needStart = !activeSession && !lockedNoGems && IsVillageShopUnlocked(tid, tIdx) && !IsTDLTActive() && totalMin <= 0
                 && nowMs >= tdltBuyBackoffUntilMs && buyId > 0
                 && (GameOps.FreeBagSlots() > 0 || FindUsableTDLTBagIndex(me, buyId) >= 0);
 
@@ -301,14 +352,14 @@ namespace Mod.UpSm
 
             if (arrivedShopAtMs == 0) arrivedShopAtMs = nowMs;
 
-            bool shopOpen = GameCanvas.panel != null && GameCanvas.panel.isShow && GameCanvas.panel.type == Panel.TYPE_SHOP;
+            bool shopOpen = GameCanvas.panel != null && GameCanvas.panel.isShow
+                && GameCanvas.panel.type == Panel.TYPE_SHOP && GameCanvas.panel.typeShop == 0;
             bool menuOpen = GameCanvas.menu != null && GameCanvas.menu.showMenu;
             if (shopOpen)
             {
                 if (shopOpenedAtMs == 0) shopOpenedAtMs = nowMs;
-                bool has521 = HasShopItem(me, 521);
-                bool has1523 = HasShopItem(me, 1523);
-                bool has1524 = HasShopItem(me, 1524);
+                Item it521 = FindShopItem(me, 521), it1523 = FindShopItem(me, 1523), it1524 = FindShopItem(me, 1524);
+                bool has521 = it521 != null, has1523 = it1523 != null, has1524 = it1524 != null;
                 bool hasAnyTdltInShop = has521 || has1523 || has1524;
 
                 if (!hasAnyTdltInShop)
@@ -324,17 +375,27 @@ namespace Mod.UpSm
                     return false;
                 }
 
-                // Server yêu cầu mua thẻ TĐLT 1 (521) trước nếu túi chưa có thẻ TĐLT nào
-                int actualBuyId = buyId;
-                if (GetBagTDLTMinutes(me) <= 0 && !IsTDLTActive() && actualBuyId != 521 && has521)
-                    actualBuyId = 521;
-                else if (!HasShopItem(me, actualBuyId))
-                    actualBuyId = has521 ? 521 : (has1523 ? 1523 : 1524);
+                // Kiểm tra giá ngọc thực tế trong shop để KHÔNG bao giờ vi phạm MinGemKeep khi fallback 521 -> 1523/1524
+                int spendable = availGems - System.Math.Max(0, prof.MinGemKeep);
+                int c521 = it521 != null ? (it521.buyGold > 0 ? it521.buyGold : it521.buyGoldLock) : 1;
+                int c1523 = it1523 != null ? (it1523.buyGold > 0 ? it1523.buyGold : it1523.buyGoldLock) : 9;
+                int c1524 = it1524 != null ? (it1524.buyGold > 0 ? it1524.buyGold : it1524.buyGoldLock) : 22;
+                int actualBuyId = PickAffordableShopTdltPure(buyId, GetBagTDLTMinutes(me) > 0 || IsTDLTActive(),
+                    has521, c521, has1523, c1523, has1524, c1524, spendable);
+                if (actualBuyId <= 0)
+                {
+                    lastFailedBuyGems = availGems;
+                    tdltBuyBackoffUntilMs = nowMs + 300000L;
+                    logEvent?.Invoke($"{shopLabel}: không đủ ngọc dư cho thẻ TĐLT đang bán -> giữ ngọc, tạm đánh thường");
+                    FinishBuySession();
+                    return false;
+                }
 
                 if (buyAttempts >= 2 && availGems == gemsBeforeBuy && GetBagTDLTMinutes(me) <= 0)
                 {
+                    lastFailedBuyGems = availGems;
                     tdltBuyBackoffUntilMs = nowMs + 300000L;
-                    logEvent?.Invoke($"{shopLabel} từ chối mua TĐLT (thiếu ngọc/gián đoạn) -> tạm đánh thường 5p");
+                    logEvent?.Invoke($"{shopLabel} từ chối mua TĐLT (thiếu ngọc/gián đoạn) -> khóa tới khi có thêm ngọc");
                     FinishBuySession();
                     return false;
                 }

@@ -146,8 +146,33 @@ func (s *Store) LoadAll() error {
 				}
 				dirtyProf = true
 			}
+			if len(s.Profiles[i].AttackSkillIDs) == 0 {
+				s.Profiles[i].AttackSkillIDs = []int{0, 2, 4, 17}
+				dirtyProf = true
+			}
 			if s.Profiles[i].CharmDuration == "" {
 				s.Profiles[i].CharmDuration = "1h"
+				dirtyProf = true
+			}
+			if s.Profiles[i].Skill3HpKiPct <= 0 {
+				s.Profiles[i].Skill3HpKiPct = 30
+				s.Profiles[i].AutoSkill3 = true
+				dirtyProf = true
+			}
+			if s.Profiles[i].GroupQuestMode != "farm_first_sync" {
+				if s.Profiles[i].GroupQuestMode != "quest_first" {
+					s.Profiles[i].GroupQuestMode = "quest_first"
+					dirtyProf = true
+				}
+			}
+			// Migration 1 lần cho Map/Khu Up + Vệ tinh + Tốc độ vứt đồ + Cho đậu bang (tránh zero-value 0 bị hiểu nhầm là Map 0 / Khu 0)
+			if s.Profiles[i].SatelliteItemID == 0 && s.Profiles[i].DropSpeedMs == 0 {
+				s.Profiles[i].FarmMapID = -1
+				s.Profiles[i].FarmZoneID = -1
+				s.Profiles[i].SatelliteItemID = 343
+				s.Profiles[i].SatelliteTargetCount = 3
+				s.Profiles[i].DropSpeedMs = 1000
+				s.Profiles[i].AutoDonateClanBean = true
 				dirtyProf = true
 			}
 			// Đồng bộ tự mua TDLT theo mốc ngay sau NV 20 Phi Long cho các Profile Mốc mặc định cũ
@@ -512,6 +537,68 @@ func (s *Store) SaveProfile(p model.FarmProfile) error {
 	if len(p.AttackSkillSlots) == 0 {
 		p.AttackSkillSlots = []int{1}
 	}
+	if p.Skill3HpKiPct < 10 || p.Skill3HpKiPct > 95 {
+		p.Skill3HpKiPct = 30
+	}
+	if p.FarmMapID < -1 {
+		p.FarmMapID = -1
+	}
+	if p.FarmZoneID < -1 {
+		p.FarmZoneID = -1
+	}
+	if p.GroupQuestMode != "farm_first_sync" {
+		p.GroupQuestMode = "quest_first"
+	}
+	if p.GroupFarmTargetPower < 0 {
+		p.GroupFarmTargetPower = 0
+	}
+	if p.SatelliteItemID != 342 && p.SatelliteItemID != 343 && p.SatelliteItemID != 344 && p.SatelliteItemID != 345 {
+		p.SatelliteItemID = 343
+	}
+	if p.SatelliteTargetCount < 1 || p.SatelliteTargetCount > 3 {
+		p.SatelliteTargetCount = 3
+	}
+	if p.DropSpeedMs < 300 || p.DropSpeedMs > 60000 {
+		p.DropSpeedMs = 1000
+	}
+	if p.AutoShopGearMinPower < 0 {
+		p.AutoShopGearMinPower = 0
+	}
+	if p.AutoShopGearMaxPower < 0 {
+		p.AutoShopGearMaxPower = 0
+	}
+	if p.AutoShopGearMaxPower > 0 && p.AutoShopGearMinPower > p.AutoShopGearMaxPower {
+		p.AutoShopGearMinPower, p.AutoShopGearMaxPower = p.AutoShopGearMaxPower, p.AutoShopGearMinPower
+	}
+	if len(p.AutoShopGearMilestones) > 0 {
+		seenM := make(map[int64]bool, len(p.AutoShopGearMilestones))
+		cleanM := make([]int64, 0, len(p.AutoShopGearMilestones))
+		for _, v := range p.AutoShopGearMilestones {
+			if v > 0 && !seenM[v] {
+				seenM[v] = true
+				cleanM = append(cleanM, v)
+			}
+		}
+		for i := 0; i < len(cleanM); i++ {
+			for j := i + 1; j < len(cleanM); j++ {
+				if cleanM[j] < cleanM[i] {
+					cleanM[i], cleanM[j] = cleanM[j], cleanM[i]
+				}
+			}
+		}
+		p.AutoShopGearMilestones = cleanM
+	}
+	if len(p.AutoShopGearSlotOrder) > 0 {
+		seenS := make(map[int]bool, 5)
+		cleanS := make([]int, 0, 5)
+		for _, s := range p.AutoShopGearSlotOrder {
+			if s >= 0 && s <= 4 && !seenS[s] {
+				seenS[s] = true
+				cleanS = append(cleanS, s)
+			}
+		}
+		p.AutoShopGearSlotOrder = cleanS
+	}
 	for i := range s.Profiles {
 		if s.Profiles[i].ID == p.ID {
 			s.Profiles[i] = p
@@ -769,7 +856,7 @@ func (s *Store) syncOfficialServersLocked() bool {
 	return dirty
 }
 
-// DefaultFarmProfiles nạp sẵn 5 bộ Profile Cày Sức Mạnh & Nhiệm Vụ Acc Clone theo 3 Mốc chuẩn NRO chính.
+// DefaultFarmProfiles nạp sẵn duy nhất 1 Profile mặc định ("cụt") đã tối ưu thực chiến (TĐLT + Bùa + Bang Bò Mộng + Up nhóm + Vệ tinh + Skill 3).
 func DefaultFarmProfiles() []model.FarmProfile {
 	allSets := []string{
 		"Songoku", "Kirin", "Thiên Xin Hăng", "Thần Vũ Trụ Kaio",
@@ -780,254 +867,101 @@ func DefaultFarmProfiles() []model.FarmProfile {
 	defaultPick := []int{73, 74, 77, 78, 85, 190, 861}
 	return []model.FarmProfile{
 		{
-			ID:               "prof_moc1_karin",
-			Name:             "🥇 Mốc 1: Đến Nhiệm Vụ Thần Mèo là ngưng",
-			Description:      "Tự tạo NV, làm chuỗi nhiệm vụ từ đầu tới đúng Nhiệm vụ Thần Mèo Karin là ngưng & tự xoay acc!",
-			FarmMode:         "sp_normal",
-			MilestoneMode:    "moc_1_karin",
-			TargetPower:      0,
-			TargetTaskID:     10,
-			DoMainQuest:      true,
-			DynamicPowerMap:  true,
-			OnMilestoneDone:  "stop_rotate",
-			PreferredGender:  -1,
-			CharNamePrefix:   "",
-			AutoEquipGear:    true,
-			AutoHarvestPea:   true,
-			DefaultMapTD:     1,
-			DefaultMapNM:     8,
-			DefaultMapXD:     15,
-			ZoneStrategy:     "empty",
-			MaxPlayersInZone: 3,
-			NoExpSwitchSec:   35,
-			NoExpRestartSec:  95,
-			AutoBuyTDLT:      true,
-			TDLTItemID:       521,
-			TDLTMinMinutes:   60,
-			AutoBuyGoldBar:   true,
-			MinGemKeep:       0,
-			AutoBeanHP:       30,
-			AutoBeanMP:       20,
-			AutoPurpleGrape:  10,
-			AutoAskClanBean:  true,
-			AutoUpPotential:  true,
-			PotentialMode:    "default_400_sd",
-			KeepAllSKH:       true,
-			KeepSKHSets:      allSets,
-			MinKeepStars:     3,
-			AutoStoreHouse:   true,
-			OnBoxFull:        "keep_farming",
-			AutoSellTrash:    true,
-			PickItemIDs:      defaultPick,
-			GameSpeed:        2.0,
-			CharSpeed:        7,
-			TargetFPS:        15,
-			ShowMobGraphics:  true,
-			ShowCharGraphics: true,
-			FastAttackNoAnim: true,
-			AttackSkillMode:  "auto_all",
-			AttackSkillSlots: []int{1},
-			FreezeMobs:       true,
-		},
-		{
-			ID:               "prof_moc2_clan",
-			Name:             "🥈 Mốc 2: Đến Nhiệm Vụ Vào 1 Bang Hội là ngưng",
-			Description:      "Chạy xuyên nhiệm vụ qua Thần Mèo, Tàu 77 & giao truyện tranh -> vừa tới nhiệm vụ Vào 1 bang hội là ngưng & tự xoay acc!",
-			FarmMode:         "sp_normal",
-			MilestoneMode:    "moc_2_clan",
-			TargetPower:      0,
-			TargetTaskID:     12,
-			DoMainQuest:      true,
-			DynamicPowerMap:  true,
-			OnMilestoneDone:  "stop_rotate",
-			PreferredGender:  -1,
-			CharNamePrefix:   "",
-			AutoEquipGear:    true,
-			AutoHarvestPea:   true,
-			AutoJoinClan:     false,
-			TargetClanName:   "",
-			DefaultMapTD:     2,
-			DefaultMapNM:     9,
-			DefaultMapXD:     16,
-			ZoneStrategy:     "empty",
-			MaxPlayersInZone: 3,
-			NoExpSwitchSec:   35,
-			NoExpRestartSec:  95,
-			AutoBuyTDLT:      true,
-			TDLTItemID:       521,
-			TDLTMinMinutes:   60,
-			MinGemKeep:       0,
-			AutoBeanHP:       30,
-			AutoBeanMP:       20,
-			AutoPurpleGrape:  10,
-			AutoAskClanBean:  true,
-			AutoUpPotential:  true,
-			PotentialMode:    "default_400_sd",
-			KeepAllSKH:       true,
-			KeepSKHSets:      allSets,
-			MinKeepStars:     3,
-			AutoStoreHouse:   true,
-			OnBoxFull:        "keep_farming",
-			AutoSellTrash:    true,
-			PickItemIDs:      defaultPick,
-			GameSpeed:        2.0,
-			CharSpeed:        7,
-			TargetFPS:        15,
-			ShowMobGraphics:  true,
-			ShowCharGraphics: true,
-			FastAttackNoAnim: true,
-			AttackSkillMode:  "auto_all",
-			AttackSkillSlots: []int{1},
-			FreezeMobs:       true,
-		},
-		{
-			ID:               "prof_moc3_1m5",
-			Name:             "🥉 Mốc 3: Train Quái Tới 1.500.000 SM là ngưng",
-			Description:      "Chỉ tập trung train quái leo thang map theo cấp SM cho tới khi đạt đủ 1.500.000 SM là ngưng & tự xoay acc!",
-			FarmMode:         "sp_normal",
-			MilestoneMode:    "moc_3_1m5",
-			TargetPower:      1500000,
-			TargetTaskID:     0,
-			DoMainQuest:      false,
-			DynamicPowerMap:  true,
-			OnMilestoneDone:  "stop_rotate",
-			PreferredGender:  -1,
-			CharNamePrefix:   "",
-			AutoEquipGear:    true,
-			AutoHarvestPea:   true,
-			DefaultMapTD:     27,
-			DefaultMapNM:     12,
-			DefaultMapXD:     18,
-			ZoneStrategy:     "empty",
-			MaxPlayersInZone: 3,
-			NoExpSwitchSec:   35,
-			NoExpRestartSec:  95,
-			AutoBuyTDLT:      true,
-			TDLTItemID:       521,
-			TDLTMinMinutes:   120,
-			MinGemKeep:       0,
-			AutoBeanHP:       30,
-			AutoBeanMP:       20,
-			AutoPurpleGrape:  10,
-			AutoAskClanBean:  true,
-			AutoUpPotential:  true,
-			PotentialMode:    "default_400_sd",
-			KeepAllSKH:       true,
-			KeepSKHSets:      allSets,
-			MinKeepStars:     3,
-			AutoStoreHouse:   true,
-			OnBoxFull:        "keep_farming",
-			AutoSellTrash:    true,
-			PickItemIDs:      defaultPick,
-			GameSpeed:        2.0,
-			CharSpeed:        7,
-			TargetFPS:        15,
-			ShowMobGraphics:  true,
-			ShowCharGraphics: true,
-			FastAttackNoAnim: true,
-			AttackSkillMode:  "auto_all",
-			AttackSkillSlots: []int{1},
-			FreezeMobs:       true,
-		},
-		{
-			ID:               "prof_moc3_tdlt",
-			Name:             "⚡ Mốc 3 Siêu Tốc: 1.500.000 SM (TDLT + Bùa)",
-			Description:      "Dành cho acc có sẵn ngọc: dùng TDLT (hết ngọc tự đánh thường) + leo thang map xóa anim vọt thẳng lên 1tr5 SM cực nhanh!",
-			FarmMode:         "sp_tdlt",
-			MilestoneMode:    "moc_3_1m5",
-			TargetPower:      1500000,
-			TargetTaskID:     0,
-			DoMainQuest:      false,
-			DynamicPowerMap:  true,
-			OnMilestoneDone:  "stop_rotate",
-			PreferredGender:  -1,
-			CharNamePrefix:   "",
-			AutoEquipGear:    true,
-			AutoHarvestPea:   true,
-			DefaultMapTD:     28,
-			DefaultMapNM:     31,
-			DefaultMapXD:     35,
-			ZoneStrategy:     "empty",
-			MaxPlayersInZone: 3,
-			NoExpSwitchSec:   35,
-			NoExpRestartSec:  95,
-			AutoBuyTDLT:      true,
-			TDLTItemID:       521,
-			TDLTMinMinutes:   20,
-			MinGemKeep:       2,
-			AutoBeanHP:       30,
-			AutoBeanMP:       20,
-			AutoPurpleGrape:  10,
-			AutoAskClanBean:  true,
-			AutoUpPotential:  true,
-			PotentialMode:    "max_sd",
-			KeepAllSKH:       true,
-			KeepSKHSets:      allSets,
-			MinKeepStars:     3,
-			AutoStoreHouse:   true,
-			OnBoxFull:        "keep_farming",
-			AutoSellTrash:    true,
-			PickItemIDs:      defaultPick,
-			GameSpeed:        2.2,
-			CharSpeed:        7,
-			TargetFPS:        15,
-			ShowMobGraphics:  true,
-			ShowCharGraphics: true,
-			FastAttackNoAnim: true,
-			AttackSkillMode:  "auto_all",
-			AttackSkillSlots: []int{1},
-			FreezeMobs:       true,
-		},
-		{
-			ID:               "prof_vps_headless",
-			Name:             "👻 VPS Treo Ngầm 0 Cửa Sổ — Mốc 1 (NV Thần Mèo)",
-			Description:      "Tối ưu riêng cho VPS Win 2012 R2 (1-2GB RAM): Treo ngầm Headless (~15MB RAM/tab, ~0% CPU), cày dàn 50–200 clone tới NV Thần Mèo 24/7!",
-			FarmMode:         "sp_normal",
-			MilestoneMode:    "moc_1_karin",
-			TargetPower:      0,
-			TargetTaskID:     10,
-			DoMainQuest:      true,
-			DynamicPowerMap:  true,
-			OnMilestoneDone:  "stop_rotate",
-			PreferredGender:  -1,
-			CharNamePrefix:   "",
-			AutoEquipGear:    true,
-			AutoHarvestPea:   true,
-			DefaultMapTD:     1,
-			DefaultMapNM:     8,
-			DefaultMapXD:     15,
-			ZoneStrategy:     "empty",
-			MaxPlayersInZone: 3,
-			NoExpSwitchSec:   35,
-			NoExpRestartSec:  95,
-			AutoBuyTDLT:      true,
-			TDLTItemID:       521,
-			TDLTMinMinutes:   60,
-			MinGemKeep:       0,
-			AutoBeanHP:       30,
-			AutoBeanMP:       20,
-			AutoPurpleGrape:  10,
-			AutoAskClanBean:  true,
-			AutoUpPotential:  true,
-			PotentialMode:    "default_400_sd",
-			KeepAllSKH:       true,
-			KeepSKHSets:      allSets,
-			MinKeepStars:     3,
-			AutoStoreHouse:   true,
-			OnBoxFull:        "keep_farming",
-			AutoSellTrash:    true,
-			PickItemIDs:      defaultPick,
-			GameSpeed:        2.0,
-			CharSpeed:        7,
-			TargetFPS:        10,
-			BlackScreenVPS:   true,
-			ShowMobGraphics:  false,
-			ShowCharGraphics: false,
-			FastAttackNoAnim: true,
-			AttackSkillMode:  "auto_all",
-			AttackSkillSlots: []int{1},
-			FreezeMobs:       true,
-			HeadlessMode:     true,
+			ID:                   "prof_moc2_clan",
+			Name:                 "cụt",
+			Description:          "cụt",
+			FarmMode:             "sp_tdlt",
+			MilestoneMode:        "custom",
+			TargetPower:          0,
+			TargetTaskID:         22,
+			DoMainQuest:          true,
+			DynamicPowerMap:      true,
+			OnMilestoneDone:      "stop_rotate",
+			PreferredGender:      -1,
+			CharNamePrefix:       "",
+			AutoEquipGear:        true,
+			AutoHarvestPea:       true,
+			AutoUpgradePunchLv2:  true,
+			AutoUpgradePeaLv2:    true,
+			AutoJoinClan:         true,
+			TargetClanName:       "",
+			MaxClonesPerClan:     9,
+			ProfileClanMode:      "auto_create_daily",
+			AutoDailyQuest:       true,
+			DailyDoMob:           true,
+			DailyDoKill:          true,
+			FarmMapID:            38,
+			FarmZoneID:           13,
+			GroupFarmEnabled:     true,
+			GroupByClan:          true,
+			GroupQuestMode:       "quest_first",
+			AutoSatellite:        true,
+			SatelliteItemID:      343,
+			SatelliteTargetCount: 3,
+			DefaultMapTD:         2,
+			DefaultMapNM:         9,
+			DefaultMapXD:         16,
+			ZoneStrategy:         "fixed",
+			FixedZoneID:          13,
+			MaxPlayersInZone:     1,
+			NoExpSwitchSec:       35,
+			NoExpRestartSec:      95,
+			AutoBuyTDLT:          true,
+			TDLTItemID:           521,
+			TDLTMinMinutes:       60,
+			MinGemKeep:           0,
+			AutoBuyCharm:         true,
+			CharmDuration:        "1h",
+			CharmIDs:             []int{214, 218},
+			AutoBeanHP:           30,
+			AutoBeanMP:           20,
+			AutoPurpleGrape:      10,
+			AutoAskClanBean:      true,
+			AutoDonateClanBean:   true,
+			AutoFlagType:         8,
+			AutoUpPotential:      true,
+			PotentialMode:        "custom",
+			TargetHP:             0,
+			TargetKI:             0,
+			TargetSD:             300,
+			KeepAllSKH:           true,
+			KeepSKHSets:          allSets,
+			MinKeepStars:         3,
+			AutoStoreHouse:       true,
+			OnBoxFull:            "keep_farming",
+			AutoSellTrash:        true,
+			AutoDropItems:        false,
+			DropSpeedMs:          1000,
+			PickAll:              false,
+			PickItemIDs:          defaultPick,
+			DropItemIDs:          []int{},
+			GameSpeed:            3.0,
+			CharSpeed:            7,
+			TargetFPS:            30,
+			BlackScreenVPS:       false,
+			ShowMobGraphics:      true,
+			ShowCharGraphics:     true,
+			FastAttackNoAnim:     true,
+			AttackSkillMode:      "slots",
+			AttackSkillSlots:     []int{1, 3},
+			AttackSkillIDs:       []int{0, 2, 17, 4, 8},
+			AutoSkill3:           true,
+			Skill3HpKiPct:        30,
+			NmHealTeam:           true,
+			NmHealTeamPct:        55,
+			AutoLearnSkills:      true,
+			LearnSkillMode:       "excess_tn",
+			LearnSkillPlan: []model.SkillLearnRule{
+				{SkillID: 7, TargetLevel: 4},
+				{SkillID: 8, TargetLevel: 4},
+				{SkillID: 0, TargetLevel: 3},
+				{SkillID: 2, TargetLevel: 3},
+				{SkillID: 4, TargetLevel: 3},
+			},
+			TeleToMobTDLT:        false,
+			FreezeMobs:           true,
+			HorizontalInventory:  false,
+			HeadlessMode:         false,
 		},
 	}
 }

@@ -535,6 +535,31 @@ func (a *App) dispatchClanAPI(method string, args []json.RawMessage) (interface{
 		}
 		res, err := a.AutoReplenishClanClones(req)
 		return res, true, err
+	case "ImportGoldMules":
+		req, err := decodeArg[ImportGoldMulesRequest](args, 0)
+		if err != nil {
+			return nil, true, err
+		}
+		res, err := a.ImportGoldMules(req)
+		return res, true, err
+	case "DeleteGoldMules":
+		ids, err := decodeArg[[]string](args, 0)
+		if err != nil {
+			return nil, true, err
+		}
+		return nil, true, a.DeleteGoldMules(ids)
+	case "StartGoldMules":
+		ids, err := decodeArg[[]string](args, 0)
+		if err != nil {
+			return nil, true, err
+		}
+		return a.StartGoldMules(ids), true, nil
+	case "StopGoldMules":
+		ids, err := decodeArg[[]string](args, 0)
+		if err != nil {
+			return nil, true, err
+		}
+		return a.StopGoldMules(ids), true, nil
 	default:
 		return nil, false, nil
 	}

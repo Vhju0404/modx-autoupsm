@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::proto::codec::{Packet, Reader};
 use crate::proto::tx;
 use crate::state::*;
-use crate::world::shared::SharedWorld;
+use crate::world::shared::{expand_map_grid_to_fit, is_map_grid_too_small, SharedWorld};
 
 pub fn handle_map_info(
     rd: &mut Reader<'_>,
@@ -18,9 +18,11 @@ pub fn handle_map_info(
     st.menu = None;
     st.popup_text = None;
     st.shop_open = false;
+    st.shop_type = -1;
     st.pending_sale_confirm = None;
     st.magic_tree = MagicTreeState::default();
     st.others.clear();
+    st.other_flags.clear();
     st.items.clear();
     st.mobs.clear();
     st.npcs.clear();
@@ -42,7 +44,7 @@ pub fn handle_map_info(
         st.map_name = map_name;
         st.tile_types = world.build_tile_types(tile_id, &grid);
         st.map_grid = Some(grid);
-        parse_load_info_map(rd, st, now_ms, replies)?;
+        parse_load_info_map(rd, st, world, false, now_ms, replies)?;
     } else {
         let consumed = full_buf.len() - rd.remaining();
         st.pending_map_info_raw = Some(full_buf[consumed..].to_vec());
@@ -50,6 +52,10 @@ pub fn handle_map_info(
         st.pending_tile_id = tile_id;
         st.pending_zone_id = zone_id;
         st.pending_map_name = map_name;
+        while st.pending_map_template_queue.len() >= 16 {
+            st.pending_map_template_queue.pop_front();
+        }
+        st.pending_map_template_queue.push_back(map_id);
         replies.push(tx::request_map_template(map_id));
     }
     Ok(())
@@ -58,6 +64,8 @@ pub fn handle_map_info(
 pub fn parse_load_info_map(
     rd: &mut Reader<'_>,
     st: &mut SessionState,
+    world: &Arc<SharedWorld>,
+    cache_grid_if_valid: bool,
     now_ms: i64,
     replies: &mut Vec<Packet>,
 ) -> io::Result<()> {
@@ -160,6 +168,27 @@ pub fn parse_load_info_map(
         });
     }
 
+    let mut max_req_x = st.cx.max(0);
+    let mut max_req_y = st.cy.max(0);
+    for wp in &st.waypoints {
+        max_req_x = max_req_x.max(wp.max_x);
+        max_req_y = max_req_y.max(wp.max_y);
+    }
+    for npc in &st.npcs {
+        max_req_x = max_req_x.max(npc.x);
+        max_req_y = max_req_y.max(npc.y);
+    }
+    if let Some(grid) = st.map_grid.clone() {
+        if is_map_grid_too_small(grid.tmw, grid.tmh, max_req_x, max_req_y) {
+            world.invalidate_map_grid(st.map_id);
+            let expanded = Arc::new(expand_map_grid_to_fit(&grid, max_req_x, max_req_y));
+            st.tile_types = world.build_tile_types(st.tile_id, &expanded);
+            st.map_grid = Some(expanded);
+        } else if cache_grid_if_valid {
+            world.store_map_grid(st.map_id, grid.tmw, grid.tmh, grid.maps.clone());
+        }
+    }
+
     st.is_loading_map = false;
     st.reset_point_count = 0;
     st.last_reset_point_ms = 0;
@@ -252,7 +281,7 @@ pub fn parse_load_point(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Resul
     }
     let _crit_full = rd.read_i8()?;
     st.potential = rd.read_i64()?;
-    let _exp1 = rd.read_i16()?;
+    st.exp_for_one_add = rd.read_i16()?;
     st.def_goc = rd.read_i32()?;
     st.crit_goc = rd.read_i8()?;
     Ok(())
@@ -293,12 +322,22 @@ pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Resu
         let _ = rd.read_i32()?;
         let _ = rd.read_i16()?;
     }
+    let mut c_flag = 0i8;
+    if rd.remaining() >= 5 {
+        let _tp = rd.read_i8().ok();
+        let _monkey = rd.read_i8().ok();
+        let _mount = rd.read_i16().ok();
+        if let Ok(fl) = rd.read_i8() {
+            c_flag = fl;
+        }
+    }
     Ok(OtherCharState {
         char_id: cid,
         clan_id,
         name,
         gender,
         type_pk,
+        c_flag,
         hp,
         max_hp,
         x,

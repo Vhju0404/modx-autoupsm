@@ -45,15 +45,35 @@ namespace Mod.UpSm
             check("UpSmPotentialAndGear cong x100/x10/x1 khong vuot moc cap",
                 sHp == 0 && sKi == 1 && sSd == 2 && b10 == 10 && bNoOver == 1 && bSd100 == 100);
 
+            // 3b. Hoi quy cong TN chat che (du TN + da tai ME_LOAD_POINT + khoa in-flight ACK) & Captcha retry
+            int bUnloaded = UpSmPotentialAndGear.ComputePotentialBatch(500000, 400, 400, 187, 0, 2, "custom", 0, 0, 300);
+            int bShort1 = UpSmPotentialAndGear.ComputePotentialBatch(18699, 400, 400, 187, 100, 2, "custom", 0, 0, 300);
+            int bExact1 = UpSmPotentialAndGear.ComputePotentialBatch(18700, 400, 400, 187, 100, 2, "custom", 0, 0, 300);
+            bool ackWait = UpSmPotentialAndGear.IsPotentialAckPending(2, 187, 18750, 1000, 187, 18750, 2500);
+            bool ackDoneStat = !UpSmPotentialAndGear.IsPotentialAckPending(2, 187, 18750, 1000, 188, 18750, 2500);
+            bool ackDoneTn = !UpSmPotentialAndGear.IsPotentialAckPending(2, 187, 18750, 1000, 187, 50, 2500);
+            bool ackTimeout = !UpSmPotentialAndGear.IsPotentialAckPending(2, 187, 18750, 1000, 187, 18750, 6000);
+            check("UpSmPotentialAndGear chi cong khi du TN/expForOneAdd>0 & chan double-send truoc ACK",
+                bUnloaded == 0 && bShort1 == 0 && bExact1 == 1 && ackWait && ackDoneStat && ackDoneTn && ackTimeout);
+
+            bool capNoRetryDraining = !UpSmPlugin.ShouldRetryCaptcha(true, 3, true, 0, 9000, 1000, 2000, 0);
+            bool capRetryAfterAns = UpSmPlugin.ShouldRetryCaptcha(true, 0, true, 0, 7000, 1000, 2000, 0);
+            bool capRetryNoAns = UpSmPlugin.ShouldRetryCaptcha(true, 0, true, 0, 8500, 1000, 0, 0);
+            bool capStopFatal = !UpSmPlugin.ShouldRetryCaptcha(true, 0, true, 0, 8500, 1000, 0, 20000);
+            check("UpSmPlugin.ShouldRetryCaptcha chong treo captcha & ton trong fatal backoff",
+                capNoRetryDraining && capRetryAfterAns && capRetryNoAns && capStopFatal);
+
             // 4. Dynamic Power Map Ladder (3 hanh tinh + khoa theo taskId + ha bac khi chet)
             int td0 = UpSmSurvival.SelectDynamicPowerMap(0, 500, 0, 0);
             int tdLowTask = UpSmSurvival.SelectDynamicPowerMap(0, 500000, 4, 0); // 500k SM nhung moi NV#4 -> chi toi map 2!
-            int tdHigh = UpSmSurvival.SelectDynamicPowerMap(0, 500000, 10, 0);   // 500k SM + NV#10 -> map 29 Nam Kame
-            int tdPenalty = UpSmSurvival.SelectDynamicPowerMap(0, 500000, 10, 1); // ha 1 bac -> map 4 Rung xuong
-            int nmHigh = UpSmSurvival.SelectDynamicPowerMap(1, 500000, 10, 0);   // Namek -> map 33 Nam Guru
+            int xdNv12 = UpSmSurvival.SelectDynamicPowerMap(2, 310000, 12, 0);   // 310k SM + NV#12 -> map 18 (chua mo map 37!)
+            int xdNv13 = UpSmSurvival.SelectDynamicPowerMap(2, 500000, 13, 0);   // 500k SM + NV#13 -> van o map 18 (phai xong Heo rung moi qua 37!)
+            int tdHigh = UpSmSurvival.SelectDynamicPowerMap(0, 500000, 14, 0);   // 500k SM + NV#14 -> map 29 Nam Kame
+            int tdPenalty = UpSmSurvival.SelectDynamicPowerMap(0, 500000, 14, 1); // ha 1 bac -> map 4 Rung xuong
+            int nmHigh = UpSmSurvival.SelectDynamicPowerMap(1, 500000, 14, 0);   // Namek -> map 33 Nam Guru
             int xdHigh = UpSmSurvival.SelectDynamicPowerMap(2, 1200000, 16, 0);  // Xayda 1.2M NV#16 -> map 38
             check("UpSmSurvival thang bai quai 3 hanh tinh + khoa taskId + ha bac chet",
-                td0 == 0 && tdLowTask == 2 && tdHigh == 29 && tdPenalty == 4 && nmHigh == 33 && xdHigh == 38);
+                td0 == 0 && tdLowTask == 2 && xdNv12 == 18 && xdNv13 == 18 && tdHigh == 29 && tdPenalty == 4 && nmHigh == 33 && xdHigh == 38);
 
             // 5. Danh gia 3 Moc hoan thanh (Moc 1 Karin, Moc 2 Bang, Moc 3 1.5M)
             var m1 = new UpSmProfile { MilestoneMode = "moc_1_karin", TargetPower = 340000, TargetTaskID = 10 };
@@ -426,10 +446,10 @@ namespace Mod.UpSm
                 && !UpSmBuffAndFlag.ShouldRequestFlagChange(0, 8, 7, false, false, false, 12000L, 10000L)
                 && UpSmBuffAndFlag.ShouldRequestFlagChange(8, 0, 7, true, false, false, 20000L, 10000L);
             EcoRender.Apply(EcoMode.Lite);
-            bool ecoLiteDietOk = EcoRender.DrawParallaxBackground && EcoRender.DrawBgItems && !EcoRender.DrawSkillEffects && !EcoRender.DrawOtherCharacters && EcoRender.DrawMobs;
+            bool ecoLiteDietOk = EcoRender.UseWireframeTiles && !EcoRender.DrawParallaxBackground && !EcoRender.DrawBgItems && !EcoRender.DrawWorldChat && !EcoRender.DrawSkillEffects && !EcoRender.DrawOtherCharacters && EcoRender.DrawMobs;
             ModConfig.ResetForTest();
             UpSmProfile flagProf = UpSmProfile.ParseFromJson("{\"auto_flag_type\":8}");
-            check("Hoi quy v254: Hop Euclidean + SkipSpaceship + TDLT/Flag + Eco Lite giu map",
+            check("Hoi quy v254: Hop Euclidean + SkipSpaceship + TDLT/Flag + Eco Lite wireframe sach",
                 hopEuclidOk && Teleport.SkipSpaceship && tdltBudgetOk && flagGateOk && ecoLiteDietOk && flagProf.AutoFlagType == 8);
 
             // 32. Hoi quy v255: Map-load transition grace + Auth stall abort + Village shop TDLT + checkLuong + Flag 5-death breaker + Wireframe Grid
@@ -452,11 +472,11 @@ namespace Mod.UpSm
                 && !UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 40000L)
                 && UpSmBuffAndFlag.RecordFlagDeathAndCheckTrip(dRing, 50000L);
             EcoRender.Apply(EcoMode.Grid);
-            bool wireOk = EcoRender.UseWireframeTiles && EcoRender.DrawMobs && !EcoRender.DrawBgItems && !EcoRender.DrawParallaxBackground;
+            bool wireOk = EcoRender.UseWireframeTiles && EcoRender.DrawMobs && !EcoRender.DrawBgItems && !EcoRender.DrawParallaxBackground && !EcoRender.DrawWorldChat;
             TileMap.lastTileID = 5;
             TileMap.lastBgID = 3;
-            EcoRender.Apply(EcoMode.Lite);
-            wireOk = wireOk && !EcoRender.UseWireframeTiles && EcoRender.DrawBgItems && EcoRender.DrawParallaxBackground
+            EcoRender.Apply(EcoMode.Full);
+            wireOk = wireOk && !EcoRender.UseWireframeTiles && EcoRender.DrawBgItems && EcoRender.DrawParallaxBackground && EcoRender.DrawWorldChat
                 && TileMap.lastTileID == -1 && TileMap.lastBgID == -1;
             ModConfig.ResetForTest();
             check("Hoi quy v255: Map-load grace + Auth timeout + Village TDLT + Ruby + Flag breaker + Wireframe Grid",
@@ -521,8 +541,10 @@ namespace Mod.UpSm
             bool no1HpDropOk = preReplyPick == 0 && survive1HpPick == 0 && sweep1HpPick == 2 && sweepWoundedPick == 1
                 && UpSmCombatAndZone.EstimateConservativeHitDamage(200, 100) == 110L;
             bool tdltRangeOk = UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 0, 150, 48, 186, 84)
-                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 0, 180, 120, 52, 42)
-                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 2, 40, 0, 52, 42);
+                && UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 4, 480, 120, 52, 42)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, true, 10, 0, 40, 0, 52, 42)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 0, 0, 40, 0, 52, 42)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 8, 40, 0, 52, 42);
             bool shopUnlockOk = !UpSmBuffAndFlag.IsVillageShopUnlocked(6, 0)
                 && !UpSmBuffAndFlag.IsVillageShopUnlocked(7, 1)
                 && UpSmBuffAndFlag.IsVillageShopUnlocked(7, 2)

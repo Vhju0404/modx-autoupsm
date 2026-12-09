@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::bot::fsm::BotEvent;
 use crate::proto::codec::Packet;
@@ -24,7 +24,7 @@ pub struct ClanCoordinator {
     leader_last_reported_members: i32,
     leader_err_sent: bool,
     leader_last_accept_ms: i64,
-    leader_accepted_msg_ids: HashSet<i32>,
+    leader_accepted_until_ms: HashMap<i32, i64>,
 
     clone_last_ready_ms: i64,
     clone_req_sent: bool,
@@ -49,6 +49,20 @@ impl ClanCoordinator {
         self.assigned_clan_id = assigned_clan_id;
         self.assigned_clan_name = assigned_clan_name.trim().to_string();
         self.clan_join_mode = clan_join_mode.trim().to_string();
+    }
+
+    pub fn promote_to_auto_leader(&mut self) {
+        self.is_clan_leader = true;
+        self.clan_join_mode.clear();
+        self.leader_info_sent = false;
+        self.leader_last_info_ms = 0;
+        self.leader_err_sent = false;
+    }
+
+    pub fn release_auto_leader(&mut self) {
+        self.is_clan_leader = false;
+        self.leader_accept_all = false;
+        self.leader_allowed_chars.clear();
     }
 
     pub fn is_clone_pipeline_active(&self) -> bool {
@@ -116,7 +130,10 @@ impl ClanCoordinator {
         self.clone_feedback_sent = false;
     }
 
-    pub fn apply_leader_config(&mut self, accept_all: bool, allowed: Vec<String>) {
+    pub fn apply_leader_config(&mut self, accept_all: bool, allowed: Vec<String>, promote: bool) {
+        if promote && !self.is_clan_leader {
+            self.promote_to_auto_leader();
+        }
         self.leader_accept_all = accept_all;
         self.leader_allowed_chars.clear();
         for ch in allowed {
@@ -219,15 +236,16 @@ impl ClanCoordinator {
             );
         }
 
-        if now_ms - self.leader_last_accept_ms >= 900 {
+        if self.leader_last_accept_ms == 0 || now_ms - self.leader_last_accept_ms >= 5_200 {
             if let Some(pos) = st.clan_join_requests.iter().position(|r| {
-                !self.leader_accepted_msg_ids.contains(&r.id) && self.is_char_allowed(&r.player_name)
+                let cooling = self.leader_accepted_until_ms.get(&r.id).copied().unwrap_or(0) > now_ms;
+                !cooling && self.is_char_allowed(&r.player_name)
             }) {
                 let req = st.clan_join_requests.remove(pos);
-                if self.leader_accepted_msg_ids.len() >= 512 {
-                    self.leader_accepted_msg_ids.clear();
+                if self.leader_accepted_until_ms.len() >= 512 {
+                    self.leader_accepted_until_ms.clear();
                 }
-                self.leader_accepted_msg_ids.insert(req.id);
+                self.leader_accepted_until_ms.insert(req.id, now_ms + 15_000);
                 self.leader_last_accept_ms = now_ms;
                 out.push(tx::join_clan(req.id, 0)); // cmd=-49, action=0 ACCEPT
                 events.push(BotEvent::Custom(
@@ -262,8 +280,17 @@ impl ClanCoordinator {
         if self.leader_accept_all {
             return true;
         }
-        let norm = player_name.trim().to_lowercase();
-        !norm.is_empty() && self.leader_allowed_chars.contains(&norm)
+        let norm = player_name.trim().trim_start_matches('$').to_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
+        if self.leader_allowed_chars.contains(&norm) {
+            return true;
+        }
+        norm.split_whitespace()
+            .next()
+            .map(|tok| self.leader_allowed_chars.contains(tok))
+            .unwrap_or(false)
     }
 
     /// Runs when a pipeline-managed clone has reached NV #12 (clan quest step).
@@ -399,7 +426,7 @@ mod tests {
     fn leader_probes_and_accepts_allowed_join_request_with_cmd_neg49_action_0() {
         let mut cc = ClanCoordinator::default();
         cc.configure("clan_leader", 0, "", "");
-        cc.apply_leader_config(false, vec!["CloneA".into()]);
+        cc.apply_leader_config(false, vec!["CloneA".into()], false);
 
         let mut st = SessionState::default();
         st.char_name = "LeaderX".into();
@@ -417,7 +444,7 @@ mod tests {
         st.clan_join_requests.push(ClanJoinRequest {
             id: 9002,
             player_id: 56,
-            player_name: "clonea".into(),
+            player_name: "clonea (331,7 k)".into(),
         });
 
         let mut out = Vec::new();
@@ -428,7 +455,7 @@ mod tests {
         assert_eq!(out[0].cmd, -49);
         assert_eq!(out[0].data, vec![0, 0, 0x23, 0x2a, 0]); // 9002 big-endian + action=0 (ACCEPT)
         assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, v) if k == "clan_leader_info" && v == "777|BangVip|2|10|LeaderX|0")));
-        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, v) if k == "clan_leader_accepted" && v == "clonea|56|777|BangVip")));
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, v) if k == "clan_leader_accepted" && v == "clonea (331,7 k)|56|777|BangVip")));
         // Stranger request remains untouched
         assert_eq!(st.clan_join_requests.len(), 1);
         assert_eq!(st.clan_join_requests[0].id, 9001);

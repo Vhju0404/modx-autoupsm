@@ -65,6 +65,9 @@ public class Info : IActionListener
 		infoWaitToShow.removeAllElements();
 	}
 
+	public static bool ShouldPaintBubblePure(string text, int infoType)
+		=> infoType != 1 && !string.IsNullOrWhiteSpace(text);
+
 	public void paint(mGraphics g, int x, int y, int dir)
 	{
 		if (infoWaitToShow.size() == 0)
@@ -72,7 +75,7 @@ public class Info : IActionListener
 			return;
 		}
 		g.translate(x, y);
-		if (says != null && says.Length != 0 && type != 1)
+		if (says != null && says.Length != 0 && info != null && ShouldPaintBubblePure(info.s, type))
 		{
 			if (outSide)
 			{
@@ -262,6 +265,40 @@ public class Info : IActionListener
 
 	public void addInfo(string s, int Type, Char cInfo, bool isChatServer)
 	{
+		if (Type == 0 && cInfo == null && string.IsNullOrWhiteSpace(s))
+		{
+			return;
+		}
+		// Dọn placeholder rỗng của ChatPopup (addInfo("", 1), speed=10_000_000) khi có thông báo thật Type==0 vào sau
+		if (Type == 0 && cInfo == null)
+		{
+			bool removedHead = false;
+			while (infoWaitToShow.size() > 0)
+			{
+				InfoItem head = (InfoItem)infoWaitToShow.firstElement();
+				if (head != null && string.IsNullOrWhiteSpace(head.s) && head.speed >= 1000000)
+				{
+					infoWaitToShow.removeElementAt(0);
+					removedHead = true;
+					continue;
+				}
+				break;
+			}
+			if (removedHead)
+			{
+				time = 0;
+				if (infoWaitToShow.size() > 0)
+				{
+					info = (InfoItem)infoWaitToShow.firstElement();
+					getInfo();
+				}
+				else
+				{
+					info = null;
+					says = null;
+				}
+			}
+		}
 		type = Type;
 		if (GameCanvas.w == 128)
 		{

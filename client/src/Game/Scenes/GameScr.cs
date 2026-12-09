@@ -3872,6 +3872,10 @@ public class GameScr : mScreen, IChatable
 
 	private bool checkClipTopChatPopUp(int xClick, int yClick)
 	{
+		if (!ModKit.EcoRender.DrawWorldChat)
+		{
+			return false;
+		}
 		if (Equals(info2) && gI().popUpYesNo != null)
 		{
 			return false;
@@ -5326,7 +5330,7 @@ public class GameScr : mScreen, IChatable
 			int tx = ((GameCanvas.gameTick % 3 != 0) ? (-3) : 3);
 			g.translate(tx, 0);
 		}
-		BackgroudEffect.paintBehindTileAll(g);
+		if (ModKit.EcoRender.DrawBgItems) BackgroudEffect.paintBehindTileAll(g);
 		EffecMn.paintLayer1(g);
 		TileMap.paintTilemap(g);
 		TileMap.paintOutTilemap(g);
@@ -5356,7 +5360,7 @@ public class GameScr : mScreen, IChatable
 		}
 		GameCanvas.debug("PA4", 1);
 		GameCanvas.debug("PA5", 1);
-		BackgroudEffect.paintBackAll(g);
+		if (ModKit.EcoRender.DrawBgItems) BackgroudEffect.paintBackAll(g);
 		EffectManager.lowEffects.paintAll(g);
 		for (int i = 0; i < Effect2.vEffectFeet.size(); i++)
 		{
@@ -5493,13 +5497,16 @@ public class GameScr : mScreen, IChatable
 		}
 		EffectManager.mid_2Effects.paintAll(g);
 		EffectManager.midEffects.paintAll(g);
-		BackgroudEffect.paintFrontAll(g);
-		for (int j = 0; j < TileMap.vCurrItem.size(); j++)
+		if (ModKit.EcoRender.DrawBgItems)
 		{
-			BgItem bgItem = (BgItem)TileMap.vCurrItem.elementAt(j);
-			if (bgItem.idImage != -1 && bgItem.layer > 3)
+			BackgroudEffect.paintFrontAll(g);
+			for (int j = 0; j < TileMap.vCurrItem.size(); j++)
 			{
-				bgItem.paint(g);
+				BgItem bgItem = (BgItem)TileMap.vCurrItem.elementAt(j);
+				if (bgItem.idImage != -1 && bgItem.layer > 3)
+				{
+					bgItem.paint(g);
+				}
 			}
 		}
 		PopUp.paintAll(g);
@@ -5516,7 +5523,7 @@ public class GameScr : mScreen, IChatable
 			}
 			PaintMapBursts();
 		}
-		BackgroudEffect.paintFog(g);
+		if (ModKit.EcoRender.DrawBgItems) BackgroudEffect.paintFog(g);
 		bool flag = true;
 		for (int i = 0; i < BackgroudEffect.vBgEffect.size(); i++)
 		{
@@ -5674,13 +5681,18 @@ public class GameScr : mScreen, IChatable
 						g.fillRect(0, 0, GameCanvas.w, GameCanvas.h);
 					}
 				}
+			bool shiftBelowHud = ModKit.ModConfig.ShowHud && GameCanvas.w > 240;
+			int itemTimeY = shiftBelowHud ? 86 : 55;
+			int textTimeY0 = shiftBelowHud
+				? ((Char.vItemTime.size() == 0) ? 78 : 114)
+				: ((Char.vItemTime.size() == 0) ? 45 : 90);
 			for (int i = 0; i < Char.vItemTime.size(); i++)
 			{
-				((ItemTime)Char.vItemTime.elementAt(i)).paint(g, cmdMenu.x + 32 + i * 24, 55);
+				((ItemTime)Char.vItemTime.elementAt(i)).paint(g, cmdMenu.x + 32 + i * 24, itemTimeY);
 			}
 			for (int i = 0; i < textTime.size(); i++)
 			{
-				((ItemTime)textTime.elementAt(i)).paintText(g, cmdMenu.x + ((Char.vItemTime.size() == 0) ? 25 : 5), ((Char.vItemTime.size() == 0) ? 45 : 90) + i * 12);
+				((ItemTime)textTime.elementAt(i)).paintText(g, cmdMenu.x + ((Char.vItemTime.size() == 0) ? 25 : 5), textTimeY0 + i * 12);
 			}
 			paintXoSo(g);
 			if (mResources.language == 1)

@@ -1,4 +1,5 @@
 use crate::bot::profile::FarmProfile;
+use crate::bot::tuner::AutoPacer;
 use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::{MobState, SessionState};
@@ -13,6 +14,12 @@ pub const PUNCH_PRIORITY: [i8; 3] = [0, 2, 4];
 pub const MELEE_PRIORITY: [i8; 5] = [17, 0, 2, 4, 9];
 pub const ALL_SKILL_PRIORITY: [i8; 8] = [17, 0, 2, 4, 1, 3, 5, 9];
 
+/// Map Làng / Sư Phụ / Bà Hạt Mít / Trạm tàu / Siêu thị an toàn (không có bãi train, trừ NV#1 Mộc nhân ở 0/7/14):
+/// KHÔNG BAO GIỜ mở danh sách đổi khu, né boss đổi khu, hay bật TĐLT lãng phí trên các map này.
+pub fn is_safe_town_or_npc_map(map_id: u16) -> bool {
+    matches!(map_id, 0 | 5 | 7 | 13 | 14 | 20 | 21..=26 | 42..=48 | 84)
+}
+
 pub fn is_support_skill(tpl_id: i8) -> bool {
     matches!(tpl_id, 6 | 7 | 8 | 12 | 13 | 14 | 19 | 21)
 }
@@ -26,7 +33,8 @@ pub fn is_melee_skill(tpl_id: i8) -> bool {
 }
 
 pub fn is_offensive_skill(sk: &SkillMeta) -> bool {
-    sk.skill_type == 1 && !is_support_skill(sk.template_id)
+    (sk.skill_type == 1 || sk.skill_type == 4 || sk.template_id == 10 || sk.template_id == 11)
+        && !is_support_skill(sk.template_id)
 }
 
 pub fn is_fly_mob_type(mob_type: i8) -> bool {
@@ -109,23 +117,79 @@ pub fn compute_cluster_stand_x(
     mid.clamp(anchor_x - shift, anchor_x + shift)
 }
 
-/// TĐLT stands still ONLY when target is genuinely within effective skill range `(range_x, range_y)`.
+/// TĐLT stands still in 1 spot firing across the whole map when `!tele_to_mob_tdlt && mob_template_id != 0`
+/// (ported from Mod PC + auto-up-sm-pro; only drops out if whiff_hits >= 8).
 pub fn can_tdlt_stand_still(
     can_auto_play: bool,
     tele_to_mob_tdlt: bool,
     mob_template_id: i16,
     whiff_hits: u32,
-    dx: i16,
-    dy: i16,
-    range_x: i16,
-    range_y: i16,
+    _dx: i16,
+    _dy: i16,
+    _range_x: i16,
+    _range_y: i16,
 ) -> bool {
-    can_auto_play
-        && !tele_to_mob_tdlt
-        && mob_template_id != 0
-        && whiff_hits < 2
-        && dx <= range_x
-        && dy <= range_y
+    can_auto_play && !tele_to_mob_tdlt && mob_template_id != 0 && whiff_hits < 8
+}
+
+/// Count nearby alive mobs within `(rx, ry)` of `(cx, cy)` for 2-phase cluster target scoring.
+pub fn count_mob_neighbors(cx: i16, cy: i16, rx: i16, ry: i16, anchors: &[(i16, i16)]) -> i32 {
+    let mut cnt = 0i32;
+    for &(ax, ay) in anchors {
+        if (ax - cx).abs() <= rx && (ay - cy).abs() <= ry {
+            cnt += 1;
+        }
+    }
+    cnt
+}
+
+/// Mirror 1-1 `UpSmCombatHelper.ResolveEffectiveZoneConfigPure`:
+/// - Trước khi vào Bang (khi bật `group_by_clan`): LUÔN tìm khu vắng `("empty", -1, false)` để né tool phá!
+/// - Đã vào Bang nhưng đang ở map NV sơ sinh / ngoài bãi chung: tự tìm khu vắng `("empty", -1, false)`.
+/// - Đã vào Bang VÀ vào đúng bãi chung của Bang: khóa đúng khu chung `("fixed", z, true)`.
+pub fn resolve_effective_zone_config_pure(
+    group_farm_enabled: bool,
+    group_by_clan: bool,
+    has_clan: bool,
+    group_sync_enabled: bool,
+    group_map_id: i32,
+    group_zone_id: i8,
+    farm_map_id: i32,
+    farm_zone_id: i32,
+    current_map_id: i32,
+    override_zone_mode: &str,
+    override_zone_id: i8,
+) -> (String, i8, bool) {
+    if group_farm_enabled && group_by_clan && !has_clan {
+        return ("empty".into(), -1, false);
+    }
+    if group_farm_enabled || group_sync_enabled {
+        let target_group_map = if group_sync_enabled && group_map_id >= 0 {
+            group_map_id
+        } else {
+            farm_map_id
+        };
+        if target_group_map >= 0 && current_map_id != target_group_map {
+            return ("empty".into(), -1, false);
+        }
+        let z = if group_sync_enabled && group_zone_id >= 0 {
+            group_zone_id
+        } else {
+            farm_zone_id as i8
+        };
+        return (if z >= 0 { "fixed".into() } else { "empty".into() }, z, true);
+    }
+    if override_zone_mode == "fixed" && override_zone_id >= 0 {
+        return ("fixed".into(), override_zone_id, false);
+    }
+    if farm_zone_id >= 0 {
+        if farm_map_id >= 0 && current_map_id != farm_map_id {
+            return ("empty".into(), -1, false);
+        }
+        return ("fixed".into(), farm_zone_id as i8, false);
+    }
+    let m = if override_zone_mode.is_empty() { "empty" } else { override_zone_mode };
+    (m.into(), override_zone_id, false)
 }
 
 pub fn should_crowd_switch_zone(max_players_in_zone: i32, other_players: i32) -> bool {
@@ -246,7 +310,13 @@ fn has_enough_mp(st: &SessionState, sk: &SkillMeta) -> bool {
     st.mp >= need_mp
 }
 
-fn is_skill_ready_fast(st: &SessionState, sk: &SkillMeta, now_ms: i64, stale_hits: u32) -> bool {
+fn is_skill_ready_fast(
+    st: &SessionState,
+    sk: &SkillMeta,
+    now_ms: i64,
+    stale_hits: u32,
+    pacer: Option<&AutoPacer>,
+) -> bool {
     if !is_offensive_skill(sk) {
         return false;
     }
@@ -257,12 +327,15 @@ fn is_skill_ready_fast(st: &SessionState, sk: &SkillMeta, now_ms: i64, stale_hit
         return false;
     }
     if let Some(&last) = st.skill_last_use_ms.get(&(sk.template_id as i16)) {
-        let eff_cd = compute_effective_skill_cooldown_ms_with_stale(
-            sk.cooldown_ms,
-            sk.skill_type,
-            sk.template_id,
-            stale_hits,
-        );
+        let eff_cd = match pacer {
+            Some(p) => p.compute_cooldown_ms(sk.template_id, sk.skill_type, sk.cooldown_ms),
+            None => compute_effective_skill_cooldown_ms_with_stale(
+                sk.cooldown_ms,
+                sk.skill_type,
+                sk.template_id,
+                stale_hits,
+            ),
+        };
         if now_ms - last < eff_cd {
             return false;
         }
@@ -280,6 +353,7 @@ pub fn choose_combat_skill(
     now_ms: i64,
     stale_hits: u32,
     allow_switch: bool,
+    pacer: Option<&AutoPacer>,
 ) -> (Option<SkillMeta>, Option<SkillMeta>, bool) {
     let Ok(meta) = world.meta.read() else { return (None, None, true) };
     let learned: Vec<&SkillMeta> = st
@@ -296,7 +370,45 @@ pub fn choose_combat_skill(
     let mut saw_offensive = false;
     let mut found_mp = false;
 
-    if mode == "slots" && !prof.attack_skill_slots.is_empty() {
+    if mode == "slots" && !prof.attack_skill_ids.is_empty() {
+        let mut cur_ready: Option<&SkillMeta> = None;
+        let mut best_ready: Option<&SkillMeta> = None;
+        for &sk in &learned {
+            if !is_offensive_skill(sk) || !prof.attack_skill_ids.contains(&(sk.template_id as i32)) {
+                continue;
+            }
+            saw_offensive = true;
+            if range_sk.as_ref().map(|r| sk.cooldown_ms < r.cooldown_ms).unwrap_or(true) {
+                range_sk = Some(sk.clone());
+            }
+            if has_enough_mp(st, sk) {
+                found_mp = true;
+            }
+            if is_skill_ready_fast(st, sk, now_ms, stale_hits, pacer) {
+                if sk.template_id as i16 == st.selected_skill_tpl {
+                    cur_ready = Some(sk);
+                }
+                let pick = match best_ready {
+                    None => true,
+                    Some(cur) => {
+                        st.skill_last_use_ms.get(&(sk.template_id as i16)).copied().unwrap_or(i64::MIN)
+                            < st.skill_last_use_ms.get(&(cur.template_id as i16)).copied().unwrap_or(i64::MIN)
+                    }
+                };
+                if pick {
+                    best_ready = Some(sk);
+                }
+            }
+        }
+        if saw_offensive {
+            let chosen = if !allow_switch && cur_ready.is_some() { cur_ready } else { best_ready };
+            if let Some(c) = chosen {
+                range_sk = Some(c.clone());
+            }
+            return (chosen.cloned(), range_sk, found_mp);
+        }
+        mode = "punch_only".into();
+    } else if mode == "slots" && !prof.attack_skill_slots.is_empty() {
         let mut cur_ready: Option<&SkillMeta> = None;
         let mut best_ready: Option<&SkillMeta> = None;
         for &slot in &prof.attack_skill_slots {
@@ -312,7 +424,7 @@ pub fn choose_combat_skill(
             if has_enough_mp(st, sk) {
                 found_mp = true;
             }
-            if is_skill_ready_fast(st, sk, now_ms, stale_hits) {
+            if is_skill_ready_fast(st, sk, now_ms, stale_hits, pacer) {
                 if sk.template_id as i16 == st.selected_skill_tpl {
                     cur_ready = Some(sk);
                 }
@@ -362,7 +474,7 @@ pub fn choose_combat_skill(
         if has_enough_mp(st, sk) {
             found_mp = true;
         }
-        if !is_skill_ready_fast(st, sk, now_ms, stale_hits) {
+        if !is_skill_ready_fast(st, sk, now_ms, stale_hits, pacer) {
             continue;
         }
         if is_punch_skill(sk.template_id) && punch_ready.is_none() {
@@ -388,7 +500,7 @@ pub fn choose_combat_skill(
             if has_enough_mp(st, sk) {
                 found_mp = true;
             }
-            if !is_skill_ready_fast(st, sk, now_ms, stale_hits) {
+            if !is_skill_ready_fast(st, sk, now_ms, stale_hits, pacer) {
                 continue;
             }
             if sk.template_id as i16 == st.selected_skill_tpl && cur_ready.is_none() {
@@ -424,4 +536,81 @@ pub fn choose_combat_skill(
         range_sk = Some(c.clone());
     }
     (chosen.cloned(), range_sk, true)
+}
+
+pub fn is_gold_template(tid: i32, item_type: i8) -> bool {
+    item_type == 9 || matches!(tid, 76 | 188 | 189 | 190)
+}
+
+pub fn is_currency_loot(tid: i32, item_type: i8) -> bool {
+    is_gold_template(tid, item_type) || matches!(item_type, 10 | 34) || matches!(tid, 77 | 861)
+}
+
+pub fn is_loot_owner_accessible(item_player_id: i32, my_char_id: i32, seen_duration_ms: i64) -> bool {
+    if item_player_id == -2 {
+        return false;
+    }
+    if item_player_id == -1 || item_player_id == 0 || item_player_id == my_char_id || item_player_id == -my_char_id {
+        return true;
+    }
+    seen_duration_ms >= 32_000
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn classify_loot_priority(
+    bag_full: bool,
+    pick_all: bool,
+    auto_drop: bool,
+    drop_ids: &[i32],
+    pick_ids: &[i32],
+    tid: i32,
+    item_type: i8,
+    item_player_id: i32,
+) -> u8 {
+    if item_type == 22 || item_player_id == -2 {
+        return 0;
+    }
+    let is_gold = is_gold_template(tid, item_type);
+    let is_gem = matches!(item_type, 10 | 34) || matches!(tid, 77 | 861);
+    let is_currency = is_currency_loot(tid, item_type);
+    if bag_full && !is_currency {
+        return 0;
+    }
+    let is_quest_drop = item_type == 21 || matches!(tid, 78 | 85);
+    let is_dragon_ball = (14..=20).contains(&tid);
+    let is_gear = (0..=4).contains(&item_type);
+    let is_protected_rare = is_quest_drop || is_dragon_ball || is_gem || tid == 457;
+    if !is_protected_rare && auto_drop && drop_ids.contains(&tid) {
+        return 0;
+    }
+    let is_rare_or_auto = is_protected_rare || is_gear;
+    let want_gold = is_gold
+        && (pick_all
+            || pick_ids.is_empty()
+            || pick_ids.iter().any(|&id| matches!(id, 76 | 188 | 189 | 190)));
+    let want = pick_all || is_rare_or_auto || want_gold || pick_ids.contains(&tid);
+    if !want {
+        return 0;
+    }
+    if is_rare_or_auto {
+        3
+    } else if is_gold {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn compute_loot_pick_y(item_y: i16, floor_y: i16) -> (i16, bool) {
+    if floor_y > 0 && (floor_y - item_y).abs() <= 36 {
+        (floor_y, true)
+    } else {
+        (item_y, false)
+    }
+}
+
+/// Chuẩn bản Up Vàng (UpSmPro): có TĐLT hoặc Bùa Thu Hút thì đứng yên gửi `pick_item` trực tiếp trước (2 lần đầu),
+/// chỉ tự blink áp sát nếu đồ vẫn chưa nhặt được sau 2 lần thử từ xa.
+pub fn should_try_remote_loot_pick(tdlt_active: bool, has_thu_hut: bool, dx: i16, dy: i16, item_tries: u8) -> bool {
+    (dx <= 60 && dy <= 65) || has_thu_hut || (tdlt_active && item_tries < 2)
 }

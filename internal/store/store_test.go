@@ -18,8 +18,8 @@ func TestStoreEncryptsPasswordAndSeedsDefaults(t *testing.T) {
 	if len(st.GetServers()) < 14 {
 		t.Fatalf("expected >=14 official servers, got %d", len(st.GetServers()))
 	}
-	if len(st.GetProfiles()) < 4 {
-		t.Fatalf("expected >=4 default farm profiles, got %d", len(st.GetProfiles()))
+	if len(st.GetProfiles()) != 1 {
+		t.Fatalf("expected 1 default farm profile (cụt), got %d", len(st.GetProfiles()))
 	}
 
 	secret := "MySuperSecretPass!99"
@@ -116,20 +116,24 @@ func TestMilestoneProfilesAndMarkMilestoneDone(t *testing.T) {
 	if cfg.SocketPort != 20278 || cfg.UIPort != 20279 {
 		t.Fatalf("expected ports 20278/20279, got %d/%d", cfg.SocketPort, cfg.UIPort)
 	}
-	p1, ok1 := st.GetProfileByID("prof_moc1_karin")
-	p2, ok2 := st.GetProfileByID("prof_moc2_clan")
-	p3, ok3 := st.GetProfileByID("prof_moc3_1m5")
-	if !ok1 || !ok2 || !ok3 {
-		t.Fatalf("missing default milestone profiles: ok1=%v ok2=%v ok3=%v", ok1, ok2, ok3)
+	profs := st.GetProfiles()
+	if len(profs) != 1 {
+		t.Fatalf("expected exactly 1 default profile (cụt), got %d", len(profs))
 	}
-	if p1.TargetPower != 0 || p1.TargetTaskID != 10 || !p1.DoMainQuest ||
-		p2.TargetPower != 0 || p2.TargetTaskID != 12 || !p2.DoMainQuest ||
-		p3.TargetPower != 1500000 || p3.TargetTaskID != 0 || p3.DoMainQuest ||
-		p1.PotentialMode != "default_400_sd" {
-		t.Fatalf("unexpected milestone profile targets: p1=%+v p2=%+v p3=%+v", p1, p2, p3)
+	pDef, okDef := st.GetProfileByID("prof_moc2_clan")
+	if !okDef || pDef.Name != "cụt" {
+		t.Fatalf("missing default profile cụt: ok=%v prof=%+v", okDef, pDef)
+	}
+	if pDef.TargetPower != 0 || pDef.TargetTaskID != 22 || !pDef.DoMainQuest ||
+		pDef.FarmMode != "sp_tdlt" || pDef.MilestoneMode != "custom" ||
+		pDef.ProfileClanMode != "auto_create_daily" || !pDef.AutoDailyQuest ||
+		pDef.FarmMapID != 38 || pDef.FarmZoneID != 13 || !pDef.GroupFarmEnabled ||
+		!pDef.AutoBuyCharm || pDef.PotentialMode != "custom" || pDef.TargetSD != 300 ||
+		pDef.AttackSkillMode != "slots" || !pDef.AutoSkill3 {
+		t.Fatalf("unexpected default cụt profile fields: %+v", pDef)
 	}
 
-	if err := st.UpdateAccount(model.Account{ID: "clone_01", Username: "clone01", Password: "pw", ServerID: "sv1", ProfileID: "prof_moc1_karin", PreferredGender: 2}); err != nil {
+	if err := st.UpdateAccount(model.Account{ID: "clone_01", Username: "clone01", Password: "pw", ServerID: "sv1", ProfileID: "prof_moc2_clan", PreferredGender: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.MarkAccountMilestoneDone("clone_01", true, "Đạt Mốc 1: 345K SM", 345600, 10); err != nil {
@@ -206,5 +210,39 @@ func TestSyncOfficialServersMigratesStaleAndAddsNewServers(t *testing.T) {
 	}
 	if byID["custom1"].Host != "127.0.0.1" || byID["custom1"].Port != 14445 {
 		t.Fatalf("expected custom server preserved, got %+v", byID["custom1"])
+	}
+}
+
+func TestSkillLearnPlanAndNamekTeamHealPersistInStore(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	if err != nil {
+		t.Fatalf("New store failed: %v", err)
+	}
+	profs := st.GetProfiles()
+	if len(profs) == 0 {
+		t.Fatal("expected default profile")
+	}
+	p := profs[0]
+	if !p.NmHealTeam || p.NmHealTeamPct != 55 || !p.AutoLearnSkills || p.LearnSkillMode != "excess_tn" || len(p.LearnSkillPlan) < 3 {
+		t.Fatalf("unexpected default skill learn / nm heal config: %+v", p)
+	}
+	p.LearnSkillMode = "prioritize_skill"
+	p.NmHealTeamPct = 60
+	p.LearnSkillPlan = []model.SkillLearnRule{{SkillID: 7, TargetLevel: 5}, {SkillID: 2, TargetLevel: 3}}
+	if err := st.SaveProfile(p); err != nil {
+		t.Fatalf("SaveProfile failed: %v", err)
+	}
+
+	reloaded, err := New(dir)
+	if err != nil {
+		t.Fatalf("Reload store failed: %v", err)
+	}
+	got, ok := reloaded.GetProfileByID(p.ID)
+	if !ok {
+		t.Fatalf("profile %s missing after reload", p.ID)
+	}
+	if got.LearnSkillMode != "prioritize_skill" || got.NmHealTeamPct != 60 || len(got.LearnSkillPlan) != 2 || got.LearnSkillPlan[0].SkillID != 7 || got.LearnSkillPlan[0].TargetLevel != 5 {
+		t.Fatalf("reloaded profile mismatch: %+v", got)
 	}
 }

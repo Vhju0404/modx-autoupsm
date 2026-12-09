@@ -103,7 +103,7 @@ pub fn parse_update_skill(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::
             let n_sk = rd.read_u8()? as usize;
             for _ in 0..n_sk {
                 let skill_id = rd.read_i16()?;
-                let _pt = rd.read_i8()?;
+                let point = rd.read_i8()?;
                 let _pow = rd.read_i64()?;
                 let mana_use = rd.read_i16()?;
                 let cooldown_ms = rd.read_i32()?;
@@ -118,6 +118,7 @@ pub fn parse_update_skill(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::
                     SkillMeta {
                         skill_id,
                         template_id: tpl_id,
+                        point,
                         name: name.clone(),
                         skill_type,
                         mana_use_type,
@@ -149,7 +150,18 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
         }
         None => rd.read_i8()?,
     };
-    if t == 1 {
+    if t == 0 {
+        let n = rd.read_i16()?.max(0) as usize;
+        let mut opt_names = HashMap::with_capacity(n);
+        for id in 0..n {
+            let name = rd.read_utf()?;
+            let _opt_type = rd.read_i8()?;
+            opt_names.insert(id as i16, name);
+        }
+        if let Ok(mut m) = world.meta.write() {
+            m.option_names = opt_names;
+        }
+    } else if t == 1 {
         let n = rd.read_u16()? as usize;
         let mut items = HashMap::with_capacity(n);
         for id in 0..n {

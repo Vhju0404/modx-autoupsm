@@ -31,7 +31,7 @@ window.MX.GuestUserModals = (function () {
   function openCreateAutoUserModal() {
     const st = window.MX.state;
     const defSv = st.servers[0]?.id || 'sv7';
-    const defProf = (st.profiles || []).find((p) => p.id === 'prof_moc2_clan')?.id || st.profiles[0]?.id || 'prof_moc1_karin';
+    const defProf = (st.profiles || []).find((p) => p.id === 'prof_moc2_clan')?.id || st.profiles[0]?.id || 'prof_moc2_clan';
     const body = `
       <div class="small-sub" style="margin-bottom:10px;line-height:1.45;">
         Tự gửi gói <code>-101</code> để server NRO cấp tài khoản <b>User...</b> mới (không cần mật khẩu), tự lưu bền vững vào <code>accounts.json</code> + backup <code>data/registered_users.txt</code> và cày theo Mốc.

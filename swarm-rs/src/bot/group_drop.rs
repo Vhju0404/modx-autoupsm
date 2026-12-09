@@ -1,0 +1,553 @@
+use crate::bot::fsm::BotEvent;
+use crate::bot::potential::should_keep_for_box;
+use crate::bot::profile::FarmProfile;
+use crate::proto::codec::Packet;
+use crate::proto::tx;
+use crate::state::SessionState;
+use crate::text::fold_vi;
+use crate::world::shared::SharedWorld;
+
+pub const SAT_TRI_TUE: i32 = 343;
+
+/// Mirror 1-1 `UpSmGroupAndDrop.cs`:
+/// - Nhận lệnh đồng bộ `group_farm_sync` từ Go QLTK (map chung, khu chung, lượt cắm Vệ tinh).
+/// - Tự cắm Vệ tinh duy trì đủ 1..3 cái trong map theo lượt danh sách.
+/// - Auto vứt đồ rác theo ID (2 bước `useItem(1)` -> xác nhận `cmd -43` -> `useItem(2)`) với tốc độ `drop_speed_ms`.
+#[derive(Default)]
+pub struct GroupDropEngine {
+    pub group_enabled: bool,
+    pub group_map_id: i32,
+    pub group_zone_id: i8,
+    pub group_zone_pinned: bool,
+    pub sat_turn: bool,
+    pub synced_sat_item_id: i32,
+    pub synced_sat_target: i32,
+    pub hold_quest: bool,
+
+    last_sat_use_ms: i64,
+    sat_backoff_until_ms: i64,
+    sat_last_attempt_bag_cnt: i32,
+    sat_no_decrease_streak: u8,
+    pending_sat_slot: Option<i8>,
+    pending_sat_sent_ms: i64,
+    last_sat_loc_map: i32,
+    last_sat_loc_zone: i8,
+    sat_loc_entered_ms: i64,
+
+    last_drop_done_ms: i64,
+    pending_drop_slot: Option<i8>,
+    pending_drop_sent_ms: i64,
+}
+
+impl GroupDropEngine {
+    pub fn new() -> Self {
+        Self {
+            group_map_id: -1,
+            group_zone_id: -1,
+            synced_sat_item_id: SAT_TRI_TUE,
+            synced_sat_target: 3,
+            sat_last_attempt_bag_cnt: -1,
+            last_sat_loc_map: -1,
+            last_sat_loc_zone: -1,
+            ..Default::default()
+        }
+    }
+
+    pub fn apply_group_farm_sync(
+        &mut self,
+        enabled: bool,
+        map_id: i32,
+        zone_id: i8,
+        sat_turn: bool,
+        sat_item_id: i32,
+        sat_target: i32,
+        hold_quest: bool,
+        zone_pinned: bool,
+    ) {
+        self.group_enabled = enabled;
+        self.group_map_id = map_id;
+        self.group_zone_id = zone_id;
+        self.group_zone_pinned = enabled && zone_pinned;
+        self.sat_turn = sat_turn;
+        self.synced_sat_item_id = if sat_item_id > 0 { sat_item_id } else { SAT_TRI_TUE };
+        self.synced_sat_target = sat_target.clamp(1, 3);
+        self.hold_quest = enabled && hold_quest;
+    }
+
+    pub fn is_group_zone_pinned(&self, prof: &FarmProfile) -> bool {
+        if self.group_enabled {
+            self.group_zone_pinned
+        } else {
+            prof.farm_zone_id >= 0
+        }
+    }
+
+    pub fn should_hold_quest_for_group(&self, task_id: i32) -> bool {
+        self.group_enabled && self.hold_quest && task_id >= 3
+    }
+
+    pub fn resolve_power_hold_min_task(eff_map_id: i32, current_task_id: i32, allow_step_down: bool) -> i32 {
+        if eff_map_id < 0 {
+            return 14;
+        }
+        let mut req = crate::bot::daily_db::min_task_for_map(eff_map_id as u16);
+        if current_task_id < req && allow_step_down {
+            if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(eff_map_id as u16, current_task_id, |_| false) {
+                req = crate::bot::daily_db::min_task_for_map(sd);
+            }
+        }
+        req.max(3)
+    }
+
+    pub fn should_hold_quest_for_group_full(
+        &self,
+        prof: &FarmProfile,
+        task_id: i32,
+        power: i64,
+        has_clan: bool,
+    ) -> bool {
+        if self.should_hold_quest_for_group(task_id) {
+            return true;
+        }
+        if prof.group_farm_target_power_enabled && prof.group_farm_target_power > 0 && power < prof.group_farm_target_power {
+            if prof.group_farm_enabled && prof.group_by_clan && !has_clan {
+                return false;
+            }
+            let eff_map = if self.group_enabled && self.group_map_id >= 0 {
+                self.group_map_id
+            } else {
+                prof.farm_map_id
+            };
+            let allow_sd = prof.group_farm_enabled && !(prof.group_by_clan && !has_clan);
+            let min_task = Self::resolve_power_hold_min_task(eff_map, task_id, allow_sd);
+            if task_id >= min_task {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn effective_sat_item_id(&self, prof: &FarmProfile) -> i32 {
+        if self.synced_sat_item_id > 0 && (self.group_enabled || self.sat_turn) {
+            return self.synced_sat_item_id;
+        }
+        if prof.satellite_item_id > 0 {
+            prof.satellite_item_id
+        } else {
+            SAT_TRI_TUE
+        }
+    }
+
+    pub fn effective_sat_target(&self, prof: &FarmProfile) -> i32 {
+        let raw = if self.group_enabled || self.sat_turn {
+            self.synced_sat_target
+        } else {
+            prof.satellite_target_count
+        };
+        raw.clamp(1, 3)
+    }
+
+    pub fn is_satellite_turn_active(&self, prof: &FarmProfile) -> bool {
+        if !prof.auto_satellite {
+            return false;
+        }
+        if self.group_enabled || prof.group_farm_enabled {
+            return self.sat_turn;
+        }
+        true
+    }
+
+    pub fn count_satellites_in_bag(st: &SessionState, sat_item_id: i32) -> i32 {
+        if sat_item_id <= 0 {
+            return 0;
+        }
+        st.bag
+            .iter()
+            .flatten()
+            .filter(|it| it.template_id as i32 == sat_item_id && it.quantity > 0)
+            .map(|it| it.quantity)
+            .sum()
+    }
+
+    pub fn count_planted_satellites_in_map(st: &SessionState, world: &SharedWorld) -> i32 {
+        st.items
+            .iter()
+            .filter(|im| world.item_type(im.template_id) == 22)
+            .count() as i32
+    }
+
+    pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
+        let f = fold_vi(text);
+        let sat_ctx = f.contains("vetinh")
+            || (self.last_sat_use_ms > 0 && now_ms - self.last_sat_use_ms <= 4_000);
+        if sat_ctx
+            && (f.contains("toida")
+                || f.contains("khongthe")
+                || f.contains("nhieuqua")
+                || f.contains("day")
+                || f.contains("chiduoc")
+                || f.contains("moikhu")
+                || f.contains("dadu")
+                || f.contains("quagan"))
+        {
+            self.sat_backoff_until_ms = self.sat_backoff_until_ms.max(now_ms + 30_000);
+            self.sat_last_attempt_bag_cnt = -1;
+            self.sat_no_decrease_streak = 0;
+        }
+    }
+
+    pub fn tick_satellite(
+        &mut self,
+        st: &mut SessionState,
+        prof: &FarmProfile,
+        world: &SharedWorld,
+        nav_busy: bool,
+        has_pending_zone: bool,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+        events: &mut Vec<BotEvent>,
+    ) {
+        if st.is_die || st.hp <= 0 || nav_busy || has_pending_zone {
+            return;
+        }
+        let cur_map = st.map_id as i32;
+        let cur_zone = st.zone_id;
+        if cur_map != self.last_sat_loc_map || cur_zone != self.last_sat_loc_zone {
+            self.last_sat_loc_map = cur_map;
+            self.last_sat_loc_zone = cur_zone;
+            self.sat_loc_entered_ms = now_ms;
+            self.sat_last_attempt_bag_cnt = -1;
+            self.sat_no_decrease_streak = 0;
+        }
+
+        // Xác nhận cmd -43 nếu server hỏi khi cắm Vệ tinh (item_action == 0)
+        if let Some(pend_slot) = self.pending_sat_slot {
+            if now_ms - self.pending_sat_sent_ms < 3500 {
+                if let Some((act, wh, idx, _)) = st.pending_item_confirm.clone() {
+                    if act == 0 && wh == 1 && idx == pend_slot {
+                        st.pending_item_confirm = None;
+                        self.pending_sat_slot = None;
+                        self.last_sat_use_ms = now_ms;
+                        out.push(tx::use_item(3, wh, idx, -1));
+                    }
+                }
+                return;
+            }
+            self.pending_sat_slot = None;
+        }
+
+        let home_map = st.gender as u16 + 21;
+        if st.map_id == home_map || st.is_training_map() || matches!(st.map_id, 45 | 46 | 47) {
+            return;
+        }
+        if prof.group_farm_enabled {
+            if !self.group_enabled
+                || self.group_map_id < 0
+                || self.group_zone_id < 0
+                || cur_map != self.group_map_id
+                || cur_zone != self.group_zone_id
+            {
+                return;
+            }
+        } else {
+            if prof.farm_map_id >= 0 && cur_map != prof.farm_map_id {
+                return;
+            }
+            if prof.farm_zone_id >= 0 && cur_zone as i32 != prof.farm_zone_id {
+                return;
+            }
+        }
+        if now_ms - self.sat_loc_entered_ms < 3500 {
+            return;
+        }
+        if st.menu.is_some() {
+            return;
+        }
+
+        let sat_id = self.effective_sat_item_id(prof);
+        let target = self.effective_sat_target(prof);
+        let planted = Self::count_planted_satellites_in_map(st, world);
+        let bag_cnt = Self::count_satellites_in_bag(st, sat_id);
+        if !should_plant_satellite(
+            prof.auto_satellite,
+            self.is_satellite_turn_active(prof),
+            planted,
+            target,
+            bag_cnt,
+            now_ms,
+            self.last_sat_use_ms,
+            self.sat_backoff_until_ms,
+        ) {
+            return;
+        }
+
+        // Nếu 2 lần cắm liên tiếp không trừ số lượng Vệ tinh trong túi -> lùi 30s tránh spam!
+        if self.sat_last_attempt_bag_cnt > 0 && self.last_sat_use_ms > 0 {
+            if bag_cnt < self.sat_last_attempt_bag_cnt {
+                self.sat_no_decrease_streak = 0;
+                self.sat_last_attempt_bag_cnt = -1;
+            } else {
+                self.sat_no_decrease_streak = self.sat_no_decrease_streak.saturating_add(1);
+                if self.sat_no_decrease_streak >= 2 {
+                    self.sat_backoff_until_ms = now_ms + 30_000;
+                    self.sat_no_decrease_streak = 0;
+                    self.sat_last_attempt_bag_cnt = -1;
+                    return;
+                }
+            }
+        }
+
+        if let Some(slot) = st
+            .bag
+            .iter()
+            .flatten()
+            .find(|it| it.template_id as i32 == sat_id && it.quantity > 0)
+            .map(|it| it.index_ui)
+        {
+            self.last_sat_use_ms = now_ms;
+            self.sat_last_attempt_bag_cnt = bag_cnt;
+            self.pending_sat_slot = Some(slot);
+            self.pending_sat_sent_ms = now_ms;
+            out.push(tx::use_item(0, 1, slot, -1));
+            events.push(BotEvent::QuestInfo(format!(
+                "Cắm Vệ tinh #{} ({}/{}) tại map {} K{} (còn {})",
+                sat_id,
+                planted + 1,
+                target,
+                st.map_id,
+                st.zone_id,
+                bag_cnt - 1
+            )));
+        }
+    }
+
+    pub fn tick_auto_drop(
+        &mut self,
+        st: &mut SessionState,
+        prof: &FarmProfile,
+        world: &SharedWorld,
+        nav_busy: bool,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+    ) {
+        if !prof.auto_drop_items || prof.drop_item_ids.is_empty() || st.is_die || st.hp <= 0 || nav_busy {
+            return;
+        }
+
+        // Bước 2: Xác nhận hộp thoại vứt đồ (cmd -43: act != 0 -> useItem(2, 1, idx, -1))
+        if let Some(pend_slot) = self.pending_drop_slot {
+            if now_ms - self.pending_drop_sent_ms <= 5000 {
+                if let Some((act, wh, idx, _)) = st.pending_item_confirm.clone() {
+                    if act != 0 && wh == 1 && idx == pend_slot {
+                        st.pending_item_confirm = None;
+                        self.pending_drop_slot = None;
+                        self.last_drop_done_ms = now_ms;
+                        out.push(tx::use_item(2, wh, idx, -1));
+                        return;
+                    }
+                }
+                if now_ms - self.pending_drop_sent_ms < 1800 {
+                    return;
+                }
+            }
+            self.pending_drop_slot = None;
+            self.last_drop_done_ms = now_ms;
+        }
+
+        if st.menu.is_some() {
+            return;
+        }
+
+        let delay_ms = clamp_drop_delay_ms(prof.drop_speed_ms);
+        if now_ms - self.last_drop_done_ms < delay_ms {
+            return;
+        }
+
+        let active_sat_id = if prof.auto_satellite {
+            self.effective_sat_item_id(prof)
+        } else {
+            -1
+        };
+
+        for it in st.bag.iter().flatten() {
+            let item_type = world.item_type(it.template_id);
+            let keep_box = should_keep_for_box(
+                it,
+                world,
+                prof.keep_all_skh,
+                &prof.keep_skh_sets,
+                prof.min_keep_stars,
+            );
+            if should_drop_item(
+                prof.auto_drop_items,
+                &prof.drop_item_ids,
+                it.template_id as i32,
+                item_type,
+                keep_box,
+                active_sat_id,
+            ) {
+                self.pending_drop_slot = Some(it.index_ui);
+                self.pending_drop_sent_ms = now_ms;
+                out.push(tx::use_item(1, 1, it.index_ui, -1));
+                return;
+            }
+        }
+    }
+}
+
+pub fn should_plant_satellite(
+    auto_sat: bool,
+    has_turn: bool,
+    planted: i32,
+    target: i32,
+    bag_cnt: i32,
+    now_ms: i64,
+    last_use_ms: i64,
+    backoff_until_ms: i64,
+) -> bool {
+    if !auto_sat || !has_turn || bag_cnt <= 0 {
+        return false;
+    }
+    let goal = target.clamp(1, 3);
+    if planted >= goal || now_ms < backoff_until_ms {
+        return false;
+    }
+    now_ms - last_use_ms >= 3500
+}
+
+pub fn is_protected_from_drop(template_id: i32, item_type: i8, keep_for_box: bool, active_sat_id: i32) -> bool {
+    if keep_for_box || item_type == 6 || (14..=20).contains(&template_id) {
+        return true;
+    }
+    if active_sat_id > 0 && template_id == active_sat_id {
+        return true;
+    }
+    matches!(
+        template_id,
+        454 | 921 | 1884 | 457 | 521 | 1523 | 1524 | 211 | 212 | 193 | 194 | 77 | 861 | 1823 | 1825 | 1635
+    )
+}
+
+pub fn should_drop_item(
+    auto_drop_enabled: bool,
+    drop_ids: &[i32],
+    template_id: i32,
+    item_type: i8,
+    keep_for_box: bool,
+    active_sat_id: i32,
+) -> bool {
+    if !auto_drop_enabled || drop_ids.is_empty() {
+        return false;
+    }
+    if is_protected_from_drop(template_id, item_type, keep_for_box, active_sat_id) {
+        return false;
+    }
+    drop_ids.contains(&template_id)
+}
+
+pub fn clamp_drop_delay_ms(configured_ms: i32) -> i64 {
+    let v = if configured_ms <= 0 { 1000 } else { configured_ms };
+    v.clamp(300, 60_000) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::ItemSlot;
+
+    #[test]
+    fn drop_protection_and_two_step_confirm() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut prof = FarmProfile::default();
+        prof.auto_drop_items = true;
+        prof.drop_item_ids = vec![225, 457, 343];
+        prof.drop_speed_ms = 1200;
+        prof.auto_satellite = true;
+        prof.satellite_item_id = 343;
+
+        assert!(should_drop_item(true, &prof.drop_item_ids, 225, 14, false, 343));
+        assert!(!should_drop_item(true, &prof.drop_item_ids, 457, 27, false, 343));
+        assert!(!should_drop_item(true, &[17, 20, 225], 17, 12, false, 343));
+        assert!(!should_drop_item(true, &prof.drop_item_ids, 343, 12, false, 343));
+        assert!(!should_drop_item(true, &prof.drop_item_ids, 225, 14, true, 343));
+        assert_eq!(clamp_drop_delay_ms(50), 300);
+
+        let mut eng = GroupDropEngine::new();
+        let mut st = SessionState::default();
+        st.hp = 100;
+        st.bag = vec![Some(ItemSlot {
+            index_ui: 2,
+            template_id: 225,
+            quantity: 1,
+            options: Vec::new(),
+        })];
+
+        let mut out = Vec::new();
+        eng.tick_auto_drop(&mut st, &prof, &world, false, 5000, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].cmd, -43);
+        assert_eq!(out[0].data[0], 1); // type=1 request drop
+
+        // Server sends -43 confirm -> step 2 confirms with type=2
+        st.pending_item_confirm = Some((1, 1, 2, "Vứt vật phẩm?".into()));
+        out.clear();
+        eng.tick_auto_drop(&mut st, &prof, &world, false, 5200, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].cmd, -43);
+        assert_eq!(out[0].data[0], 2); // type=2 confirm drop
+    }
+
+    #[test]
+    fn satellite_plants_up_to_target_only_on_turn() {
+        assert!(should_plant_satellite(true, true, 2, 3, 1, 5000, 1000, 0));
+        assert!(!should_plant_satellite(true, true, 3, 3, 1, 5000, 1000, 0));
+        assert!(!should_plant_satellite(true, false, 0, 3, 4, 5000, 1000, 0));
+        assert!(!should_plant_satellite(true, true, 0, 3, 0, 5000, 1000, 0));
+        let mut gd = GroupDropEngine::new();
+        gd.apply_group_farm_sync(true, 37, 9, false, 343, 3, true, true);
+        assert!(gd.should_hold_quest_for_group(14));
+        assert!(!gd.should_hold_quest_for_group(2));
+        gd.apply_group_farm_sync(true, 37, 9, false, 343, 3, false, false);
+        assert!(!gd.should_hold_quest_for_group(14));
+
+        // Local milestone power hold: holds once unlocked (NV#14 for M37) until power >= target, never blocks NV#12/13 or pre-clan
+        let mut prof = FarmProfile::default();
+        prof.farm_map_id = 37;
+        prof.group_farm_enabled = true;
+        prof.group_by_clan = true;
+        prof.group_farm_target_power_enabled = true;
+        prof.group_farm_target_power = 5_000_000;
+        let gd_local = GroupDropEngine::new();
+        assert!(gd_local.should_hold_quest_for_group_full(&prof, 14, 2_000_000, true));
+        assert!(!gd_local.should_hold_quest_for_group_full(&prof, 14, 5_100_000, true));
+        assert!(!gd_local.should_hold_quest_for_group_full(&prof, 12, 500_000, false));
+        assert!(!gd_local.should_hold_quest_for_group_full(&prof, 13, 800_000, true));
+
+        // Satellite no-decrease streak backoff (prevents 3s spam when server rejects planting)
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut sprof = FarmProfile::default();
+        sprof.auto_satellite = true;
+        sprof.farm_map_id = 37;
+        sprof.farm_zone_id = 9;
+        sprof.satellite_item_id = 343;
+        sprof.satellite_target_count = 3;
+        let mut st = SessionState::default();
+        st.hp = 100;
+        st.map_id = 37;
+        st.zone_id = 9;
+        st.bag = vec![Some(ItemSlot { index_ui: 0, template_id: 343, quantity: 6, options: Vec::new() })];
+        let mut eng = GroupDropEngine::new();
+        let (mut out, mut ev) = (Vec::new(), Vec::new());
+        eng.tick_satellite(&mut st, &sprof, &world, false, false, 1_000, &mut out, &mut ev); // enters map 37 K9
+        eng.tick_satellite(&mut st, &sprof, &world, false, false, 5_000, &mut out, &mut ev); // attempt 1
+        assert_eq!(out.len(), 1);
+        eng.tick_satellite(&mut st, &sprof, &world, false, false, 7_500, &mut out, &mut ev); // < 3.5s pending guard -> no double-plant!
+        assert_eq!(out.len(), 1);
+        eng.tick_satellite(&mut st, &sprof, &world, false, false, 8_600, &mut out, &mut ev); // attempt 2 (bag still 6)
+        assert_eq!(out.len(), 2);
+        eng.tick_satellite(&mut st, &sprof, &world, false, false, 12_200, &mut out, &mut ev); // streak=2 -> 30s backoff!
+        assert_eq!(out.len(), 2);
+        eng.on_server_notice("Mỗi khu chỉ được đặt tối đa 2 cái", 9_500);
+        assert!(eng.sat_backoff_until_ms >= 39_500);
+    }
+}

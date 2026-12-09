@@ -8,6 +8,7 @@ window.MX.state = {
   clan_rows: [],
   clan_summary: {},
   clan_config: {},
+  gold_mules: [],
   profiles: [],
   servers: [],
   proxies: [],
@@ -192,6 +193,7 @@ function applyLiveSnapshot(snap, forceAccept) {
   window.MX.state.clan_rows = snap.clan_rows || [];
   window.MX.state.clan_summary = snap.clan_summary || {};
   if (snap.clan_config) window.MX.state.clan_config = snap.clan_config;
+  if (Array.isArray(snap.gold_mules)) window.MX.state.gold_mules = snap.gold_mules;
   window.MX.state.loot_report = snap.loot_report || {};
   window.MX.state.loot_history = snap.loot_history || [];
   window.MX.state.logs = snap.logs || [];

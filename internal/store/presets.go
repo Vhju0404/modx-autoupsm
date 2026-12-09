@@ -1,6 +1,6 @@
 package store
 
-// MapPreset danh sách toàn bộ map train Sức Mạnh chuẩn 3 hành tinh NRO chính.
+// MapPreset danh sách toàn bộ map NRO (3 hành tinh + Nappa/Fide + Tương Lai + Cold + Kaio/Ngục Tù).
 type MapPreset struct {
 	ID     int    `json:"id"`
 	Name   string `json:"name"`
@@ -9,18 +9,23 @@ type MapPreset struct {
 
 func PresetSKHMaps() []MapPreset {
 	return []MapPreset{
-		{ID: -1, Name: "Tự động Leo Thang Map theo Sức Mạnh", Planet: "ALL"},
+		{ID: -1, Name: "Tự động Leo Thang Map / Theo từng hành tinh", Planet: "ALL"},
+		// Trái Đất
 		{ID: 0, Name: "0 — Làng Aru (Mộc nhân · TĐ)", Planet: "TĐ"},
 		{ID: 1, Name: "1 — Đồi hoa cúc (Khủng long · TĐ)", Planet: "TĐ"},
 		{ID: 2, Name: "2 — Thung lũng tre (Lợn lòi · TĐ)", Planet: "TĐ"},
 		{ID: 3, Name: "3 — Rừng nấm (Khủng long mẹ / Thằn lằn · TĐ)", Planet: "TĐ"},
 		{ID: 4, Name: "4 — Rừng xương (Quái 12K HP · TĐ)", Planet: "TĐ"},
-		{ID: 5, Name: "5 — Đảo Kamê (TĐ)", Planet: "TĐ"},
+		{ID: 5, Name: "5 — Đảo Kamê (Santa · TĐ)", Planet: "TĐ"},
 		{ID: 6, Name: "6 — Đông Karin (Quái 20K HP · TĐ)", Planet: "TĐ"},
 		{ID: 27, Name: "27 — Rừng bamboo (Phi long · TĐ)", Planet: "TĐ"},
 		{ID: 28, Name: "28 — Rừng dương xỉ (Phi long mẹ · TĐ)", Planet: "TĐ"},
 		{ID: 29, Name: "29 — Nam Kamê (Quái 6K HP · TĐ)", Planet: "TĐ"},
 		{ID: 30, Name: "30 — Đảo Bulông (Quái 24K HP · TĐ)", Planet: "TĐ"},
+		{ID: 42, Name: "42 — Vách núi Aru (BHM · TĐ)", Planet: "TĐ"},
+		{ID: 47, Name: "47 — Rừng Karin (Bò Mộng · TĐ)", Planet: "TĐ"},
+		{ID: 111, Name: "111 — Đông Nam Karin (TĐ)", Planet: "TĐ"},
+		// Namek
 		{ID: 7, Name: "7 — Làng Mori (Mộc nhân · NM)", Planet: "NM"},
 		{ID: 8, Name: "8 — Đồi nấm tím (Lợn lòi · NM)", Planet: "NM"},
 		{ID: 9, Name: "9 — Thị trấn Moori (Lợn lòi mẹ · NM)", Planet: "NM"},
@@ -32,18 +37,73 @@ func PresetSKHMaps() []MapPreset {
 		{ID: 32, Name: "32 — Núi hoa tím (Phi long mẹ · NM)", Planet: "NM"},
 		{ID: 33, Name: "33 — Nam Guru (Quái 6K HP · NM)", Planet: "NM"},
 		{ID: 34, Name: "34 — Đông Nam Guru (Quái 24K HP · NM)", Planet: "NM"},
+		{ID: 43, Name: "43 — Vách núi Moori (BHM · NM)", Planet: "NM"},
+		// Xayda
 		{ID: 14, Name: "14 — Làng Kakarot (Mộc nhân · XD)", Planet: "XD"},
 		{ID: 15, Name: "15 — Đồi hoang (Quỷ đất · XD)", Planet: "XD"},
 		{ID: 16, Name: "16 — Làng Plant (Quỷ đất mẹ · XD)", Planet: "XD"},
 		{ID: 17, Name: "17 — Rừng nguyên sinh (Thằn lằn · XD)", Planet: "XD"},
 		{ID: 18, Name: "18 — Rừng thông Xayda (Quái 12K HP · XD)", Planet: "XD"},
+		{ID: 19, Name: "19 — Thành phố Vegeta (XD)", Planet: "XD"},
 		{ID: 20, Name: "20 — Vách núi Đen (Quái 20K HP · XD)", Planet: "XD"},
 		{ID: 35, Name: "35 — Rừng cọ (Phi long · XD)", Planet: "XD"},
 		{ID: 36, Name: "36 — Rừng đá (Phi long mẹ · XD)", Planet: "XD"},
 		{ID: 37, Name: "37 — Thung lũng Đen (Quái 6K HP · XD)", Planet: "XD"},
 		{ID: 38, Name: "38 — Bờ vực Đen (Quái 24K HP · XD)", Planet: "XD"},
-		{ID: 68, Name: "68 — Thung lũng Nappa (Kuku · Nappa)", Planet: "ALL"},
-		{ID: 69, Name: "69 — Vực Nappa (Mập Đầu Đinh · Nappa)", Planet: "ALL"},
-		{ID: 70, Name: "70 — Núi Nappa (Rambo · Nappa)", Planet: "ALL"},
+		{ID: 44, Name: "44 — Vách núi Kakarot (BHM · XD)", Planet: "XD"},
+		// Nappa / Fide / Yardart
+		{ID: 68, Name: "68 — Thung lũng Nappa (Kuku · Nappa)", Planet: "Nappa"},
+		{ID: 69, Name: "69 — Vực Cấm (Mập Đầu Đinh · Nappa)", Planet: "Nappa"},
+		{ID: 70, Name: "70 — Núi Appule (Rambo · Nappa)", Planet: "Nappa"},
+		{ID: 71, Name: "71 — Căn cứ Raspberry (Nappa)", Planet: "Nappa"},
+		{ID: 72, Name: "72 — Thung lũng Raspberry (Nappa)", Planet: "Nappa"},
+		{ID: 63, Name: "63 — Trại lính Fide (Nappa)", Planet: "Nappa"},
+		{ID: 64, Name: "64 — Núi Dây Leo (Nappa)", Planet: "Nappa"},
+		{ID: 65, Name: "65 — Núi Cây Quỷ (Nappa)", Planet: "Nappa"},
+		{ID: 66, Name: "66 — Trại Quỷ Già (Nappa)", Planet: "Nappa"},
+		{ID: 67, Name: "67 — Vực Chết (Nappa)", Planet: "Nappa"},
+		{ID: 73, Name: "73 — Thung lũng Chết (Nappa)", Planet: "Nappa"},
+		{ID: 74, Name: "74 — Đồi cây Fide (Nappa)", Planet: "Nappa"},
+		{ID: 75, Name: "75 — Khe núi Tử Thần (Nappa)", Planet: "Nappa"},
+		{ID: 76, Name: "76 — Núi Đá (Nappa)", Planet: "Nappa"},
+		{ID: 77, Name: "77 — Rừng Đá Nappa (Nappa)", Planet: "Nappa"},
+		{ID: 79, Name: "79 — Núi Khỉ Đỏ (Nappa)", Planet: "Nappa"},
+		{ID: 80, Name: "80 — Núi Khỉ Vàng (Nappa)", Planet: "Nappa"},
+		{ID: 81, Name: "81 — Hang Quỷ Chim (Nappa)", Planet: "Nappa"},
+		{ID: 82, Name: "82 — Núi Khỉ Đen (Nappa)", Planet: "Nappa"},
+		{ID: 83, Name: "83 — Hang Khỉ Đen (Nappa)", Planet: "Nappa"},
+		{ID: 131, Name: "131 — Hành tinh Yardart 1 (Yardart)", Planet: "Nappa"},
+		{ID: 132, Name: "132 — Hành tinh Yardart 2 (Yardart)", Planet: "Nappa"},
+		{ID: 133, Name: "133 — Hành tinh Yardart 3 (Yardart)", Planet: "Nappa"},
+		// Tương Lai
+		{ID: 92, Name: "92 — Thành phố phía Đông (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 93, Name: "93 — Thành phố phía Nam (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 94, Name: "94 — Đảo Balê (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 96, Name: "96 — Cao nguyên (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 97, Name: "97 — Thành phố phía Bắc (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 98, Name: "98 — Ngọn núi phía Bắc (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 99, Name: "99 — Thung lũng phía Bắc (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 100, Name: "100 — Thị trấn Ginder (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 102, Name: "102 — Nhà Bunma TL (Tương Lai)", Planet: "Tương Lai"},
+		{ID: 103, Name: "103 — Võ đài Xên (Tương Lai)", Planet: "Tương Lai"},
+		// Hành Tinh Cold
+		{ID: 105, Name: "105 — Cánh đồng tuyết (Cold)", Planet: "Cold"},
+		{ID: 106, Name: "106 — Rừng tuyết (Cold)", Planet: "Cold"},
+		{ID: 107, Name: "107 — Núi tuyết (Cold)", Planet: "Cold"},
+		{ID: 108, Name: "108 — Dòng sông băng (Cold)", Planet: "Cold"},
+		{ID: 109, Name: "109 — Rừng băng (Cold)", Planet: "Cold"},
+		{ID: 110, Name: "110 — Hang băng (Cold)", Planet: "Cold"},
+		// Khác: Ngũ Hành Sơn · Ngục Tù · Potaufeu · Lãnh Địa
+		{ID: 122, Name: "122 — Ngũ Hành Sơn 1", Planet: "Khác"},
+		{ID: 123, Name: "123 — Ngũ Hành Sơn 2", Planet: "Khác"},
+		{ID: 124, Name: "124 — Ngũ Hành Sơn 3", Planet: "Khác"},
+		{ID: 139, Name: "139 — Hành tinh Potaufeu", Planet: "Khác"},
+		{ID: 140, Name: "140 — Hang động Potaufeu", Planet: "Khác"},
+		{ID: 153, Name: "153 — Lãnh địa Bang hội", Planet: "Khác"},
+		{ID: 155, Name: "155 — Hành tinh Ngục Tù", Planet: "Khác"},
+		{ID: 166, Name: "166 — Hành tinh Ngục Tù 2", Planet: "Khác"},
+		{ID: 173, Name: "173 — Vùng đất Băng Giá 1", Planet: "Khác"},
+		{ID: 174, Name: "174 — Vùng đất Băng Giá 2", Planet: "Khác"},
+		{ID: 175, Name: "175 — Vùng đất Băng Giá 3", Planet: "Khác"},
 	}
 }

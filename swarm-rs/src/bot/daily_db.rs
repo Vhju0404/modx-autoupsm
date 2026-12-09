@@ -1,0 +1,260 @@
+use crate::text::fold_vi;
+
+pub const T_NONE: i32 = 0;
+pub const T_MOB: i32 = 1;
+pub const T_GOLD: i32 = 2;
+pub const T_KILL: i32 = 3;
+pub const T_THIEF: i32 = 4;
+
+pub struct MobEntry {
+    pub name_fold: &'static str,
+    pub map_id: u16,
+    pub template_id: i16,
+}
+
+pub const MOBS: &[MobEntry] = &[
+    MobEntry { name_fold: "khunglongme", map_id: 2, template_id: 4 },
+    MobEntry { name_fold: "lonloime", map_id: 9, template_id: 5 },
+    MobEntry { name_fold: "quydatme", map_id: 16, template_id: 6 },
+    MobEntry { name_fold: "khunglong", map_id: 1, template_id: 1 },
+    MobEntry { name_fold: "lonloi", map_id: 8, template_id: 2 },
+    MobEntry { name_fold: "quydat", map_id: 15, template_id: 3 },
+    MobEntry { name_fold: "thanlanme", map_id: 4, template_id: 10 },
+    MobEntry { name_fold: "philongme", map_id: 12, template_id: 11 },
+    MobEntry { name_fold: "quybayme", map_id: 18, template_id: 12 },
+    MobEntry { name_fold: "thanlanbay", map_id: 3, template_id: 7 },
+    MobEntry { name_fold: "philong", map_id: 11, template_id: 8 },
+    MobEntry { name_fold: "quybay", map_id: 17, template_id: 9 },
+    MobEntry { name_fold: "ocmuonhon", map_id: 29, template_id: 13 },
+    MobEntry { name_fold: "ocsen", map_id: 33, template_id: 14 },
+    MobEntry { name_fold: "heoxaydame", map_id: 37, template_id: 15 },
+    MobEntry { name_fold: "heorungme", map_id: 28, template_id: 19 },
+    MobEntry { name_fold: "heoxanhme", map_id: 32, template_id: 20 },
+    MobEntry { name_fold: "alien", map_id: 36, template_id: 21 },
+    MobEntry { name_fold: "heorung", map_id: 27, template_id: 16 },
+    MobEntry { name_fold: "heodaxanh", map_id: 31, template_id: 17 },
+    MobEntry { name_fold: "heoxayda", map_id: 35, template_id: 18 },
+    MobEntry { name_fold: "bulon", map_id: 30, template_id: 22 },
+    MobEntry { name_fold: "ukulele", map_id: 34, template_id: 23 },
+    MobEntry { name_fold: "quymap", map_id: 38, template_id: 24 },
+    MobEntry { name_fold: "tambourine", map_id: 6, template_id: 25 },
+    MobEntry { name_fold: "drum", map_id: 10, template_id: 26 },
+    MobEntry { name_fold: "akkuman", map_id: 19, template_id: 27 },
+    MobEntry { name_fold: "khongtac", map_id: 29, template_id: 31 },
+    MobEntry { name_fold: "quydauto", map_id: 33, template_id: 32 },
+    MobEntry { name_fold: "quydianguc", map_id: 37, template_id: 33 },
+    MobEntry { name_fold: "nappa", map_id: 68, template_id: 39 },
+    MobEntry { name_fold: "soldier", map_id: 70, template_id: 40 },
+    MobEntry { name_fold: "appule", map_id: 71, template_id: 41 },
+    MobEntry { name_fold: "raspberry", map_id: 71, template_id: 42 },
+    MobEntry { name_fold: "thanlanxanh", map_id: 72, template_id: 43 },
+    MobEntry { name_fold: "quydaunhon", map_id: 64, template_id: 44 },
+    MobEntry { name_fold: "quydauvang", map_id: 63, template_id: 45 },
+    MobEntry { name_fold: "quydatim", map_id: 66, template_id: 46 },
+    MobEntry { name_fold: "quygia", map_id: 67, template_id: 47 },
+    MobEntry { name_fold: "casau", map_id: 73, template_id: 48 },
+    MobEntry { name_fold: "doidaxanh", map_id: 67, template_id: 49 },
+    MobEntry { name_fold: "quychim", map_id: 81, template_id: 50 },
+    MobEntry { name_fold: "linhdautroc", map_id: 74, template_id: 51 },
+    MobEntry { name_fold: "linhtaidai", map_id: 76, template_id: 52 },
+    MobEntry { name_fold: "linhvutru", map_id: 77, template_id: 53 },
+    MobEntry { name_fold: "khilongden", map_id: 82, template_id: 54 },
+    MobEntry { name_fold: "khigiapsat", map_id: 83, template_id: 55 },
+    MobEntry { name_fold: "khilongdo", map_id: 79, template_id: 56 },
+    MobEntry { name_fold: "khilongvang", map_id: 80, template_id: 57 },
+    MobEntry { name_fold: "xenconcap1", map_id: 92, template_id: 58 },
+    MobEntry { name_fold: "xenconcap2", map_id: 93, template_id: 59 },
+    MobEntry { name_fold: "xenconcap3", map_id: 94, template_id: 60 },
+    MobEntry { name_fold: "xenconcap4", map_id: 96, template_id: 61 },
+    MobEntry { name_fold: "xenconcap5", map_id: 97, template_id: 62 },
+    MobEntry { name_fold: "xenconcap6", map_id: 98, template_id: 63 },
+    MobEntry { name_fold: "xenconcap7", map_id: 99, template_id: 64 },
+    MobEntry { name_fold: "xenconcap8", map_id: 100, template_id: 65 },
+    MobEntry { name_fold: "taitim", map_id: 106, template_id: 66 },
+    MobEntry { name_fold: "abo", map_id: 107, template_id: 67 },
+    MobEntry { name_fold: "kado", map_id: 109, template_id: 68 },
+    MobEntry { name_fold: "daxanh", map_id: 110, template_id: 69 },
+    MobEntry { name_fold: "mocnhan", map_id: 14, template_id: 0 },
+];
+
+/// Minimum main quest ID required to enter `map_id` (mirrors `UpSmDailyDb.MinTaskForMap` 1-to-1).
+pub fn min_task_for_map(map_id: u16) -> i32 {
+    match map_id {
+        0 | 7 | 14 | 21..=23 | 39..=41 => 0,
+        1 | 8 | 15 => 2,
+        42..=44 => 3, // Vách núi Aru/Moori/Kakarot (Bà Hạt Mít) — mở từ NV #3 Tìm sao băng
+        2 | 9 | 16 | 24..=26 => 4,
+        3 | 11 | 17 => 7,
+        4 | 12 | 18 => 8,
+        46 | 47 => 9,
+        45 | 48 => 10,
+        5 | 13 | 20 => 11,
+        27 | 28 | 31 | 32 | 35 | 36 => 13, // Heo rừng / Da xanh / Xayda
+        29 | 33 | 37 => 14,                // Nam Kamê / Nam Guru / Thung lũng Đen (mở sau khi xong NV #13)
+        30 | 34 | 38 | 84 => 15,           // Đảo Bulông / Đông Nam Guru / Bờ vực Đen / Siêu thị
+        6 | 10 | 19 => 17,                 // Đông Karin / Thung lũng Namek / TP Vegeta
+        63..=83 => 20,
+        92..=103 => 24,
+        105..=110 => 28,
+        m if m >= 155 => 32,
+        _ => 0,
+    }
+}
+
+pub fn is_map_accessible_for_task(map_id: u16, current_task_id: i32) -> bool {
+    current_task_id >= min_task_for_map(map_id)
+}
+
+pub fn step_down_unlocked_group_map<F>(target_map: u16, current_task_id: i32, mut is_locked: F) -> Option<u16>
+where
+    F: FnMut(u16) -> bool,
+{
+    if current_task_id < 14 {
+        return None;
+    }
+    let chain: &[u16] = match target_map {
+        38 | 19 | 63..=83 | 105..=110 => &[19, 38, 37],
+        34 | 10 => &[34, 33],
+        30 | 6 | 92..=103 => &[30, 29],
+        _ => return None,
+    };
+    chain
+        .iter()
+        .copied()
+        .find(|&m| is_map_accessible_for_task(m, current_task_id) && !is_locked(m))
+}
+
+pub fn is_daily_quest_message(folded: &str) -> bool {
+    if folded.is_empty() {
+        return false;
+    }
+    if folded.contains("nhiemvucuabanla")
+        && !folded.contains("nhiemvucapdo")
+        && !folded.contains("thoigiannhannhiemvu")
+        && !folded.contains("diadiem")
+        && !folded.contains("bomong")
+    {
+        return false;
+    }
+    folded.contains("thoigiannhannhiemvu")
+        || folded.contains("nhiemvucapdo")
+        || folded.contains("nhiemvuhangngay")
+        || folded.contains("diadiem")
+        || folded.contains("antrom")
+        || folded.contains("hanguoi")
+        || folded.contains("nguoichoi")
+        || folded.contains("nhatvang")
+        || (folded.contains("danhbai") && folded.contains("nguoi"))
+}
+
+pub fn classify_quest_text(raw: &str) -> i32 {
+    let folded = fold_vi(raw);
+    if folded.is_empty() {
+        return T_NONE;
+    }
+    let s = match folded.find("phanthuong") {
+        Some(cut) if cut > 0 => &folded[..cut],
+        _ => &folded,
+    };
+    if s.contains("antrom") || s.contains("tentrom") {
+        return T_THIEF;
+    }
+    if s.contains("diadiem") {
+        return T_MOB;
+    }
+    if (s.contains("nhat") && s.contains("vang")) || s.contains("nhatvang") {
+        return T_GOLD;
+    }
+    // NEVER match bare "nguoi": Vietnamese NPC greeting "Ngươi..." folds to "nguoi"!
+    if s.contains("hanguoi")
+        || s.contains("gietnguoi")
+        || s.contains("tieudietnguoi")
+        || s.contains("nguoichoi")
+        || (s.contains("danhbai") && s.contains("nguoi"))
+    {
+        return T_KILL;
+    }
+    if s.contains("vang") && (s.contains("nhiemvu") || s.contains("nhat")) {
+        return T_GOLD;
+    }
+    if s.contains("nhiemvuhangngay") && (s.contains("ha") || s.contains("tieudiet")) {
+        return T_MOB;
+    }
+    T_NONE
+}
+
+pub fn resolve_mob_quest(raw: &str) -> Option<(u16, i16, &'static str)> {
+    let folded = fold_vi(raw);
+    let s = match folded.find("phanthuong") {
+        Some(cut) if cut > 0 => &folded[..cut],
+        _ => &folded,
+    };
+    let mut best: Option<(usize, u16, i16, &'static str)> = None;
+    for m in MOBS {
+        if s.contains(m.name_fold) && best.map(|(bl, _, _, _)| m.name_fold.len() > bl).unwrap_or(true) {
+            best = Some((m.name_fold.len(), m.map_id, m.template_id, m.name_fold));
+        }
+    }
+    best.map(|(_, map_id, tpl, name)| (map_id, tpl, name))
+}
+
+pub fn pick_level_menu_option(folded_opts: &[String], level: i32) -> Option<usize> {
+    let has_diff_menu = folded_opts
+        .iter()
+        .any(|f| f == "kho" || f.starts_with("kho") || f.contains("sieukho"));
+    if !has_diff_menu {
+        return None;
+    }
+    let want = match level {
+        2 => "sieukho",
+        1 => "kho",
+        _ => "de",
+    };
+    for (i, f) in folded_opts.iter().enumerate() {
+        if want == "de" {
+            if f == "de" || f.starts_with("de") {
+                return Some(i);
+            }
+            continue;
+        }
+        if want == "kho" && f.contains("sieukho") {
+            continue;
+        }
+        if f.contains(want) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daily_db_classifies_and_filters_unopened_maps() {
+        assert_eq!(classify_quest_text("Tiêu diệt 20 Khủng long mẹ. Địa điểm: Thung lũng tre. Phần thưởng: 10k vàng"), T_MOB);
+        assert_eq!(resolve_mob_quest("Tiêu diệt 20 Khủng long mẹ. Địa điểm: Thung lũng tre"), Some((2, 4, "khunglongme")));
+        assert_eq!(classify_quest_text("Đánh bại 5 người chơi khác. Phần thưởng: 10k vàng"), T_KILL);
+        assert_eq!(classify_quest_text("Hạ 5 người chơi. Thời gian nhận nhiệm vụ..."), T_KILL);
+        assert_eq!(classify_quest_text("Ngươi muốn làm nhiệm vụ gì?"), T_NONE);
+        assert!(!is_daily_quest_message(&fold_vi("Ngươi muốn làm nhiệm vụ gì?")));
+        assert!(is_daily_quest_message(&fold_vi("Hạ 5 người chơi. Thời gian nhận nhiệm vụ")));
+        assert_eq!(classify_quest_text("Nhặt 10000 vàng. Phần thưởng: 5k vàng"), T_GOLD);
+        assert!(is_map_accessible_for_task(2, 10));
+        assert!(!is_map_accessible_for_task(42, 2)); // Bà Hạt Mít mở từ NV #3
+        assert!(is_map_accessible_for_task(42, 3));
+        assert!(!is_map_accessible_for_task(37, 13)); // Phải xong Heo rừng mới qua 37
+        assert!(is_map_accessible_for_task(37, 14));
+        assert!(!is_map_accessible_for_task(38, 14));
+        assert!(is_map_accessible_for_task(38, 15));
+        assert_eq!(step_down_unlocked_group_map(38, 12, |_| false), None);
+        assert_eq!(step_down_unlocked_group_map(38, 14, |_| false), Some(37));
+        assert_eq!(step_down_unlocked_group_map(38, 15, |_| false), Some(38));
+        assert!(!is_map_accessible_for_task(68, 12)); // Nappa requires NV #20
+        assert!(!is_map_accessible_for_task(92, 20)); // Future requires NV #24
+        assert_eq!(pick_level_menu_option(&["de".into(), "kho".into(), "sieukho".into()], 1), Some(1));
+        assert_eq!(pick_level_menu_option(&["de".into(), "sieukho".into()], 1), None);
+        assert_eq!(pick_level_menu_option(&["noichuyende".into(), "nhiemvuhangngay".into(), "nhiemvuthanh".into()], 0), None);
+    }
+}

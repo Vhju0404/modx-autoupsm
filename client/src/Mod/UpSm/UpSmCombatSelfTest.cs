@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Mod.Core;
+using ModKit;
 
 namespace Mod.UpSm
 {
@@ -48,11 +49,86 @@ namespace Mod.UpSm
                 && !UpSmCombatHelper.IsMobAliveForCombat(isDie: true, hp: 500, status: 0, isMobMe: false)
                 && !UpSmCombatHelper.IsMobAliveForCombat(isDie: false, hp: 0, status: 5, isMobMe: false);
 
-            // 5. TDLT CanTdltStandStill theo tam chieu that (rangeX, rangeY): dam 52px o 180px PHAI false; chuong 186px o 150px true
-            bool tdltExactOk = !UpSmCombatHelper.CanTdltStandStill(true, false, 10, 0, 180, 120, 52, 42)
-                && UpSmCombatHelper.CanTdltStandStill(true, false, 10, 0, 44, 0, 52, 42)
-                && UpSmCombatHelper.CanTdltStandStill(true, false, 10, 0, 150, 48, 186, 84)
-                && !UpSmCombatHelper.CanTdltStandStill(true, false, 10, 2, 40, 0, 52, 42);
+            // 5. TDLT CanTdltStandStill chuan Mod PC + Up SM Pro: co TDLT && !TeleToMobTDLT -> DUNG 1 CHO danh toan map (KHONG tele!)
+            bool tdltExactOk = UpSmCombatHelper.CanTdltStandStill(true, false, 10, 0, 180, 120, 52, 42)
+                && UpSmCombatHelper.CanTdltStandStill(true, false, 10, 4, 44, 0, 52, 42)
+                && !UpSmCombatHelper.CanTdltStandStill(true, true, 10, 0, 44, 0, 52, 42)
+                && !UpSmCombatHelper.CanTdltStandStill(true, false, 0, 0, 44, 0, 52, 42)
+                && !UpSmCombatHelper.CanTdltStandStill(true, false, 10, 8, 40, 0, 52, 42);
+            ModKit.EcoRender.Apply(ModKit.EcoMode.Lite);
+            bool ecoLiteCleanOk = ModKit.EcoRender.UseWireframeTiles
+                && !ModKit.EcoRender.DrawBgItems
+                && !ModKit.EcoRender.DrawParallaxBackground
+                && !ModKit.EcoRender.DrawWorldChat
+                && ModKit.EcoRender.DrawMobs;
+            ModKit.EcoRender.Apply(ModKit.EcoMode.Full);
+
+            // 5b. AIMD AutoTuner chong server nuot don + Ba Hat Mit + Bo Mong + Tao Bang
+            var tuner = new UpSmAutoTuner();
+            long initCd = tuner.ComputeCooldownMs(0, 1, 300); // 300 + 64 = 364ms
+            tuner.OnAttackSent(1000, 0, initCd, soloZone: true, inWarmup: false);
+            tuner.OnAttackSent(1400, 0, initCd, soloZone: true, inWarmup: false); // miss -> +8ms -> 72
+            bool tunerOk = initCd == 364L && tuner.ExtraMarginMs == 72L && tuner.MissedHits == 1;
+            bool charmOk = UpSmCharm.PickFreeCharmMenuOption(new[] { "Nói chuyện", "Cửa hàng Bùa", "Thưởng Bùa 1h ngẫu nhiên" }) == 2
+                && UpSmCharm.PickCharmBuyMenuOption(new[] { "Nói chuyện", "Cửa hàng Bùa", "Thưởng Bùa 1h ngẫu nhiên" }, "1h") == 1
+                && UpSmCharm.PickCharmBuyMenuOption(new[] { "Bùa Dùng 1 giờ", "Bùa Dùng 8 giờ", "Bùa Dùng 1 tháng" }, "8h") == 1
+                && UpSmCharm.ParseCharmRemainTextMs("Còn lại 25 phút") == 25 * 60_000L
+                && UpSmCharm.ParseCharmRemainTextMs("Chưa có") == 0L
+                && UpSmCharm.ParseCharmOptionIdMs(63, 2) == 2L * 86_400_000L
+                && UpSmCharm.ParseCharmOptionIdMs(64, 3) == 3L * 3_600_000L
+                && UpSmCharm.ParseCharmOptionIdMs(65, 45) == 45L * 60_000L
+                && UpSmCharm.ParseCharmOptionIdMs(66, 1) == 0L;
+            var charmInst = new UpSmCharm();
+            var cProf = new UpSmProfile { AutoBuyCharm = true, CharmDuration = "1h", CharmIDs = new List<int> { 213, 214, 218 } };
+            charmInst.OnProfileChanged(cProf);
+            long fakeNow = 1_700_000_000_000L;
+            charmInst.ApplySyncedExpiries(new Dictionary<int, long> { { 214, fakeNow + 3_000_000L }, { 218, fakeNow + 3_000_000L } }, fakeNow);
+            // Chi con 3 ngoc, Deo dai (1 ngoc) con han, Tri tue (5 ngoc) chua du ngoc -> KHONG duoc chay ve Ba Hat Mit!
+            bool skipLowGem = !charmInst.NeedsShopVisitNow(cProf, 3, fakeNow)
+                && charmInst.NeedsShopVisitNow(cProf, 5, fakeNow)
+                && UpSmCharm.DefaultCharmGemCost(213, "1h") == 5
+                && UpSmCharm.DefaultCharmGemCost(213, "8h") == 25
+                && UpSmCharm.DefaultCharmGemCost(218, "1h") == 1;
+            charmInst.ApplySyncedExpiries(new Dictionary<int, long> { { 213, fakeNow + 3_000_000L } }, fakeNow);
+            bool skipActive = !charmInst.NeedsShopVisitNow(cProf, 10, fakeNow);
+            string sumStr = charmInst.FormatCharmSummary(fakeNow);
+            cProf.CharSpeed = 8; // doi setting khong lien quan Bua -> khong duoc xoa timer
+            charmInst.OnProfileChanged(cProf);
+            bool charmStateOk = skipLowGem && skipActive && sumStr.Contains("Mạnh mẽ") && !charmInst.NeedsShopVisitNow(cProf, 10, fakeNow);
+            bool dailyOk = !UpSmDailyDb.IsMapAccessibleForTask(68, 12)
+                && UpSmDailyDb.IsMapAccessibleForTask(2, 12)
+                && UpSmDailyDb.ClassifyQuestText("Nhiệm vụ hằng ngày: Hạ 10 Khủng long địa điểm Đồi hoa cúc") == UpSmDailyDb.T_MOB
+                && UpSmDailyDb.ClassifyQuestText("Nhiệm vụ hằng ngày: Đánh bại 3 người") == UpSmDailyDb.T_KILL
+                && UpSmDailyDb.ClassifyQuestText("Hạ 5 người chơi. Thời gian nhận nhiệm vụ còn lại...") == UpSmDailyDb.T_KILL
+                && UpSmDailyDb.ClassifyQuestText("Ngươi muốn làm nhiệm vụ gì?") == UpSmDailyDb.T_NONE
+                && !UpSmDailyDb.IsDailyQuestMessage(ModConfig.Fold("Ngươi muốn làm nhiệm vụ gì?"))
+                && UpSmDailyDb.IsDailyQuestMessage(ModConfig.Fold("Hạ 5 người chơi. Thời gian nhận nhiệm vụ"))
+                && UpSmDailyDb.PickLevelMenuOption(new[] { "noichuyende", "nhiemvuhangngay", "nhiemvuthanh" }, 0) == -1
+                && UpSmDailyDb.PickLevelMenuOption(new[] { "de", "kho", "sieukho" }, 0) == 0
+                && UpSmDaily.TryExtractFraction("Hạ 3/5 người chơi", out int fDone, out int fTot) && fDone == 3 && fTot == 5
+                && !UpSmDaily.TryExtractFraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05", out _, out _)
+                && UpSmClanCreate.BuildClanName("HTeam", "abc", 2) == "HTeam2";
+            int dg = 1, dqt = UpSmDailyDb.T_MOB, dcb = 0, dps = 0; // G_REWARD on Tier 1 -> must click nhiemvuhangngay!
+            bool boMongMenuOk = UpSmDaily.SelectBoMongMenuOption(new[] { "nhiemvuhangngay", "nhiemvuthanh", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
+                && UpSmDaily.SelectBoMongMenuOption(new[] { "dongy", "tuchoi" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
+                && UpSmDaily.SelectBoMongMenuOption(new[] { "nhanthuong", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
+                && UpSmDaily.SelectBoMongMenuOption(new[] { "de", "kho", "sieukho" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 0
+                && dg == 0 && dqt == UpSmDailyDb.T_NONE;
+            var qCheck = new UpSmQuest();
+            var sqProf = new UpSmProfile { MilestoneMode = "moc_2_clan", AutoJoinClan = true, ProfileClanMode = "auto_create_daily" };
+            var meT12NoClan = new Char { ctaskId = 12, clan = null };
+            var meT12HasClan = new Char { ctaskId = 12, clan = new Clan { ID = 99, name = "SquadTest" } };
+            bool squadGateOk = !qCheck.ShouldRunQuestNow(meT12NoClan, sqProf, 13)
+                && qCheck.ShouldRunQuestNow(meT12HasClan, sqProf, 13);
+            dailyOk = dailyOk && boMongMenuOk && squadGateOk;
+            int prevMap = TileMap.mapID;
+            TileMap.mapID = 47;
+            var tau = new Char { charID = -10, cName = "Tàu Pảy Pảy" };
+            var meNv9 = new Char { ctaskId = 9 };
+            var meNv10 = new Char { ctaskId = 10 };
+            bool payPayGateOk = !UpSmQuestCatalog.IsCurrentQuestTargetBoss(tau, meNv9)
+                && UpSmQuestCatalog.IsCurrentQuestTargetBoss(tau, meNv10);
+            TileMap.mapID = prevMap;
 
             // 6. ChooseSkillPure: loc SupportSkillIds (6,7,8,12,13,14,19,21), cooldown -> -1, chong spam selectSkill
             var learned = new List<(int tplId, int type, bool ready, int dx)>
@@ -109,8 +185,365 @@ namespace Mod.UpSm
                 && GameOps.MinGlobalAttackGapMs == 320L
                 && GameOps.MinSkillSwitchAttackGapMs == 360L;
 
-            check("Hoi quy v259: Chong treo 48px + tam chieu that + cluster anchor + TDLT blink + loc skill + khu >=1",
-                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && skillPickOk && zoneOk && cdFastOk);
+            // 9. Skill 3 (XD: TTNL < 30%, NM: Tri thuong tu buff, TD: bo qua tuyet doi)
+            bool skill3Ok = UpSmSkill3.GetAllowedSkill3Id(0) == -1
+                && UpSmSkill3.GetAllowedSkill3Id(1) == UpSmSkill3.SkillTriThuong
+                && UpSmSkill3.GetAllowedSkill3Id(2) == UpSmSkill3.SkillTtnl
+                && UpSmSkill3.ClassifySkill3BookName("Tái tạo năng lượng lv1") == UpSmSkill3.SkillTtnl
+                && UpSmSkill3.ClassifySkill3BookName("Trị thương lv1") == UpSmSkill3.SkillTriThuong
+                && UpSmSkill3.ClassifySkill3BookName("Thái Dương Hạ San lv1") == UpSmSkill3.SkillTdhs
+                && UpSmSkill3.ClassifySkill3BookName("Sách đấm Galick lv2") == -1
+                && !UpSmSkill3.ShouldLearnSkillBook(true, true, 0, "Thái Dương Hạ San lv1")
+                && UpSmSkill3.ShouldLearnSkillBook(false, true, 2, "Tái tạo năng lượng lv1")
+                && !UpSmSkill3.ShouldLearnSkillBook(true, false, 2, "Tái tạo năng lượng lv1")
+                && UpSmSkill3.ShouldLearnSkillBook(false, true, 1, "Trị thương lv1")
+                && UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Tái tạo năng lượng lv1 ?", true, 2)
+                && UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Trị thương lv1 ?", true, 1)
+                && !UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Tái tạo năng lượng lv1 ?", false, 2)
+                && !UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Thái Dương Hạ San lv1 ?", true, 0)
+                && UpSmSkill3.IsForbiddenTdSkill3ConfirmText("Bạn có chắc muốn dùng Thái Dương Hạ San lv1 ?")
+                && !UpSmPotentialAndGear.IsSkillBookConfirmText("Bạn có chắc muốn dùng Sách Thái Dương Hạ San lv1 ?")
+                && UpSmSkill3.ExtractBookLevel("Tái tạo năng lượng lv3") == 3
+                && UpSmSkill3.PickHotbarSlotForSkill3(new[] { 4, -1, -1, -1, -1, -1, -1, -1, -1, -1 }, 8) == 2
+                && UpSmSkill3.PickHotbarSlotForSkill3(new[] { 4, 5, 8, -1, -1, -1, -1, -1, -1, -1 }, 8) == -1
+                && UpSmSkill3.PickHotbarSlotForSkill3(new[] { 4, -1, 5, -1, -1, -1, -1, -1, -1, -1 }, 8) == 1
+                && UpSmSkill3.ShouldStartXaydaTtnl(true, 2, 29, 100, 80, 100, 30)
+                && UpSmSkill3.ShouldStartXaydaTtnl(true, 2, 80, 100, 29, 100, 30)
+                && !UpSmSkill3.ShouldStartXaydaTtnl(true, 2, 30, 100, 30, 100, 30)
+                && !UpSmSkill3.ShouldStartXaydaTtnl(false, 2, 10, 100, 10, 100, 30)
+                && UpSmSkill3.ShouldStopXaydaTtnl(95, 100, 96, 100, 2000)
+                && UpSmSkill3.ShouldStopXaydaTtnl(60, 100, 60, 100, UpSmSkill3.TtnlMaxDurationMs)
+                && !UpSmSkill3.ShouldStopXaydaTtnl(60, 100, 60, 100, 8500)
+                && !UpSmSkill3.ShouldStopXaydaTtnl(60, 100, 60, 100, 4000)
+                && UpSmSkill3.ShouldCastNamekSelfHeal(true, 1, 60, 100, 100, 100, 30)
+                && UpSmSkill3.ShouldCastNamekSelfHeal(true, 1, 100, 100, 60, 100, 30)
+                && !UpSmSkill3.ShouldCastNamekSelfHeal(true, 1, 80, 100, 80, 100, 30)
+                && !UpSmSkill3.ShouldCastNamekSelfHeal(true, 0, 10, 100, 10, 100, 30);
+            var sk3Prof = UpSmProfile.ParseFromJson("{\"auto_skill3\":false,\"skill3_hp_ki_pct\":45,\"attack_skill_mode\":\"slots\",\"attack_skill_ids\":[4,5,8]}");
+            skill3Ok = skill3Ok && !sk3Prof.AutoSkill3 && sk3Prof.Skill3HpKiPct == 45
+                && sk3Prof.AttackSkillMode == "slots"
+                && sk3Prof.AttackSkillIDs.Count == 3 && sk3Prof.AttackSkillIDs[0] == 4 && sk3Prof.AttackSkillIDs[1] == 5;
+
+            // 10. Group Farm + Satellite + Auto-Drop + Home Chicken/PeaLv2 + Non-Spammy Clan Bean
+            var gdProf = UpSmProfile.ParseFromJson("{\"farm_map_id\":37,\"farm_zone_id\":4,\"group_farm_enabled\":true,\"group_by_clan\":true,\"group_quest_mode\":\"farm_first_sync\",\"group_farm_target_power_enabled\":true,\"group_farm_target_power\":5000000,\"auto_satellite\":true,\"satellite_item_id\":343,\"satellite_target_count\":3,\"auto_drop_items\":true,\"drop_item_ids\":[225,441,457],\"drop_speed_ms\":1500,\"auto_donate_clan_bean\":true}");
+            var gdEng = new UpSmGroupAndDrop();
+            gdEng.ApplyGroupFarmSync(true, 37, 9, false, 343, 3, holdQuest: true);
+            var gdLocalOnly = new UpSmGroupAndDrop();
+            bool groupDropOk = gdProf.FarmMapID == 37 && gdProf.FarmZoneID == 4 && gdProf.GroupFarmEnabled
+                && gdProf.GroupQuestMode == "farm_first_sync"
+                && gdProf.GroupFarmTargetPowerEnabled && gdProf.GroupFarmTargetPower == 5_000_000L
+                && gdEng.ShouldHoldQuestForGroup(14) && !gdEng.ShouldHoldQuestForGroup(2)
+                && gdLocalOnly.ShouldHoldQuestForGroup(gdProf, 14, 2_000_000L, hasClan: true)
+                && !gdLocalOnly.ShouldHoldQuestForGroup(gdProf, 14, 5_100_000L, hasClan: true)
+                && !gdLocalOnly.ShouldHoldQuestForGroup(gdProf, 12, 500_000L, hasClan: false)
+                && !gdLocalOnly.ShouldHoldQuestForGroup(gdProf, 13, 800_000L, hasClan: true)
+                && gdProf.AutoSatellite && gdProf.SatelliteItemID == 343 && gdProf.SatelliteTargetCount == 3
+                && gdProf.AutoDropItems && gdProf.DropSpeedMs == 1500 && gdProf.AutoDonateClanBean
+                && UpSmGroupAndDrop.ShouldPlantSatellitePure(true, true, 2, 3, 1, 5000, 1000, 0)
+                && !UpSmGroupAndDrop.ShouldPlantSatellitePure(true, true, 3, 3, 1, 5000, 1000, 0)
+                && !UpSmGroupAndDrop.ShouldPlantSatellitePure(true, false, 0, 3, 5, 5000, 1000, 0)
+                && !UpSmGroupAndDrop.ShouldPlantSatellitePure(true, true, 0, 3, 0, 5000, 1000, 0)
+                && UpSmGroupAndDrop.ShouldDropItemPure(true, gdProf.DropItemIDs, 225, 14, false, 343)
+                && !UpSmGroupAndDrop.ShouldDropItemPure(true, gdProf.DropItemIDs, 457, 27, false, 343) // bao ve thoi vang
+                && !UpSmGroupAndDrop.ShouldDropItemPure(true, gdProf.DropItemIDs, 225, 14, true, 343)  // bao ve SKH/sao
+                && !UpSmGroupAndDrop.ShouldDropItemPure(true, gdProf.DropItemIDs, 343, 12, false, 343) // bao ve ve tinh
+                && !UpSmGroupAndDrop.ShouldDropItemPure(true, gdProf.DropItemIDs, 60, 6, false, 343)   // bao ve dau than
+                && UpSmGroupAndDrop.ClampDropDelayMs(100) == 300L
+                && UpSmGroupAndDrop.ClampDropDelayMs(1500) == 1500L;
+
+            bool homePeaOk = UpSmSurvival.ShouldEatHomeChickenPure(true, 2, true, 50, 100, 100, 100)
+                && !UpSmSurvival.ShouldEatHomeChickenPure(false, 2, true, 50, 100, 100, 100)
+                && !UpSmSurvival.ShouldEatHomeChickenPure(true, 2, true, 100, 100, 100, 100)
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Thu\nhoạch", "Nâng cấp\n10'\n5 k\nvàng", "Kết hạt\nnhanh\n1 ngọc" }, true, true) == 0
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Thu\nhoạch", "Nâng cấp\n10'\n5 k\nvàng", "Kết hạt\nnhanh\n1 ngọc" }, false, true) == 1
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "OK", "Từ chối" }, false, true, isConfirmStep: true) == 0
+                && UpSmSurvival.IsSafeMagicTreeConfirmChatPure("Bạn có chắc chắn nâng cấp cây đậu?")
+                && !UpSmSurvival.IsSafeMagicTreeConfirmChatPure("Bạn có muốn kết hạt nhanh bằng 1 ngọc?")
+                && !UpSmSurvival.IsSafeMagicTreeConfirmChatPure("Ngươi muốn đi đâu?")
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Nâng cấp nhanh\n4 ngọc" }, false, true) == -1
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Không", "OK" }, false, true, isConfirmStep: true) == 1
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Có", "Từ chối" }, false, true, isConfirmStep: true) == 0
+                && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Không", "Hủy" }, false, true, isConfirmStep: true) == -1
+                && UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 5000, 1000, 0)
+                && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 2, false, 50000, 1000, 0)
+                && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, true, 50000, 1000, 0)
+                && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 4999, 1000, 0);
+
+            var clanMsgs = new List<(int msgId, int type, int playerId, int recv, int maxCap)>
+            {
+                (101, 1, 999, 0, 5), // tin cua minh -> bo qua
+                (102, 1, 888, 5, 5), // da du 5/5 -> bo qua
+                (103, 1, 777, 2, 5), // hop le
+            };
+            var msgCd = new Dictionary<int, long>();
+            var msgTries = new Dictionary<int, int>();
+            bool clanBeanOk = UpSmClanBean.ShouldAskClanBeanPure(true, true, 0, 10_000, 0)
+                && !UpSmClanBean.ShouldAskClanBeanPure(true, true, 0, 50_000, 10_000)
+                && UpSmClanBean.ShouldAskClanBeanPure(true, true, 0, 320_000, 10_000)
+                && !UpSmClanBean.ShouldAskClanBeanPure(true, false, 0, 320_000, 0)
+                && UpSmClanBean.PickDonateMessageIdPure(true, true, 0, 999, 10_000, 0, 0, clanMsgs, msgCd, msgTries) == -1 // HET DAU -> CAM CHO!
+                && UpSmClanBean.PickDonateMessageIdPure(true, true, 3, 999, 10_000, 0, 0, clanMsgs, msgCd, msgTries) == 103
+                && UpSmClanBean.PickDonateMessageIdPure(true, true, 3, 999, 12_000, 10_000, 0, clanMsgs, msgCd, msgTries) == -1; // global cooldown 5.5s
+
+            bool nv14CombatOk = UpSmQuestCatalog.ShouldUseCombatPure(14, 1, 1, 20, "danhbonheoxaydamelaytruyen")
+                && !UpSmQuestCatalog.ShouldUseCombatPure(14, 1, 1, 46, "danhbonheoxaydamelaytruyen");
+
+            // 11. Hoi quy mo khoa map chuan TeaMobi: map 42..44 (Ba Hat Mit) chi mo tu NV#3, 37 tu NV#14, 38 tu NV#15 + step-down bai chung
+            bool mapGateOk = !UpSmDailyDb.IsMapAccessibleForTask(42, 2)
+                && UpSmDailyDb.IsMapAccessibleForTask(42, 3)
+                && !UpSmDailyDb.IsMapAccessibleForTask(37, 13)
+                && UpSmDailyDb.IsMapAccessibleForTask(37, 14)
+                && !UpSmDailyDb.IsMapAccessibleForTask(38, 14)
+                && UpSmDailyDb.IsMapAccessibleForTask(38, 15)
+                && UpSmDailyDb.StepDownUnlockedGroupMap(38, 12) == -1
+                && UpSmDailyDb.StepDownUnlockedGroupMap(38, 13) == -1
+                && UpSmDailyDb.StepDownUnlockedGroupMap(38, 14) == 37
+                && UpSmDailyDb.StepDownUnlockedGroupMap(38, 15) == 38;
+            var meNv2 = new Char { cgender = 0, ctaskId = 2, luong = 10 };
+            var charmNv2 = new UpSmCharm();
+            bool charmLockedBeforeNv3 = !charmNv2.HandleAutoBuyCharm(meNv2, cProf, 5000L, null, null);
+            bool homeReviveAliveOk = !GameOps.EvaluateIsDeadPure(true, 1, 1, 21, 21)
+                && !GameOps.EvaluateIsDeadPure(true, 1, 14, 21, 21)
+                && GameOps.EvaluateIsDeadPure(false, 0, 14, 21, 21)
+                && GameOps.EvaluateIsDeadPure(true, 100, 1, 37, 21)
+                && !Info.ShouldPaintBubblePure("", 0)
+                && !Info.ShouldPaintBubblePure("   ", 0)
+                && !Info.ShouldPaintBubblePure("Xin chào", 1)
+                && Info.ShouldPaintBubblePure("Lụm", 0);
+            var pickIds = new List<int> { 73, 74, 77, 78, 85, 190, 861 };
+            var dropIds = new List<int> { 225, 141 };
+            bool lootVacuumOk = UpSmCombatHelper.ClassifyLootPriorityPure(true, false, false, dropIds, pickIds, 188, 9, 100) == 2 // vang 188 van nhat khi full ruong
+                && UpSmCombatHelper.ClassifyLootPriorityPure(true, false, false, dropIds, pickIds, 76, 9, 0) == 2 // vang 76 + playerId=0
+                && UpSmCombatHelper.ClassifyLootPriorityPure(true, false, false, dropIds, pickIds, 861, 34, -1) == 3 // hong ngoc full ruong
+                && UpSmCombatHelper.ClassifyLootPriorityPure(false, false, false, dropIds, pickIds, 17, 12, 100) == 3 // ngoc rong 4 sao
+                && UpSmCombatHelper.ClassifyLootPriorityPure(false, false, false, dropIds, pickIds, 20, 12, 100) == 3 // ngoc rong 7 sao
+                && UpSmCombatHelper.ClassifyLootPriorityPure(false, false, false, dropIds, pickIds, 6, 1, 100) == 3 // quan/ao trang bi
+                && UpSmCombatHelper.ClassifyLootPriorityPure(true, false, false, dropIds, pickIds, 6, 1, 100) == 0 // full ruong bo qua trang bi
+                && UpSmCombatHelper.ClassifyLootPriorityPure(false, true, false, dropIds, pickIds, 343, 22, -2) == 0 // cam nhat ve tinh
+                && UpSmCombatHelper.ClassifyLootPriorityPure(false, true, true, dropIds, pickIds, 225, 14, 100) == 0 // khong nhat lai rac da vut
+                && UpSmCombatHelper.IsLootOwnerAccessiblePure(0, 100, 0)
+                && UpSmCombatHelper.IsLootOwnerAccessiblePure(-1, 100, 0)
+                && !UpSmCombatHelper.IsLootOwnerAccessiblePure(-2, 100, 60_000)
+                && !UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 5_000)
+                && UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 35_000)
+                && UpSmCombatHelper.ComputeLootPickY(340, 360) == (360, true)
+                && UpSmCombatHelper.ComputeLootPickY(240, 360) == (240, false)
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 0) // TDLT dung im hut xa lan 1..2
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 1)
+                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 2) // lan 3 tu blink fallback
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, true, 600, 120, 5) // Bua Thu Hut luon hut xa
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, false, 55, 60, 0) // gan <=60x65 nhat ngay
+                && UpSmCharm.IsCharmShopMatchingDurationPure("1h", "Bùa 1 giờ", 1, 5)
+                && !UpSmCharm.IsCharmShopMatchingDurationPure("1h", "Bùa 8 giờ", 4, 20)
+                && !UpSmCharm.IsCharmShopMatchingDurationPure("1h", "", 4, 20)
+                && UpSmCharm.IsCharmShopMatchingDurationPure("8h", "Bùa 8 giờ", 4, 20)
+                && UpSmCombatAndZone.ShouldRestartHomeStuckPure(15, 22, 22, 125, 95)
+                && !UpSmCombatAndZone.ShouldRestartHomeStuckPure(15, 22, 22, 60, 95)
+                && !UpSmCombatAndZone.ShouldRestartHomeStuckPure(15, 37, 22, 200, 95)
+                && !UpSmGroupAndDrop.ShouldDropItemPure(true, new List<int> { 17, 20, 225 }, 17, 12, false, 343)
+                && UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, false, false, false, 54, 4000, 10000, 0)
+                && !UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, true, false, false, 54, 4000, 10000, 0)
+                && !UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, false, true, false, 54, 4000, 10000, 0)
+                && !UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, false, false, true, 54, 4000, 10000, 0)
+                && !UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, false, false, false, 20, 4000, 10000, 0)
+                && !UpSmSurvival.ShouldRecoverEmptyKiAtHomePure(13, 32, 21, false, false, false, false, 54, 2000, 10000, 0);
+            mapGateOk = mapGateOk && charmLockedBeforeNv3 && homeReviveAliveOk && lootVacuumOk;
+
+            // 12. Tu hoc ky nang tuan tu tai Su Phu (0 ton ngoc) + Namek buff/hoi sinh dong doi (Lv1 vs Lv2+ AOE)
+            var learnProf = new UpSmProfile
+            {
+                AutoLearnSkills = true,
+                AutoUpgradePunchLv2 = true,
+                LearnSkillPlan = new List<SkillLearnRule>
+                {
+                    new SkillLearnRule { SkillId = 7, TargetLevel = 4 },
+                    new SkillLearnRule { SkillId = 8, TargetLevel = 3 }, // XD -> bo qua voi NM
+                    new SkillLearnRule { SkillId = 19, TargetLevel = 2 }, // Khien NL (150M SM)
+                }
+            };
+            var nmPlan = UpSmSkillLearn.BuildEffectivePlanPure(learnProf, 1);
+            var nmLvls = new Dictionary<int, int> { { 7, 1 }, { 2, 1 } };
+            bool gotT1 = UpSmSkillLearn.PickNextLearnTargetPure(nmPlan, nmLvls, 500_000, out var t1);
+            nmLvls[7] = 4;
+            bool gotT2 = UpSmSkillLearn.PickNextLearnTargetPure(nmPlan, nmLvls, 500_000, out var t2);
+            bool skillLearnOk = nmPlan.Count == 3 && nmPlan[0].SkillId == 7 && nmPlan[1].SkillId == 19 && nmPlan[2].SkillId == 2
+                && gotT1 && t1.SkillId == 7 && t1.NextLevel == 2 && t1.RequiredTn == 120_000
+                && gotT2 && t2.SkillId == 2 && t2.NextLevel == 2 && t2.RequiredTn == 10_000
+                && UpSmSkillLearn.MatchSkillBookItemPure("Sách đấm Demon lv7", 2, 7)
+                && !UpSmSkillLearn.MatchSkillBookItemPure("Sách đấm Demon lv6", 2, 7)
+                && UpSmSkillLearn.MatchSkillBookItemPure("Sách Trị thương lv2", 7, 2)
+                && UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn học kỹ năng Chiêu Antomic\nCần 20.000 tiềm năng và thời gian học là 5 phút ")
+                && !UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn học Cấp tốc tốn 10 ngọc?")
+                && UpSmSkillLearn.ParseVietnameseDurationMsPure("Ta sẽ dạy con kỹ năng Chiêu Antomic cấp 2 trong vòng 5 phút ", false) == 312_000L
+                && UpSmSkillLearn.ParseVietnameseDurationMsPure("Con đang học kỹ năng Chiêu Antomic cấp 2 Thời gian còn lại 1 phút ", true) == 125_000L
+                && UpSmSkillLearn.PickNearestMasterNpcPure(4, 1) == (5, 13)
+                && UpSmSkillLearn.PickNearestMasterNpcPure(12, 1) == (13, 14)
+                && UpSmSkillLearn.PickNearestMasterNpcPure(18, 2) == (20, 15);
+
+            var healCands = new List<UpSmSkill3.HealCandidate>
+            {
+                new UpSmSkill3.HealCandidate(201, "Boss", -1, 8, 5, 100, 300, 10, 1000, false),
+                new UpSmSkill3.HealCandidate(202, "$Pet", 77, 8, 0, 100, 300, 10, 1000, false),
+                new UpSmSkill3.HealCandidate(203, "EnemyFlag", 77, 2, 0, 100, 300, 0, 1000, true),
+                new UpSmSkill3.HealCandidate(209, "StrangerBlackFlag", 99, 8, 0, 105, 300, 0, 1000, true),
+                new UpSmSkill3.HealCandidate(204, "AllyLowSolo", 77, 8, 0, 110, 300, 350, 1000, false),
+                new UpSmSkill3.HealCandidate(205, "AllyClusterA", 77, 8, 0, 300, 300, 400, 1000, false),
+                new UpSmSkill3.HealCandidate(206, "AllyClusterB", 77, 8, 0, 320, 300, 420, 1000, false),
+                new UpSmSkill3.HealCandidate(207, "AllyClusterC", 77, 8, 0, 340, 300, 430, 1000, false),
+            };
+            var emptyBackoff = new Dictionary<int, long>();
+            int lv1Pick = UpSmSkill3.PickNamekHealTargetPure(100, 77, 8, 100, 300, 900, 1000, 900, 1000, 1, 100, true, true, true, 30, 55, healCands, emptyBackoff, 5000L);
+            int lv2Pick = UpSmSkill3.PickNamekHealTargetPure(100, 77, 8, 100, 300, 900, 1000, 900, 1000, 2, 105, true, true, true, 30, 55, healCands, emptyBackoff, 5000L);
+            healCands.Add(new UpSmSkill3.HealCandidate(208, "AllyDead", 77, 8, 0, 420, 300, 0, 1000, true));
+            int revivePick = UpSmSkill3.PickNamekHealTargetPure(100, 77, 8, 100, 300, 900, 1000, 900, 1000, 2, 105, true, true, true, 30, 55, healCands, emptyBackoff, 5000L);
+            bool nmTeamHealOk = lv1Pick == 204 && lv2Pick == 205 && revivePick == 208
+                && !UpSmSkill3.IsFriendlyHealCandidatePure(100, 77, 8, true, new UpSmSkill3.HealCandidate(209, "Stranger", 99, 8, 0, 105, 300, 0, 1000, true))
+                && !UpSmSkill3.IsFriendlyHealCandidatePure(100, 0, 8, true, new UpSmSkill3.HealCandidate(209, "Stranger", 0, 8, 0, 105, 300, 0, 1000, true));
+
+            // 13. Ket hop khong xung dot (Pre-clan khu vang ne tool pha <-> Post-clan gom bai theo Bang) + Hanh trang Doc/Ngang (khong #) + sach skill + OK dialog
+            var zPreClan = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(true, true, false, true, 37, 13, 37, 13, 12, "empty", -1);
+            var zPreClanOn37 = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(true, true, false, false, -1, -1, 37, 13, 37, "empty", -1);
+            var zPostWrongMap = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(true, true, true, true, 37, 13, 37, 13, 18, "empty", -1);
+            var zPostClanMap = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(true, true, true, true, 37, 13, 37, 13, 37, "empty", -1);
+            var zSoloWrongMap = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(false, true, false, false, -1, -1, 37, 13, 12, "empty", -1);
+            var zSoloRightMap = UpSmCombatHelper.ResolveEffectiveZoneConfigPure(false, true, false, false, -1, -1, 37, 13, 37, "empty", -1);
+            bool zeroConflictZoneOk = zPreClan == ("empty", -1, false)
+                && zPreClanOn37 == ("empty", -1, false)
+                && zPostWrongMap == ("empty", -1, false)
+                && zPostClanMap == ("fixed", 13, true)
+                && zSoloWrongMap == ("empty", -1, false)
+                && zSoloRightMap == ("fixed", 13, false);
+
+            int cellW = BagViewMod.GetGridCellW(172);
+            int invMaxScr = BagViewMod.ComputeInventoryHorizontalMaxScroll(bodyLen: 6, bagLen: 20, itemHeight: 24, hScroll: 144);
+            bool bagViewOk = cellW == 33 && invMaxScr > 0
+                && BagViewMod.GetPageTabWidth(172, 2) == 63
+                && BagViewMod.HitTestToggleButton(160, 88, 2, 80, 172, false)
+                && !BagViewMod.HitTestToggleButton(50, 88, 2, 80, 172, false)
+                && BagViewMod.HitTestInventoryHorizontal(40, 80 + 21 + 10, 2, 80, 172, 0, 6, 20, 24) == 1
+                && BagViewMod.HitTestInventoryHorizontal(40, 80 + 21 + 6 * 24 + 4 + 5, 2, 80, 172, 0, 6, 20, 24) == 8
+                && BagViewMod.HitTestBoxHorizontal(2 + 2 + 4 * cellW + 5, 80 + 24 + 3 * 28 + 5, 2, 80, 172, 0, 20) == 20
+                && BagViewMod.StepHorizontalSelection(6, 6, 20, 0, 1) == 7
+                && BagViewMod.StepHorizontalSelection(7, 6, 20, 0, 1) == 12
+                && BagViewMod.StepHorizontalSelection(12, 6, 20, 0, -1) == 7
+                && BagViewMod.StepHorizontalSelection(7, 6, 20, 0, -1) == 6
+                && BagViewMod.FormatItemTitle(225, "Mảnh đá vụn") == "[225] Mảnh đá vụn"
+                && !BagViewMod.FormatItemTitle(225, "Mảnh đá vụn").Contains('#')
+                && !BagViewMod.FormatDetailIdLine(225).Contains('#')
+                && !UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(false, false, "Sách đấm Galick lv3")
+                && !UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(true, false, "Sách đấm Galick lv3", 2, 1)
+                && UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(true, false, "Sách đấm Galick lv3", 2, 2)
+                && !UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(true, false, "Sách đấm Galick lv2", 2, 2)
+                && !UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(true, false, "Sách Antomic lv1", 2, 0)
+                && UpSmPotentialAndGear.ShouldAutoUseBagSkillBookPure(false, true, "Sách Antomic lv1", 2, 0)
+                && UpSmQuestCatalog.GetHintMapForMob("akkuman", 2) == 19
+                && UpSmQuestCatalog.GetHintMapForMob("drum", 1) == 10
+                && UpSmQuestCatalog.GetHintMapForMob("tambourine", 0) == 6
+                && UpSmQuestCatalog.GetHintMapForMob("heo xayda mẹ", 2) == 37
+                && UpSmCombatHelper.IsSafeTownOrNpcMap(5) && UpSmCombatHelper.IsSafeTownOrNpcMap(13) && UpSmCombatHelper.IsSafeTownOrNpcMap(44)
+                && !UpSmCombatHelper.IsSafeTownOrNpcMap(37)
+                && !UpSmCombatAndZone.ShouldRunZoneWatchdog(14, 13, 22, false)
+                && !UpSmCombatAndZone.ShouldRunZoneWatchdog(14, 5, 21, false)
+                && UpSmCombatAndZone.ShouldRunZoneWatchdog(1, 14, 23, false)
+                && UpSmCombatAndZone.ShouldRunZoneWatchdog(14, 37, 23, false)
+                && UpSmCombatHelper.ShouldAutoDismissInGameOkDialogPure(false, false, true, false, "Vui lòng đợi 10 giây để đổi khu vực")
+                && !UpSmCombatHelper.ShouldAutoDismissInGameOkDialogPure(true, true, false, false, "Bạn có chắc muốn dùng Sách?");
+
+            // 14. Auto Shop Gear theo moc SM (ban rac + mua do vang 0 ton ngoc trong khoang [min..max])
+            var sgProf = UpSmProfile.ParseFromJson("{\"auto_shop_gear_enabled\":true,\"auto_shop_gear_milestones\":[100000,500000,1500000],\"auto_shop_gear_min_power\":100000,\"auto_shop_gear_max_power\":2000000,\"auto_shop_gear_slot_order\":[1,2,0]}");
+            var sgItems = new List<UpSmShopGear.ShopGearCandidate>
+            {
+                new UpSmShopGear.ShopGearCandidate(10, "Áo Ngọc", 0, 2, 200_000, 50_000, 5, 9999), // buyGold > 0 -> CAM MUA!
+                new UpSmShopGear.ShopGearCandidate(11, "Găng Sơ Sinh", 2, 2, 50_000, 5_000, 0, 200), // < minPower 100K -> BO QUA!
+                new UpSmShopGear.ShopGearCandidate(12, "Găng Xayda 150K", 2, 2, 150_000, 30_000, 0, 500),
+                new UpSmShopGear.ShopGearCandidate(13, "Găng Xayda 500K", 2, 2, 500_000, 120_000, 0, 900),
+                new UpSmShopGear.ShopGearCandidate(14, "Găng Xayda 5M", 2, 2, 5_000_000, 50_000, 0, 5000), // > charPower & > maxPower -> BO QUA!
+                new UpSmShopGear.ShopGearCandidate(15, "Quần Xayda 200K", 1, 2, 200_000, 40_000, 0, 600),
+            };
+            var sgOwnedScores = new[] { 100, 100, 150, 100, 100 };
+            var sgOwnedHas = new[] { true, true, true, true, true };
+            bool shopGearOk = sgProf.AutoShopGearEnabled && sgProf.AutoShopGearMilestones.Count == 3
+                && sgProf.AutoShopGearSlotOrder.Count == 3 && sgProf.AutoShopGearSlotOrder[0] == 1
+                && UpSmShopGear.PickPendingMilestonePure(true, sgProf.AutoShopGearMilestones, 600_000, 0) == 500_000L
+                && UpSmShopGear.PickPendingMilestonePure(true, sgProf.AutoShopGearMilestones, 600_000, 500_000) == 0L
+                && UpSmShopGear.PickBestAffordableShopGearPure(sgItems, 2, 600_000, 150_000, 100_000, 2_000_000, false, sgOwnedScores, sgOwnedHas, null) == 3 // mac dinh uu tien Gang (500K)!
+                && UpSmShopGear.PickBestAffordableShopGearPure(sgItems, 2, 600_000, 150_000, 100_000, 2_000_000, false, sgOwnedScores, sgOwnedHas, null, sgProf.AutoShopGearSlotOrder) == 5 // thu tu [1,2,0] -> mua Quan truoc!
+                && UpSmShopGear.PickBestAffordableShopGearPure(sgItems, 2, 600_000, 50_000, 100_000, 2_000_000, false, sgOwnedScores, sgOwnedHas, null) == 2  // 50k -> mua Gang 150K!
+                && UpSmShopGear.PickBestAffordableShopGearPure(sgItems, 2, 600_000, 10_000, 100_000, 2_000_000, false, sgOwnedScores, sgOwnedHas, null) == -1; // thieu vang -> nhin!
+            var t7Bounds = UpSmShopGear.ResolveEffectiveGearPowerBoundsPure(3_200_000, 3_200_000);
+            var revBounds = UpSmShopGear.ResolveEffectiveGearPowerBoundsPure(5_000_000, 1_000_000);
+            var t7Items = new List<UpSmShopGear.ShopGearCandidate>
+            {
+                new UpSmShopGear.ShopGearCandidate(176, "Găng Bậc 6", 2, 2, 800_000, 60_000, 0, 800),
+                new UpSmShopGear.ShopGearCandidate(182, "Giày lông XD", 3, 2, 1_400_000, 150_000, 0, 1500),
+                new UpSmShopGear.ShopGearCandidate(174, "Quần lông XD", 1, 2, 1_800_000, 180_000, 0, 1900),
+                new UpSmShopGear.ShopGearCandidate(177, "Găng vàng", 2, 2, 3_200_000, 120_000, 0, 3300),
+            };
+            var t7Order = new[] { 2, 1, 0, 3, 4 };
+            var boughtSlots = new HashSet<int>();
+            shopGearOk = shopGearOk
+                && t7Bounds.effMin == 1_280_000L && t7Bounds.effMax == 3_200_000L
+                && revBounds.effMin == 1_000_000L && revBounds.effMax == 5_000_000L
+                && UpSmShopGear.PickBestAffordableShopGearPure(t7Items, 2, 3_300_000, 350_000, 3_200_000, 3_200_000, false, sgOwnedScores, sgOwnedHas, null, t7Order, boughtSlots) == 3
+                && (boughtSlots.Add(2) && UpSmShopGear.PickBestAffordableShopGearPure(t7Items, 2, 3_300_000, 230_000, 3_200_000, 3_200_000, false, sgOwnedScores, sgOwnedHas, null, t7Order, boughtSlots) == 2)
+                && (boughtSlots.Add(1) && UpSmShopGear.PickBestAffordableShopGearPure(t7Items, 2, 3_300_000, 230_000, 3_200_000, 3_200_000, false, sgOwnedScores, sgOwnedHas, null, t7Order, boughtSlots) == 1);
+
+            // 15. Audit regression: Map 44 template poisoning + live SkillLearn confirm + GetGearScore + TDLT MinGemKeep
+            TileMap.tmw = 52; TileMap.tmh = 24; TileMap.maps = new int[52 * 24];
+            TileMap.maps[17 * 52 + 51] = 7;
+            bool map44FixOk = !Controller.ShouldAcceptMapTemplateReply(14, 44, hasMoreQueuedForWaiting: true)
+                && Controller.ShouldAcceptMapTemplateReply(44, 44, hasMoreQueuedForWaiting: false)
+                && TileMap.IsMapTemplateTooSmall(52, 24, 1440, 432)
+                && !TileMap.IsMapTemplateTooSmall(60, 24, 1440, 432)
+                && TileMap.ExpandGridToFit(1440, 432)
+                && TileMap.tmw == 60 && TileMap.tmh == 24 && TileMap.pxw == 1440 && TileMap.maps[17 * 60 + 59] == 7
+                && UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn học kỹ năng Chiêu đấm Galick | Cần 66.000 tiềm năng và thời gian học là 30 phút ")
+                && UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn học kỹ năng Tái tạo năng lượng | Cần 120.000 tiềm năng và thời gian học là 30 phút ")
+                && UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn học kỹ năng Khiên năng lượng | Cần 10.000.000 tiềm năng và thời gian học là 1 ngày ")
+                && !UpSmSkillLearn.IsSafeLearnConfirmChatPure("Con có muốn mua nhanh với 5 lượng không?")
+                && UpSmSkillLearn.BuildSkillLabel(8, 2) == "TTNL Lv2"
+                && UpSmSkillLearn.ParseVietnameseDurationMsPure("Ta sẽ dạy con kỹ năng Chiêu đấm Galick cấp 4 trong vòng 30 phút ", false) == 1_812_000L;
+            Item MakeTestGear(int tplId, sbyte type, sbyte gender, int strReq, params (int oid, int param)[] opts)
+            {
+                var arr = new ItemOption[opts.Length];
+                for (int i = 0; i < opts.Length; i++)
+                    arr[i] = new ItemOption { optionTemplate = new ItemOptionTemplate { id = opts[i].oid, name = "" }, param = opts[i].param };
+                return new Item { template = new ItemTemplate((short)tplId, type, gender, "Test", "", 0, strReq, 0, 0, false), itemOption = arr };
+            }
+            Item pants500 = MakeTestGear(6, 1, 2, 1000, (6, 500));
+            Item pants2k = MakeTestGear(27, 1, 2, 1000, (22, 2)); // HP+2K (Panel.cs:6501 *1000)
+            Item boots500 = MakeTestGear(21, 3, 2, 1000, (7, 500));
+            Item boots2k = MakeTestGear(31, 3, 2, 1000, (23, 2)); // KI+2K (*1000)
+            Item radaCrit = MakeTestGear(12, 4, 3, 1000, (14, 3)); // Chi mang+3%
+            Item bilGear = MakeTestGear(555, 0, 2, 0, (21, 15)); // 15 ti SM
+            var trashChar = new Char { cgender = 2, cPower = 500_000, arrItemBody = new Item[] { null, pants500, null, null, null }, arrItemBag = new Item[] { pants2k, MakeTestGear(1, 1, 2, 100, (6, 50)) } };
+            bool auditFixOk = UpSmPotentialAndGear.GetGearScore(pants2k) > UpSmPotentialAndGear.GetGearScore(pants500)
+                && UpSmPotentialAndGear.GetGearScore(boots2k) > UpSmPotentialAndGear.GetGearScore(boots500)
+                && UpSmPotentialAndGear.GetGearScore(radaCrit) >= 1200
+                && UpSmPotentialAndGear.GetEffectiveStrRequire(bilGear) == 15_000_000_000L
+                && UpSmCombatHelper.FindTrashBagIndex(trashChar, sgProf) == 1 // bo qua pants2k (manh hon dang mac), chi ban mon yeu slot 1!
+                && UpSmBuffAndFlag.PickAffordableShopTdltPure(521, false, false, 1, true, 9, true, 22, spendableGems: 2) == 0 // khong vuot MinGemKeep!
+                && UpSmBuffAndFlag.PickAffordableShopTdltPure(1523, true, true, 1, true, 9, true, 22, spendableGems: 10) == 1523
+                && UpSmCombatHelper.ShouldRestartTravelStuckPure(false, false, 80, 95, 95)
+                && !UpSmCombatHelper.ShouldRestartTravelStuckPure(false, true, 80, 95, 95)
+                && Mod.Core.MapRouter.ComputePortalTarget(1236, 360, 1260, 416, false, false, 1272, 432, 2).x == 1248
+                && Mod.Core.MapRouter.ComputePortalTarget(1236, 360, 1260, 416, false, false, 1272, 432, 3).x == 1256;
+
+            var chProf = UpSmProfile.ParseFromJson("{\"challenge_quest_mode\":\"custom_helper\",\"challenge_helper_accounts\":[\"bia1|123\",\"User999\"]}");
+            var chEng = new UpSmChallenge();
+            chEng.HandleServerCommand("challenge_assign", "{\"role\":\"target\",\"map_id\":14,\"zone_id\":-1,\"no_home_bean\":true}");
+            bool chTargetSet = chEng.IsTargetRole && chEng.NoHomeBeanActive;
+            chEng.HandleServerCommand("challenge_clear", "{}");
+            bool challengeOk = chProf.ChallengeQuestMode == "custom_helper" && chProf.ChallengeHelperAccounts.Count == 2
+                && UpSmChallenge.IsChallengeQuestStepPure(16, 0, "thachdauthang10nguoi")
+                && !UpSmChallenge.IsChallengeQuestStepPure(16, 1, "baocaovoi")
+                && !UpSmChallenge.IsChallengeQuestStepPure(10, 0, "thachdauthanmeokarin")
+                && UpSmChallenge.CleanCharName("[rrk] $z8jt2age") == "z8jt2age"
+                && UpSmChallenge.PickEmptyVillageZonePure(new[] { 0, 1, 5, 12 }, new[] { 0, 2, 0, 0 }, new[] { 15, 15, 15, 15 }) == 12
+                && chTargetSet && !chEng.IsActive && !chEng.NoHomeBeanActive;
+
+            check("Hoi quy v263: TDLT + AIMD + Bua + Bo Mong + Tao Bang + Skill 3 + Hoc Skill Su Phu + Namek Buff Team + MapGate + ZeroConflictZone + BagView + ShopGear + AuditFix + ChallengeNV16",
+                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && ecoLiteCleanOk && tunerOk && charmOk && charmStateOk && dailyOk && payPayGateOk && skillPickOk && zoneOk && cdFastOk && skill3Ok && groupDropOk && homePeaOk && clanBeanOk && nv14CombatOk && mapGateOk && skillLearnOk && nmTeamHealOk && zeroConflictZoneOk && bagViewOk && shopGearOk && map44FixOk && auditFixOk && challengeOk);
         }
     }
 }

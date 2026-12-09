@@ -43,10 +43,22 @@ pub fn is_current_quest_target_boss(ch: &OtherCharState, st: &SessionState) -> b
     {
         return false;
     }
-    if st.map_id == 46 || st.map_id == 47 {
-        return ["karin", "thanmeo", "pay", "yajir"].iter().any(|k| fnm.contains(k));
-    }
     let sub = fold_vi(st.task.current_sub_name());
+    let tid = st.task.task_id;
+    if st.map_id == 46 {
+        return ["karin", "thanmeo", "yajir"].iter().any(|k| fnm.contains(k))
+            && (tid >= 10
+                || ["thachdau", "tapluyen", "danhbai", "tieudiet", "ha"]
+                    .iter()
+                    .any(|k| sub.contains(k)));
+    }
+    if st.map_id == 47 {
+        return fnm.contains("pay")
+            && tid >= 10
+            && !["bochay", "dungdo", "thapkarin", "noichuyen"]
+                .iter()
+                .any(|k| sub.contains(k));
+    }
     if sub.is_empty() {
         return false;
     }
@@ -125,9 +137,9 @@ pub fn get_hint_map_for_mob(kw: &str, g: i8) -> Option<u16> {
         "khủng long mẹ" => 2, "lợn lòi mẹ" => 9, "quỷ đất mẹ" => 16,
         "thằn lằn bay" => 3, "phi long" => 11, "quỷ bay" => 17,
         "heo rừng" => 27, "heo rừng mẹ" => 28, "heo da xanh" => 31, "heo xayda" => 35,
-        "ốc mượn hồn" => 5, "ốc sên" => 13, "heo xayda mẹ" => 20,
+        "ốc mượn hồn" => 29, "ốc sên" => 33, "heo xayda mẹ" => 37,
         "bulon" => 30, "ukulele" => 34, "quỷ mập" => 38,
-        "tambourine" => 29, "drum" => 33, "akkuman" => 37,
+        "tambourine" => 6, "drum" => 10, "akkuman" => 19,
         "thằn lằn mẹ" => 4, "phi long mẹ" => 12, "quỷ bay mẹ" => 18,
         _ => return None,
     };
@@ -230,7 +242,10 @@ pub fn should_use_combat(task_id: i16, index: i8, sub_count: i16, dst_map: u16, 
     if sub_count > 1 {
         return true;
     }
-    if ["ngocrong", "7sao", "tieudiet", "danhbai", "giet"].iter().any(|k| sub_fold.contains(k)) {
+    if ["ngocrong", "7sao", "tieudiet", "danhbai", "danhbon", "laytruyen", "danhquai", "giet"]
+        .iter()
+        .any(|k| sub_fold.contains(k))
+    {
         return true;
     }
     task_id == 8 && index == 1

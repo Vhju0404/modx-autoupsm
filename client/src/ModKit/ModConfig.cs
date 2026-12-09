@@ -284,6 +284,21 @@ namespace ModKit
         }
 
         /// <summary>Bỏ dấu tiếng Việt an toàn dưới InvariantGlobalization=true (gom về [a-z0-9]).</summary>
+        public static string FoldWithSpaces(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = FoldViChar(s[i]);
+                if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+                    sb.Append(ch);
+                else if (sb.Length > 0 && sb[sb.Length - 1] != ' ')
+                    sb.Append(' ');
+            }
+            return sb.ToString().Trim();
+        }
+
         public static string Fold(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";

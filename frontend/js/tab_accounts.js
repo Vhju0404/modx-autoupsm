@@ -56,7 +56,7 @@ window.MX.AccountsTab = (function () {
     const q = ui.search.trim().toLowerCase();
     return (st.rows || []).filter((r) => {
       const a = r.account;
-      if (a.account_role === 'clan_leader') return false;
+      if (a.account_role === 'clan_leader' || a.account_role === 'gold_mule') return false;
       const rt = r.runtime;
       const pow = effectivePower(r);
       const tid = effectiveTask(r);
@@ -370,7 +370,11 @@ window.MX.AccountsTab = (function () {
     if (rt.paused) return `<span class="badge b-pause">⏸ TẠM DỪNG</span>`;
     switch (rt.fsm_state) {
       case 'QUEST': return `<span class="badge b-quest">🧭 NHIỆM VỤ</span>`;
-      case 'CLAN': return `<span class="badge b-farm">🏰 XIN BANG</span>`;
+      case 'DAILY': return `<span class="badge b-quest">🐮 BÒ MỘNG</span>`;
+      case 'PVP': return `<span class="badge b-err">🏴 CỜ ĐEN</span>`;
+      case 'CLAN': return `<span class="badge b-farm">🏰 BANG HỘI</span>`;
+      case 'CLAN_LEADER': return `<span class="badge b-done">👑 CHỦ BANG</span>`;
+      case 'GOLD_MULE': return `<span class="badge b-sell">🪙 NHẢ VÀNG</span>`;
       case 'FARM': return `<span class="badge b-farm">⚔ UP SM</span>`;
       case 'STORE': return `<span class="badge b-store">🏠 VỀ NHÀ</span>`;
       case 'SELL': return `<span class="badge b-sell">💰 BÁN RÁC</span>`;
@@ -382,6 +386,54 @@ window.MX.AccountsTab = (function () {
       case 'ERROR': return `<span class="badge b-err">⚠ LỖI</span>`;
       default: return `<span class="badge b-idle">● NGHỈ</span>`;
     }
+  }
+
+  const CHARM_NAMES = {
+    213: 'Trí tuệ', 214: 'Mạnh mẽ', 215: 'Da trâu', 216: 'Oai hùng',
+    217: 'Bất tử', 218: 'Dẻo dai', 219: 'Thu hút', 671: 'TT x3', 672: 'TT x4',
+  };
+
+  function fmtCharmSummary(rt, acc) {
+    const map = (rt && rt.charm_expiries && Object.keys(rt.charm_expiries).length)
+      ? rt.charm_expiries
+      : ((acc && acc.charm_expiries) ? acc.charm_expiries : null);
+    if (map) {
+      const now = Date.now();
+      const parts = Object.entries(map)
+        .map(([k, exp]) => [Number(k), Number(exp) - now])
+        .filter(([, rem]) => rem > 1000)
+        .sort((a, b) => a[0] - b[0])
+        .map(([id, rem]) => {
+          const sec = Math.floor(rem / 1000);
+          const min = Math.floor(sec / 60);
+          const hr = Math.floor(min / 60);
+          const day = Math.floor(hr / 24);
+          const t = sec < 60 ? `${sec}s`
+            : min < 60 ? `${min}p`
+            : hr < 24 ? (min % 60 ? `${hr}h${String(min % 60).padStart(2, '0')}p` : `${hr}h`)
+            : (hr % 24 ? `${day}n${hr % 24}h` : `${day}n`);
+          return `${CHARM_NAMES[id] || ('#' + id)} ${t}`;
+        });
+      if (parts.length) return parts.join(' · ');
+    }
+    return (rt && rt.charm_summary) ? rt.charm_summary : '';
+  }
+
+  function fmtSkillLearnInfo(rt, acc) {
+    const readyAt = Number((rt && rt.skill_learn_ready_at > 0) ? rt.skill_learn_ready_at : ((acc && acc.skill_learn_ready_at > 0) ? acc.skill_learn_ready_at : 0));
+    if (!readyAt) return null;
+    const label = (rt && rt.skill_learn_label) || (acc && acc.skill_learn_label) || 'Kỹ năng';
+    const rem = readyAt - Date.now();
+    if (rem <= 1000) return { ready: true, text: `Nhận ${label}!`, title: `Học xong ${label} — đang chờ về Sư Phụ nhận để học mốc tiếp` };
+    const sec = Math.floor(rem / 1000);
+    const min = Math.floor(sec / 60);
+    const hr = Math.floor(min / 60);
+    const day = Math.floor(hr / 24);
+    const t = sec < 60 ? `${sec}s`
+      : min < 60 ? `${min}p`
+      : hr < 24 ? (min % 60 ? `${hr}h${String(min % 60).padStart(2, '0')}p` : `${hr}h`)
+      : (hr % 24 ? `${day}n${hr % 24}h` : `${day}n`);
+    return { ready: false, text: `Học ${label}: ${t}`, title: `Đang học ${label} — còn ${t} nữa quay lại Sư Phụ nhận` };
   }
 
   function planetBadge(planet, prefGender) {
@@ -507,7 +559,16 @@ window.MX.AccountsTab = (function () {
         ? (() => {
             const cls = rt.last_exp_sec <= 15 ? 'text-green' : (rt.last_exp_sec <= 45 ? 'text-gold' : 'text-red');
             const ic = rt.last_exp_sec <= 15 ? '⚡' : (rt.last_exp_sec <= 45 ? '⏳' : '⚠');
-            return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
+            const charmSum = fmtCharmSummary(rt, a);
+      const charmBadge = charmSum
+        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;background:rgba(168,85,247,0.18);color:#d8b4fe;border-color:rgba(168,85,247,0.35);" title="Bùa đang bật: ${esc(charmSum)}">🔮 ${esc(charmSum)}</span>`
+        : '';
+      const skLearn = fmtSkillLearnInfo(rt, a);
+      const skLearnBadge = skLearn
+        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;${skLearn.ready ? 'background:rgba(16,185,129,0.2);color:#6ee7b7;border-color:rgba(16,185,129,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;border-color:rgba(56,189,248,0.38);'}" title="${esc(skLearn.title)}">📚 ${esc(skLearn.text)}</span>`
+        : '';
+
+      return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
           })()
         : '';
 
@@ -520,6 +581,15 @@ window.MX.AccountsTab = (function () {
         : '';
       const assignClanPill = a.assigned_clan_name
         ? ` <span class="badge b-quest" style="font-size:9.5px;padding:1px 4px;" title="Bang đích: ${esc(priv.isOn() ? 'Bang •••' : a.assigned_clan_name)}">🏰${esc(priv.isOn() ? '•••' : a.assigned_clan_name)}</span>`
+        : '';
+
+      const charmSum = fmtCharmSummary(rt, a);
+      const charmBadge = charmSum
+        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;background:rgba(168,85,247,0.18);color:#d8b4fe;border-color:rgba(168,85,247,0.35);" title="Bùa đang bật: ${esc(charmSum)}">🔮 ${esc(charmSum)}</span>`
+        : '';
+      const skLearn = fmtSkillLearnInfo(rt, a);
+      const skLearnBadge = skLearn
+        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;${skLearn.ready ? 'background:rgba(16,185,129,0.2);color:#6ee7b7;border-color:rgba(16,185,129,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;border-color:rgba(56,189,248,0.38);'}" title="${esc(skLearn.title)}">📚 ${esc(skLearn.text)}</span>`
         : '';
 
       return `
@@ -541,7 +611,7 @@ window.MX.AccountsTab = (function () {
           <td>${questProgHtml}${clanPill}</td>
           <td class="${prxCls}"><span class="cell-trunc cell-proxy" title="${esc(dispProxyRaw)}">${esc(dispProxyShort)}</span></td>
           <td data-xray="${esc(a.id)}" style="cursor:pointer;" title="${esc(xTitle)}">
-            <div>${fsmBadge(rt, a)}${expBadge}${ramBadge}</div>
+            <div>${fsmBadge(rt, a)}${expBadge}${ramBadge}${charmBadge}${skLearnBadge}</div>
             <span class="small-sub cell-trunc cell-status" title="${esc(dispStatus)}">${esc(dispStatus)}</span>
           </td>
           <td class="col-actions">
@@ -852,7 +922,7 @@ window.MX.AccountsTab = (function () {
   function openBulkAddModal() {
     const st = window.MX.state;
     const defSv = st.servers[0]?.id || 'sv1';
-    const defProf = st.profiles[0]?.id || 'prof_moc1_karin';
+    const defProf = st.profiles[0]?.id || 'prof_moc2_clan';
     const privOn = window.MX.privacy.isOn();
     const body = `
       <div class="field">
@@ -1135,6 +1205,8 @@ window.MX.AccountsTab = (function () {
           <div class="small-sub"><b>Mục tiêu:</b> ${esc(priv.maskText(rt.target_mob || 'Đang di chuyển / đối thoại...'))}</div>
           <div class="small-sub"><b>Nhịp đánh:</b> <b class="text-green">${rt.hits_per_min || 0} nhịp/phút</b> · Chiêu: ${esc(rt.active_skill || '—')}</div>
           <div class="small-sub"><b>Tài sản:</b> 🪙${fmtShort(rt.gold || 0)} · 💎${rt.gem || 0}/${rt.gem_lock || 0} · Túi ${rt.bag_used || 0}/${rt.bag_max || 0}</div>
+          <div class="small-sub"><b>Bùa đang bật:</b> ${fmtCharmSummary(rt, a) ? `<span style="color:#d8b4fe;font-weight:700;">🔮 ${esc(fmtCharmSummary(rt, a))}</span>` : '<span class="text-dim">Chưa có / chưa đọc shop</span>'}</div>
+          <div class="small-sub"><b>Học kỹ năng:</b> ${(() => { const s = fmtSkillLearnInfo(rt, a); return s ? `<span style="color:${s.ready ? '#6ee7b7' : '#7dd3fc'};font-weight:700;">📚 ${esc(s.text)}</span>` : '<span class="text-dim">Không có skill đang hẹn giờ</span>'; })()}</div>
         </div>
       </div>
       <div style="font-weight:700;color:#cbd5e1;margin-bottom:6px;">📜 25 Bước Nhiệm Vụ &amp; Hoạt Động Gần Nhất (Live)</div>

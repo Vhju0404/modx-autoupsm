@@ -29,14 +29,15 @@ namespace ModKit
         public const int WireframeTopSurfaceColor = 0x38BDF8;
 
         public static bool IsBlackout => Mode == EcoMode.Blackout;
-        public static bool UseWireframeTiles => Mode == EcoMode.Grid;
+        public static bool UseWireframeTiles => Mode == EcoMode.Lite || Mode == EcoMode.Grid;
         public static bool DrawSkillEffects => Mode == EcoMode.Full;
-        public static bool DrawBgItems => Mode <= EcoMode.Lite;
+        public static bool DrawBgItems => Mode == EcoMode.Full;
         public static bool DrawOtherCharacters => ShowCharsOverride && Mode == EcoMode.Full;
         public static bool ShowSelfChar => ShowCharsOverride;
         public static bool DrawMobs => ShowMobsOverride && Mode <= EcoMode.Grid;
         public static bool DrawNpcs => Mode <= EcoMode.Grid;
-        public static bool DrawParallaxBackground => ShowParallaxBg && Mode <= EcoMode.Lite;
+        public static bool DrawParallaxBackground => ShowParallaxBg && Mode == EcoMode.Full;
+        public static bool DrawWorldChat => Mode == EcoMode.Full;
         public static bool AllowAudio => !MuteAudio && Mode == EcoMode.Full;
 
         public static void Apply(EcoMode mode)
@@ -49,7 +50,7 @@ namespace ModKit
                 ModConfig.LowGraphic = true;
                 GameCanvas.lowGraphic = true;
                 try { Sound.stopAllz(); } catch { }
-                if (mode >= EcoMode.Grid)
+                if (mode >= EcoMode.Lite)
                 {
                     try { TileMap.freeTilemap(); } catch { }
                 }
@@ -58,7 +59,7 @@ namespace ModKit
             {
                 GameCanvas.lowGraphic = ModConfig.LowGraphic;
             }
-            if (prev >= EcoMode.Grid && mode <= EcoMode.Lite)
+            if (prev >= EcoMode.Lite && mode == EcoMode.Full)
             {
                 TileMap.lastTileID = -1;
                 TileMap.lastBgID = -1;

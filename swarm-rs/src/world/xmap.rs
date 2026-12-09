@@ -32,12 +32,22 @@ pub struct Navigator {
     pub last_progress_x: i16,
     pub last_progress_y: i16,
     pub drop_nudge_dir: i8,
+    pub same_map_travel_id: Option<u16>,
+    pub same_map_travel_since_ms: i64,
     pub penalties: HashMap<(u16, u16), i64>,
 }
 
 impl Navigator {
     pub fn is_busy(&self) -> bool {
         self.target_map.is_some()
+    }
+
+    pub fn get_stuck_travel_sec(&self, cur_map: u16, now_ms: i64) -> i32 {
+        if self.is_busy() && self.same_map_travel_id == Some(cur_map) && self.same_map_travel_since_ms > 0 {
+            ((now_ms - self.same_map_travel_since_ms).max(0) / 1000) as i32
+        } else {
+            0
+        }
     }
 
     pub fn current_step_to_map(&self) -> Option<u16> {
@@ -88,7 +98,10 @@ impl Navigator {
         self.rp_probed = false;
         self.last_progress_ms = now_ms;
         self.drop_nudge_dir = 0;
+        self.same_map_travel_id = Some(map_id);
+        self.same_map_travel_since_ms = if self.is_busy() { now_ms } else { 0 };
         if self.target_map == Some(map_id) {
+            self.same_map_travel_since_ms = 0;
             self.cancel();
             return;
         }
@@ -128,8 +141,13 @@ impl Navigator {
             None => return out,
         };
         if st.map_id == goal {
+            self.same_map_travel_since_ms = 0;
             self.cancel();
             return out;
+        }
+        if self.same_map_travel_id != Some(st.map_id) || self.same_map_travel_since_ms == 0 {
+            self.same_map_travel_id = Some(st.map_id);
+            self.same_map_travel_since_ms = now_ms;
         }
         if st.is_loading_map || st.is_die || now_ms - st.map_entered_ms < 550 {
             return out;
@@ -176,7 +194,7 @@ impl Navigator {
         if st.reset_point_count >= 10 && edge.kind == EdgeKind::Portal {
             st.reset_point_count = 0;
             self.rp_probed = false;
-            self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
+            self.portal_probe_mode = (self.portal_probe_mode + 1) % 4;
             if !sole_exit {
                 self.penalties.insert((edge.from_map, edge.to_map), now_ms + 30_000);
                 self.route.clear();
@@ -190,7 +208,7 @@ impl Navigator {
         }
         if st.reset_point_count >= 4 && edge.kind == EdgeKind::Portal && !self.rp_probed {
             self.rp_probed = true;
-            self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
+            self.portal_probe_mode = (self.portal_probe_mode + 1) % 4;
         }
 
         let map_w = st.map_grid.as_ref().map(|g| g.pxw() as i64).unwrap_or(1200);
@@ -220,13 +238,13 @@ impl Navigator {
             }
 
             if self.step_stalls == 1 && edge.kind == EdgeKind::Portal {
-                self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
+                self.portal_probe_mode = (self.portal_probe_mode + 1) % 4;
                 let away_x = if st.cx > 140 { st.cx - 84 } else { st.cx + 84 };
                 teleport_to_capped(st, away_x, st.cy, true, 84, &mut out);
                 return out;
             }
             if self.step_stalls >= 2 {
-                self.portal_probe_mode = (self.portal_probe_mode + 1) % 3;
+                self.portal_probe_mode = (self.portal_probe_mode + 1) % 4;
                 if edge.kind == EdgeKind::Portal
                     && !is_offline_map(st.map_id)
                     && self.zone_resync_count < 1
@@ -339,7 +357,8 @@ impl Navigator {
         }
 
         let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
-        if !inside_before {
+        let aligned = inside_before && (self.portal_probe_mode == 0 || ((st.cx - tx).abs() <= 6 && (st.cy - ty).abs() <= 12));
+        if !aligned {
             if now_ms - self.last_move_ms < 155 {
                 return;
             }
@@ -690,6 +709,7 @@ pub fn compute_portal_target(
         match probe_mode {
             1 => min_x.clamp(safe_lo_x, safe_hi_x),
             2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
+            3 => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
             _ => (min_x + 4).clamp(safe_lo_x, safe_hi_x),
         }
     } else {
@@ -725,13 +745,14 @@ pub fn compute_portal_target(
                 (eff_max_y - 2).clamp(min_y, eff_max_y)
             }
         }
-        _ => {
+        2 => {
             if eff_max_y > min_y + 4 {
                 (min_y + 2).clamp(min_y, eff_max_y)
             } else {
                 max_y
             }
         }
+        _ => if floor_inside { floor_y } else { max_y },
     };
     (tx, ty)
 }

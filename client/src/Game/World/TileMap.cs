@@ -827,12 +827,52 @@ public class TileMap
 		if (!mapTemplateCache.TryGetValue(mapId, out var entry) || entry.data == null) return false;
 		tmw = entry.w;
 		tmh = entry.h;
+		pxw = tmw * size;
+		pxh = tmh * size;
 		maps = (int[])entry.data.Clone();
 		types = new int[maps.Length];
 		return true;
 	}
 
+	public static void InvalidateMapTemplateCache(int mapId) => mapTemplateCache.Remove(mapId);
+
 	public static void ClearMapTemplateCache() => mapTemplateCache.Clear();
+
+	public static bool IsMapTemplateTooSmall(int w, int h, int maxReqX, int maxReqY)
+		=> w <= 0 || h <= 0 || maxReqX > w * size || maxReqY > h * size;
+
+	public static bool ExpandGridToFit(int maxReqX, int maxReqY)
+	{
+		if (!IsMapTemplateTooSmall(tmw, tmh, maxReqX, maxReqY)) return false;
+		int oldW = tmw;
+		int oldH = tmh;
+		int[] oldMaps = maps;
+		int needW = System.Math.Clamp(System.Math.Max(oldW, (maxReqX + size - 1) / size), 1, 512);
+		int needH = System.Math.Clamp(System.Math.Max(oldH, (maxReqY + size - 1) / size), 1, 256);
+		int[] nextMaps = new int[needW * needH];
+		if (oldMaps != null && oldW > 0 && oldH > 0)
+		{
+			int copyH = System.Math.Min(oldH, needH);
+			int copyW = System.Math.Min(oldW, needW);
+			for (int y = 0; y < copyH; y++)
+			{
+				int oldRow = y * oldW;
+				int newRow = y * needW;
+				int lastTile = oldRow + copyW - 1 < oldMaps.Length ? oldMaps[oldRow + copyW - 1] : 0;
+				for (int x = 0; x < needW; x++)
+				{
+					nextMaps[newRow + x] = (x < copyW && oldRow + x < oldMaps.Length) ? oldMaps[oldRow + x] : lastTile;
+				}
+			}
+		}
+		tmw = needW;
+		tmh = needH;
+		pxw = tmw * size;
+		pxh = tmh * size;
+		maps = nextMaps;
+		types = new int[nextMaps.Length];
+		return true;
+	}
 
 	public static void loadMapFromResource(int mapID)
 	{
@@ -843,6 +883,8 @@ public class TileMap
 		}
 		tmw = (ushort)dataInputStream.read();
 		tmh = (ushort)dataInputStream.read();
+		pxw = tmw * size;
+		pxh = tmh * size;
 		maps = new int[dataInputStream.available()];
 		for (int i = 0; i < tmw * tmh; i++)
 		{

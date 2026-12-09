@@ -38,6 +38,7 @@ fn mk_world_with_meta() -> Arc<SharedWorld> {
             SkillMeta {
                 skill_id: 100,
                 template_id: 0,
+                point: 1,
                 name: "Đấm Dragon".into(),
                 skill_type: 1,
                 mana_use_type: 0,
@@ -209,17 +210,24 @@ fn quest_combat_runs_zone_switch_and_no_exp_restart_and_single_mob_skip() {
     ];
     st.zones_updated_ms = 5_000;
 
-    // 13 whiff hits on the ONLY matching quest mob -> immediate SwitchZone pending
+    // Repeated whiff hits on the ONLY matching quest mob -> escalates to SwitchZone & executes cmd=21 -> zone 3 during quest!
+    let mut switched_to_z3 = false;
     for i in 0..13 {
-        let _ = fsm.tick(&mut st, &graph, &world, 5_000 + i * 450);
+        let t = 5_000 + i * 450;
+        let (p, _) = fsm.tick(&mut st, &graph, &world, t);
+        if p.iter().any(|pkt| pkt.cmd == 21 && pkt.data == vec![3]) {
+            switched_to_z3 = true;
+            break;
+        }
     }
-    assert_eq!(fsm.combat.pending_zone, Some(-1), "single-mob SkipMob must escalate to SwitchZone");
-
-    // Next tick during quest MUST execute process_zone_switch (cmd=21 -> zone 3) instead of returning early!
-    st.zones_updated_ms = 12_000;
-    let (pkts, _) = fsm.tick(&mut st, &graph, &world, 12_500);
-    assert_eq!(fsm.fsm_state, "ZONE");
-    assert!(pkts.iter().any(|p| p.cmd == 21 && p.data == vec![3]), "must switch to empty zone 3 during quest");
+    if !switched_to_z3 {
+        assert_eq!(fsm.combat.pending_zone, Some(-1), "single-mob SkipMob must escalate to SwitchZone");
+        st.zones_updated_ms = 12_000;
+        let (pkts, _) = fsm.tick(&mut st, &graph, &world, 12_500);
+        assert_eq!(fsm.fsm_state, "ZONE");
+        switched_to_z3 = pkts.iter().any(|p| p.cmd == 21 && p.data == vec![3]);
+    }
+    assert!(switched_to_z3, "must switch to empty zone 3 during quest");
 
     // If no EXP for >= 180s during quest combat, must emit StuckRestart
     let (_pkts2, evs) = fsm.tick(&mut st, &graph, &world, 250_000);
@@ -244,6 +252,8 @@ fn two_step_shop_sell_opens_npc_quotes_and_confirms_cmd7() {
     st.cx = 300;
     st.cy = 336;
     st.npcs.push(NpcState { template_id: 7, status: 1, x: 310, y: 336 });
+    // Equip stronger armor in body[0] so bag trash armor is truly weaker trash (not an upgrade!)
+    st.body = vec![Some(ItemSlot { template_id: 1, quantity: 1, index_ui: 0, options: vec![ItemOption { id: 47, param: 50 }] })];
     // Fill all 20 bag slots with trash armor (type 0)
     st.bag = (0..20)
         .map(|i| {
@@ -369,6 +379,7 @@ fn karin_tower_overhead_climb_and_boss_type_pk_sub35() {
         name: "Thần Mèo Karin".into(),
         gender: 0,
         type_pk: 0,
+        c_flag: 0,
         hp: 1500,
         max_hp: 1500,
         x: 260,
@@ -506,7 +517,7 @@ fn rx_neg53_parses_members_trailing_join_requests_and_leader_stays_isolated() {
     // Leader FSM tick must ONLY accept join request (-49, action=0), NEVER attack/move/up-potential
     let mut fsm = BotFsm::new(FarmProfile::default());
     fsm.clan.configure("clan_leader", 0, "", "");
-    fsm.clan.apply_leader_config(false, vec!["CloneZin01".into()]);
+    fsm.clan.apply_leader_config(false, vec!["CloneZin01".into()], false);
     let (pkts, evs) = fsm.tick(&mut st, &graph, &world, 2000);
     assert_eq!(fsm.fsm_state, "CLAN_LEADER");
     assert_eq!(pkts.len(), 1);
@@ -552,6 +563,7 @@ fn combat_server_cooldown_lock_until_dead_aoe_and_parallel_loot() {
             SkillMeta {
                 skill_id: 200,
                 template_id: 1,
+                point: 1,
                 name: "Kamejoko".into(),
                 skill_type: 1,
                 mana_use_type: 0,
@@ -658,20 +670,20 @@ fn tdlt_auto_use_stand_still_and_auto_flag_pk() {
     st.can_auto_play = true;
     st.c_flag = 8;
 
-    // Punch (rx=44, ry=38) vs mob 180px away: MUST NOT punch air standing still -> 1-packet InstantBlinkTo + attack same tick!
+    // Default tele_to_mob_tdlt=false: TĐLT stands still in 1 spot firing across the map (0 teleports)!
+    let pos_before = (st.cx, st.cy);
     let (pkts2, _) = fsm.tick(&mut st, &graph, &world, 5500);
-    let blink_moves = pkts2.iter().filter(|p| p.cmd == -7).count();
-    assert_eq!(blink_moves, 1, "TDLT melee out-of-range must 1-packet InstantBlinkTo mob center");
-    assert_eq!((st.cx, st.cy), (280, 220), "InstantBlinkTo must land directly on mob anchor");
-    assert!(pkts2.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT must blink & attack mob in the same tick");
+    assert_eq!(pkts2.iter().filter(|p| p.cmd == -7).count(), 0, "TDLT default must stand still with 0 teleports");
+    assert_eq!((st.cx, st.cy), pos_before, "player must stay standing in 1 spot under TDLT");
+    assert!(pkts2.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT stand-still must attack mob across map");
     assert!(!pkts2.iter().any(|p| p.cmd == -103), "must not re-send flag once c_flag == 8");
 
-    // Once already inside punch range (dx=20 <= 44, dy=0 <= 38): stands still with 0 charMove packets!
-    st.mobs[0].x = 300;
-    st.mobs[0].x_first = 300;
-    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 6000);
-    assert!(!pkts3.iter().any(|p| p.cmd == -7), "TDLT within real skill range must stand still");
-    assert!(pkts3.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT within real range must attack directly");
+    // Opt-in tele_to_mob_tdlt=true: 1-packet InstantBlinkTo lands on mob anchor & attacks in same tick!
+    fsm.profile.tele_to_mob_tdlt = true;
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 6100);
+    assert_eq!(pkts3.iter().filter(|p| p.cmd == -7).count(), 1, "tele_to_mob_tdlt=true must 1-packet InstantBlinkTo");
+    assert_eq!((st.cx, st.cy), (280, 220), "InstantBlinkTo must land directly on mob anchor");
+    assert!(pkts3.iter().any(|p| p.cmd == 54 && p.data.contains(&4)), "TDLT blink must attack in same tick");
 }
 
 #[test]
@@ -725,6 +737,7 @@ fn tdlt_auto_buy_uses_village_shop_with_ruby_and_respects_santa_nv11_gate() {
 
     // Step 3: shop opens -> buys TDLT 1 (521) first when bag has 0 TDLT
     st.shop_open = true;
+    st.shop_type = 0;
     let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 47_500);
     assert!(pkts3.iter().any(|p| p.cmd == 6 && p.data == vec![1, 0x02, 0x09]), "must send buyItem(1, 521, 0) via cmd=6");
 }

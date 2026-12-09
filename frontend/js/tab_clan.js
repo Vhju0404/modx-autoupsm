@@ -63,6 +63,7 @@ window.MX.ClanTab = (function () {
           <div class="toolbar-group">
             <button class="btn btn-sky" id="btn-clan-add-leader">👑 Thêm Acc Chủ Bang (CĐ 1)</button>
             <button class="btn btn-secondary" id="btn-clan-add-manual">📝 Thêm List Tên Bang (CĐ 2)</button>
+            <button class="btn btn-secondary" id="btn-clan-gold-mules">💰 Acc Nhả Vàng (<span id="clan-gm-cnt">0</span>)</button>
             <button class="btn btn-secondary" id="btn-clan-cfg">⚙ Cài Đặt</button>
           </div>
         </div>
@@ -114,7 +115,8 @@ window.MX.ClanTab = (function () {
     document.getElementById('btn-clan-replenish').onclick = openReplenishModal;
     document.getElementById('btn-clan-add-leader').onclick = openImportLeaderModal;
     document.getElementById('btn-clan-add-manual').onclick = openImportManualModal;
-    document.getElementById('btn-clan-cfg').onclick = openConfigModal;
+    document.getElementById('btn-clan-gold-mules').onclick = () => window.MX.ClanModals.openGoldMuleModal();
+    document.getElementById('btn-clan-cfg').onclick = () => window.MX.ClanModals.openConfigModal();
 
     document.getElementById('clan-chk-all').onchange = (e) => {
       const rows = window.MX.state.clan_rows || [];
@@ -184,8 +186,13 @@ window.MX.ClanTab = (function () {
 
     const stEl = document.getElementById('clan-kpi-state');
     const togBtn = document.getElementById('btn-clan-toggle');
+    const gmCntEl = document.getElementById('clan-gm-cnt');
+    if (gmCntEl) gmCntEl.textContent = String((window.MX.state.gold_mules || []).length);
+    const acLabel = cfg.auto_create_mode === 'gold_mule'
+      ? ' · Tự Tạo: Nhả Vàng'
+      : (cfg.auto_create_mode === 'daily_quest' ? ' · Tự Tạo: Bò Mộng' : '');
     if (stEl) {
-      stEl.textContent = cfg.enabled ? '🟢 ĐANG CHẠY' : '● ĐANG TẮT';
+      stEl.textContent = (cfg.enabled ? '🟢 ĐANG CHẠY' : '● ĐANG TẮT') + acLabel;
       stEl.className = 'kpi-val ' + (cfg.enabled ? 'text-green' : 'text-dim');
     }
     if (togBtn) {
@@ -215,11 +222,13 @@ window.MX.ClanTab = (function () {
       const checked = ui.selected.has(c.id);
       const modeBadge = c.mode === 'leader_acc'
         ? `<span class="badge b-quest">👑 Chủ Bang</span>`
-        : `<span class="badge b-tag">📝 Tên Bang</span>`;
+        : (c.mode === 'auto_created'
+          ? `<span class="badge b-done">✨ Tự Tạo SLL</span>`
+          : `<span class="badge b-tag">📝 Tên Bang</span>`);
       const clanDisp = c.clan_name
         ? `<b>${esc(priv.isOn() ? 'Bang •••' : c.clan_name)}</b>${c.clan_id > 0 ? `<span class="small-sub text-dim">ID: ${c.clan_id}</span>` : ''}`
         : `<span class="text-dim">(Chờ dò tên bang...)</span>`;
-      const ldrDisp = c.mode === 'leader_acc'
+      const ldrDisp = (c.mode === 'leader_acc' || c.mode === 'auto_created')
         ? `<div><b>${esc(priv.isOn() ? 'Leader •••' : (c.leader_username || '—'))}</b> ${r.leader_running ? '<span class="badge b-farm" style="font-size:9.5px;">ON</span>' : '<span class="badge b-idle" style="font-size:9.5px;">OFF</span>'}</div>
            <span class="small-sub text-dim">${esc(priv.maskText(r.leader_status || c.leader_char_name || 'Đang nghỉ tiết kiệm RAM'))}</span>`
         : `<span class="text-dim">—</span>`;
@@ -370,59 +379,6 @@ window.MX.ClanTab = (function () {
             });
             window.MX.modal.close();
             window.MX.toast(`⚡ ${res.message}`, 'ok');
-            await window.MX.refreshBootstrap();
-          } catch (e) { window.MX.toast(String(e), 'err'); }
-        },
-      },
-    ]);
-  }
-
-  function openConfigModal() {
-    const cfg = window.MX.state.clan_config || {};
-    const body = `
-      <div class="form-grid">
-        <div class="field">
-          <label>Tổng số acc xin vào / 1 Bang (Quota K)</label>
-          <input type="number" id="ccfg-k" value="${cfg.clones_per_clan || 3}" min="1" max="20" />
-        </div>
-        <div class="field">
-          <label>🛡 Đơn chờ cùng lúc tối đa / 1 Bang (chống nổ)</label>
-          <input type="number" id="ccfg-inflight" value="${cfg.max_inflight_per_clan || 2}" min="1" max="20" />
-        </div>
-        <div class="field">
-          <label>⏱ Giãn nhịp gửi đơn cùng Bang (giây)</label>
-          <input type="number" id="ccfg-stagger" value="${typeof cfg.join_stagger_sec === 'number' ? cfg.join_stagger_sec : 2}" min="0" max="30" />
-        </div>
-        <div class="field">
-          <label>Timeout chờ Chủ Bang duyệt (giây)</label>
-          <input type="number" id="ccfg-timeout" value="${cfg.leader_accept_timeout_sec || 90}" min="20" max="600" />
-        </div>
-      </div>
-      <div class="check-grid" style="margin-top:8px;">
-        <label class="check-row"><input type="checkbox" id="ccfg-ldr-hl" ${cfg.leader_headless !== false ? 'checked' : ''} /> 👻 Mở acc Chủ Bang bằng Rust IOCP ẩn (~50KB RAM, không cửa sổ)</label>
-        <label class="check-row"><input type="checkbox" id="ccfg-ldr-all" ${cfg.leader_accept_all ? 'checked' : ''} /> Duyệt TẤT CẢ đơn xin vào bang (mặc định: chỉ duyệt đúng tên clone của tool)</label>
-        <label class="check-row"><input type="checkbox" id="ccfg-man-wait" ${cfg.manual_wait_accept ? 'checked' : ''} /> Chế độ 2 (List Tên Bang): Chờ vào bang xong mới đổi acc (mặc định: gửi đơn xong đổi acc luôn)</label>
-      </div>
-    `;
-    window.MX.modal.open('⚙ Cài Đặt Dây Chuyền Bang', body, [
-      { label: 'Hủy', cls: 'btn-secondary', onClick: () => window.MX.modal.close() },
-      {
-        label: 'Lưu Cài Đặt',
-        cls: 'btn-primary',
-        onClick: async () => {
-          try {
-            await window.MX.api.SaveClanPipelineConfig({
-              enabled: Boolean(cfg.enabled),
-              clones_per_clan: Math.max(1, Math.min(20, parseInt(document.getElementById('ccfg-k').value, 10) || 3)),
-              max_inflight_per_clan: Math.max(1, Math.min(20, parseInt(document.getElementById('ccfg-inflight').value, 10) || 2)),
-              join_stagger_sec: Math.max(0, Math.min(30, parseInt(document.getElementById('ccfg-stagger').value, 10) || 0)),
-              leader_headless: document.getElementById('ccfg-ldr-hl').checked,
-              leader_accept_all: document.getElementById('ccfg-ldr-all').checked,
-              manual_wait_accept: document.getElementById('ccfg-man-wait').checked,
-              leader_accept_timeout_sec: Math.max(20, parseInt(document.getElementById('ccfg-timeout').value, 10) || 90),
-            });
-            window.MX.modal.close();
-            window.MX.toast('✅ Đã lưu & đồng bộ cài đặt Dây Chuyền Bang!', 'ok');
             await window.MX.refreshBootstrap();
           } catch (e) { window.MX.toast(String(e), 'err'); }
         },

@@ -16,6 +16,8 @@ public class ItemTime
 
 	private string text;
 
+	public string Text => text;
+
 	private bool isPaint_coolDownBar;
 
 	public int time;

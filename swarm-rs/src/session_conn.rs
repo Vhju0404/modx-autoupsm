@@ -259,7 +259,18 @@ pub async fn apply_server_cmd(
         "resume" => fsm.paused = false,
         "profile_update" => {
             if let Ok(p) = serde_json::from_value::<FarmProfile>(cmd.data) {
+                let prev_en = fsm.profile.group_farm_target_power_enabled && fsm.profile.group_farm_target_power > 0;
+                let prev_pow = fsm.profile.group_farm_target_power;
                 fsm.profile = p;
+                fsm.charm.on_profile_changed(&fsm.profile);
+                fsm.shop_gear.on_profile_changed(&fsm.profile);
+                let next_en = fsm.profile.group_farm_target_power_enabled && fsm.profile.group_farm_target_power > 0;
+                let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
+                    || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
+                    || fsm.charm.buy_active || fsm.skill_learn.active_session || fsm.shop_gear.active_session || fsm.survival.need_home_recovery;
+                if next_en && (!prev_en || fsm.profile.group_farm_target_power > prev_pow) && !svc_busy {
+                    fsm.nav.cancel();
+                }
                 fsm.milestone_sent = false;
             }
         }
@@ -293,6 +304,7 @@ pub async fn apply_server_cmd(
             let cname = cmd.data.get("clan_name").and_then(|v| v.as_str()).unwrap_or("");
             let mode = cmd.data.get("mode").and_then(|v| v.as_str()).unwrap_or("");
             fsm.clan.apply_assign(cid, cname, mode);
+            fsm.nav.cancel();
             fsm.milestone_sent = false;
         }
         "clan_pipeline_sync" => {
@@ -314,7 +326,134 @@ pub async fn apply_server_cmd(
                         .collect()
                 })
                 .unwrap_or_default();
-            fsm.clan.apply_leader_config(accept_all, allowed);
+            let promote = cmd.data.get("promote").and_then(|v| v.as_bool()).unwrap_or(false);
+            fsm.clan.apply_leader_config(accept_all, allowed, promote);
+        }
+        "clan_create_assign" => {
+            let method = cmd.data.get("method").and_then(|v| v.as_str()).unwrap_or("gold_mule");
+            let gold_need = cmd.data.get("gold_need").and_then(|v| v.as_i64()).unwrap_or(10_000);
+            let prefix = cmd.data.get("name_prefix").and_then(|v| v.as_str()).unwrap_or("");
+            let sll = cmd.data.get("sll_pipeline").and_then(|v| v.as_bool()).unwrap_or(true);
+            let squad_leader = cmd.data.get("squad_leader").and_then(|v| v.as_bool()).unwrap_or(false);
+            let d_lvl = cmd.data.get("daily_level").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let d_mob = cmd.data.get("daily_do_mob").and_then(|v| v.as_bool()).unwrap_or(true);
+            let d_gold = cmd.data.get("daily_do_gold").and_then(|v| v.as_bool()).unwrap_or(false);
+            let d_kill = cmd.data.get("daily_do_kill").and_then(|v| v.as_bool()).unwrap_or(true);
+            let d_thief = cmd.data.get("daily_do_thief").and_then(|v| v.as_bool()).unwrap_or(false);
+            fsm.clan_create.apply_create_assign(method, gold_need, prefix, sll, squad_leader, d_lvl, d_mob, d_gold, d_kill, d_thief);
+            fsm.nav.cancel();
+            fsm.milestone_sent = false;
+        }
+        "clan_create_clear" => {
+            fsm.clan_create.clear_create_assign();
+        }
+        "clan_leader_release" => {
+            fsm.clan.release_auto_leader();
+            fsm.milestone_sent = false;
+        }
+        "gold_pump_assign" => {
+            fsm.nav.cancel();
+            let role = cmd.data.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let spot_map = cmd.data.get("spot_map").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let spot_zone = cmd.data.get("spot_zone").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
+            if role == "mule" {
+                let rec_id = cmd.data.get("receiver_id").and_then(|v| v.as_str()).unwrap_or("");
+                let rec_char = cmd.data.get("receiver_char").and_then(|v| v.as_str()).unwrap_or("");
+                let allowed: Vec<String> = cmd
+                    .data
+                    .get("allowed_chars")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                fsm.clan_create.apply_gold_pump_assign_mule(rec_id, rec_char, spot_map, spot_zone, allowed);
+            } else {
+                let gold_need = cmd.data.get("gold_need").and_then(|v| v.as_i64()).unwrap_or(10_000);
+                fsm.clan_create.apply_gold_pump_assign_receiver(spot_map, spot_zone, gold_need);
+            }
+        }
+        "gold_receiver_ready" => {
+            let rec_id = cmd.data.get("receiver_id").and_then(|v| v.as_str()).unwrap_or("");
+            let rec_char = cmd.data.get("receiver_char").and_then(|v| v.as_str()).unwrap_or("");
+            fsm.clan_create.apply_gold_receiver_ready(rec_id, rec_char);
+        }
+        "gold_pump_dropped" => {
+            let spot_map = cmd.data.get("spot_map").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let spot_zone = cmd.data.get("spot_zone").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
+            let dx = cmd.data.get("drop_x").and_then(|v| v.as_i64()).unwrap_or(0) as i16;
+            let dy = cmd.data.get("drop_y").and_then(|v| v.as_i64()).unwrap_or(0) as i16;
+            fsm.clan_create.apply_gold_pump_dropped(spot_map, spot_zone, dx, dy);
+        }
+        "gold_pump_ack" => {
+            fsm.clan_create.apply_gold_pump_ack();
+        }
+        "pvp_sparring_assign" => {
+            fsm.nav.cancel();
+            let role = cmd.data.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let map_id = cmd.data.get("map_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let zone_id = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
+            let targets: Vec<String> = cmd
+                .data
+                .get("target_chars")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            fsm.daily.apply_pvp_sparring(role, map_id, zone_id, targets);
+        }
+        "pvp_sparring_clear" => {
+            fsm.daily.clear_pvp_sparring();
+        }
+        "challenge_assign" => {
+            let role = cmd.data.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let map_id = cmd.data.get("map_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let zone_id = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
+            let no_bean = cmd.data.get("no_home_bean").and_then(|v| v.as_bool()).unwrap_or(true);
+            let targets: Vec<String> = cmd
+                .data
+                .get("target_chars")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            fsm.challenge.apply_assign(role, map_id, zone_id, targets, no_bean, &mut fsm.nav);
+        }
+        "challenge_clear" => {
+            fsm.challenge.clear();
+        }
+        "charm_sync" => {
+            if let Some(obj) = cmd.data.get("expiries").and_then(|v| v.as_object()) {
+                let mut map = std::collections::HashMap::new();
+                for (k, v) in obj {
+                    if let (Ok(cid), Some(exp)) = (k.parse::<i32>(), v.as_i64()) {
+                        map.insert(cid, exp);
+                    }
+                }
+                fsm.charm.apply_synced_expiries(&map, crate::bot::charm::now_unix_ms());
+            }
+        }
+        "skill_learn_sync" => {
+            let ready = cmd.data.get("ready_at").and_then(|v| v.as_i64()).unwrap_or(0);
+            let label = cmd.data.get("label").and_then(|v| v.as_str()).unwrap_or("");
+            let mmap = cmd.data.get("master_map").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let mnpc = cmd.data.get("master_npc").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            fsm.skill_learn.apply_synced_learn_state(ready, label, mmap, mnpc);
+        }
+        "group_farm_sync" => {
+            let prev_hold = fsm.group_drop.hold_quest;
+            let enabled = cmd.data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let map_id = cmd.data.get("map_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+            let zone_id = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
+            let zone_pinned = cmd.data.get("zone_pinned").and_then(|v| v.as_bool()).unwrap_or(false);
+            let sat_turn = cmd.data.get("sat_turn").and_then(|v| v.as_bool()).unwrap_or(false);
+            let sat_item_id = cmd.data.get("sat_item_id").and_then(|v| v.as_i64()).unwrap_or(343) as i32;
+            let sat_target = cmd.data.get("sat_target").and_then(|v| v.as_i64()).unwrap_or(3) as i32;
+            let hold_quest = cmd.data.get("hold_quest").and_then(|v| v.as_bool()).unwrap_or(false);
+            fsm.group_drop
+                .apply_group_farm_sync(enabled, map_id, zone_id, sat_turn, sat_item_id, sat_target, hold_quest, zone_pinned);
+            let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
+                || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
+                || fsm.charm.buy_active || fsm.skill_learn.active_session || fsm.shop_gear.active_session || fsm.survival.need_home_recovery;
+            if !prev_hold && fsm.group_drop.hold_quest && !svc_busy {
+                fsm.nav.cancel();
+            }
         }
         "switch_zone" => {
             let z = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
