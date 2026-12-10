@@ -122,9 +122,10 @@ fn v258_no_1hp_pre_reply_abandon_and_sweeps_wounded_mobs_first() {
     assert_eq!(mob_priority_tier(500, 500), 2);
     assert_eq!(estimate_conservative_hit_damage(200, 100), 110);
 
-    // v260 true TĐLT stand-still: stands still in 1 spot firing across whole map when !tele_to_mob_tdlt && mob != 0 && whiff < 8
+    // v260 true TĐLT stand-still: stands still in 1 spot firing across whole map when !tele_to_mob_tdlt && mob != 0 && whiff < 6 (matches HitWatchdog::RESYNC_WHIFF)
     assert!(can_tdlt_stand_still(true, false, 10, 0, 150, 48, 186, 84));
-    assert!(can_tdlt_stand_still(true, false, 10, 4, 480, 120, 52, 42));
+    assert!(can_tdlt_stand_still(true, false, 10, 5, 480, 120, 52, 42));
+    assert!(!can_tdlt_stand_still(true, false, 10, 6, 480, 120, 52, 42));
     assert!(!can_tdlt_stand_still(true, true, 10, 0, 40, 0, 52, 42));
     assert!(!can_tdlt_stand_still(true, false, 0, 0, 40, 0, 52, 42));
     assert!(!can_tdlt_stand_still(true, false, 10, 8, 40, 0, 52, 42));
@@ -596,8 +597,8 @@ fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
     assert_eq!(classify_loot_priority(false, true, true, &drop_ids, &pick_ids, 225, 14, 10), 0);
     assert!(is_loot_owner_accessible(0, 10, 0));
     assert!(!is_loot_owner_accessible(-2, 10, 60_000));
-    assert!(!is_loot_owner_accessible(99, 10, 5_000));
-    assert!(is_loot_owner_accessible(99, 10, 35_000));
+    assert!(!is_loot_owner_accessible(99, 10, 35_000));
+    assert!(is_loot_owner_accessible(99, 10, 46_000));
 
     let world = SharedWorld::load(std::path::Path::new("nonexistent"));
     let mut prof = FarmProfile::default();
@@ -620,21 +621,27 @@ fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
     let mut combat = CombatEngine::default();
     let quest = QuestEngine::default();
     let mut out = Vec::new();
-    // Try 1 & 2 under TĐLT: stand-still remote vacuum (zero teleport, identical to UpSmPro!)
+    // Without Bùa Thu Hút: even under TĐLT, Tick 1 blinks into close range ONLY (zero pick_item in same tick),
+    // Tick 2 (>= 220ms after long cross-map blink so RESET_POINT RTT settles first) sends pick_item ONLY!
     combat.tick_combat(&mut st, &prof, &quest, &world, 10_000, None, &mut out);
-    assert_eq!(st.cx, 1135, "TDLT try 1 must vacuum standing still without teleporting");
-    assert!(out.iter().any(|p| p.cmd == -20), "must send pick_item immediately standing still");
+    assert_eq!(st.cx, 550, "Tick 1 must blink to gold rest X without Bùa Thu Hút");
+    assert_eq!(st.cy, 360, "Tick 1 must blink to gold rest Y");
+    assert!(out.iter().any(|p| p.cmd == -7), "Tick 1 must send char_move");
+    assert!(!out.iter().any(|p| p.cmd == -20), "Tick 1 must NEVER combine char_move + pick_item in same tick");
     out.clear();
-    combat.tick_combat(&mut st, &prof, &quest, &world, 10_500, None, &mut out);
-    assert_eq!(st.cx, 1135, "TDLT try 2 must still vacuum standing still");
-    assert!(out.iter().any(|p| p.cmd == -20));
+    combat.tick_combat(&mut st, &prof, &quest, &world, 10_250, None, &mut out);
+    assert!(out.iter().any(|p| p.cmd == -20), "Tick 2 in close range must send pick_item");
+    assert!(!out.iter().any(|p| p.cmd == 54), "Tick 2 picking must NOT attack in same tick");
+    // With Bùa Thu Hút active: picks directly from distance on Tick 1 without moving!
     out.clear();
-    // Try 3 if server rejected remote pick: auto-blink fallback into range + pick_item!
+    st.cx = 1135;
+    st.cy = 248;
+    st.items[0].item_map_id = 502;
+    combat.loot.clear();
+    combat.has_thu_hut_active = true;
     combat.tick_combat(&mut st, &prof, &quest, &world, 11_000, None, &mut out);
-    assert_eq!(st.cx, 550);
-    assert_eq!(st.cy, 360);
-    assert!(out.iter().any(|p| p.cmd == -7), "try 3 fallback must blink into range");
-    assert!(out.iter().any(|p| p.cmd == -20), "must send pick_item once blinked in range");
+    assert_eq!(st.cx, 1135, "With real Bùa Thu Hút, remote pick does not teleport");
+    assert!(out.iter().any(|p| p.cmd == -20), "With real Bùa Thu Hút, sends pick_item remotely");
 
     // NV#12 with 4-member clan (<5) MUST immediately report to Master NPC (no fake >=5 lock!)
     let mut qst = SessionState::default();
@@ -653,8 +660,9 @@ fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
     let mut qeng = QuestEngine::default();
     let mut qsurv = crate::bot::survival::SurvivalEngine::default();
     let mut qnav = crate::world::xmap::Navigator::default();
+    let mut qloot = crate::bot::loot_pick::LootPickState::default();
     let mut qout = Vec::new();
-    let (q_handled, _, q_label, _) = qeng.run_quest_step(&mut qst, &prof, &world, &mut qsurv, &mut qnav, 12_000, &mut qout);
+    let (q_handled, _, q_label, _) = qeng.run_quest_step(&mut qst, &prof, &world, &mut qsurv, &mut qnav, &mut qloot, 12_000, &mut qout);
     assert!(q_handled && qnav.target_map == Some(20), "NV#12 with 4-member clan must report to Master M20, got {} {:?}", q_label, qnav.target_map);
     assert!(crate::bot::charm::is_charm_shop_matching_duration("1h", 1, 5));
     assert!(!crate::bot::charm::is_charm_shop_matching_duration("1h", 4, 20));

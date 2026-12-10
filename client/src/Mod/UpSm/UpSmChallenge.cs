@@ -21,6 +21,12 @@ namespace Mod.UpSm
         public bool IsActive => Role == "hunter" || Role == "target";
         public bool NoHomeBeanActive => NoHomeBean && IsActive;
 
+        private const long ChallengeZoneSettleMs = 1_800L;
+        private const long ChallengeStandSettleMs = 450L;
+        private const long ChallengePosHeartbeatMs = 4_000L;
+        private const long ChallengeGhostResyncMs = 18_000L;
+        private const long ChallengeGhostBounceMs = 28_000L;
+
         private int assignedMapId = -1;
         private int assignedZoneId = -1;
         private int pickedTargetZone = -1;
@@ -31,9 +37,16 @@ namespace Mod.UpSm
         private long lastReadySentMs;
         private int lastReadyMap = -1;
         private int lastReadyZone = -1;
+        private int observedMapId = -1;
+        private long mapEnteredMs;
         private long lastZoneReqMs;
         private long lastFlagReqMs;
         private long lastMoveMs;
+        private long lastStandMoveMs;
+        private long lastPosHeartbeatMs;
+        private bool standNudgeBit;
+        private long emptyZoneSinceMs;
+        private bool ghostResyncSent;
         private long lastAttackMs;
         private long lastSkillSwitchMs;
         private long deadAtMs;
@@ -45,9 +58,35 @@ namespace Mod.UpSm
         private long lastWhiffHp = -1;
         private int lastWhiffCount = -1;
         private int whiffStreak;
+        private int whiffResyncCycles;
         private bool useAlternateSkill;
         private readonly MyVector emptyVec = new MyVector();
         private readonly MyVector targetVec = new MyVector();
+
+        public static bool ShouldWaitChallengeZoneSettle(long nowMs, long enteredMs)
+            => enteredMs > 0L && (nowMs - enteredMs) < ChallengeZoneSettleMs;
+
+        public static bool IsDummySettledAtStandX(int cx, int standX, long lastStandMoveMs, long nowMs)
+            => System.Math.Abs(cx - standX) <= 48 && (lastStandMoveMs == 0L || (nowMs - lastStandMoveMs) >= ChallengeStandSettleMs);
+
+        /// <summary>0 = wait, 1 = finishLoadMap (18s zp=0), 2 = zone bounce (28s zp=0).</summary>
+        public static int ClassifyChallengeGhostRecovery(long emptySinceMs, bool resyncSent, long nowMs)
+        {
+            if (emptySinceMs <= 0L) return 0;
+            long elapsed = nowMs - emptySinceMs;
+            if (elapsed >= ChallengeGhostBounceMs) return 2;
+            if (!resyncSent && elapsed >= ChallengeGhostResyncMs) return 1;
+            return 0;
+        }
+
+        private void TrackObservedMap(long nowMs)
+        {
+            if (TileMap.mapID != observedMapId)
+            {
+                observedMapId = TileMap.mapID;
+                mapEnteredMs = nowMs;
+            }
+        }
 
         /// <summary>Hàm thuần xác định acc đang ở đúng bước NV #16.0 (Thách đấu thắng 10 người).</summary>
         public static bool IsChallengeQuestStepPure(int taskId, int taskIndex, string subFold)
@@ -152,12 +191,33 @@ namespace Mod.UpSm
                     deadAtMs = 0;
                     lastSentSkillId = -1;
                     lastSkillSwitchMs = 0;
+                    lastStandMoveMs = 0;
+                    lastPosHeartbeatMs = 0;
+                    emptyZoneSinceMs = 0;
+                    ghostResyncSent = false;
                     whiffStreak = 0;
+                    whiffResyncCycles = 0;
                     useAlternateSkill = false;
                     if (MapRouter.Instance.IsBusy) MapRouter.Instance.Cancel();
                 }
             }
             catch { }
+        }
+
+        public static sbyte ComputeChallengeFlagResyncValue(sbyte curFlag)
+            => curFlag != 0 ? curFlag : (sbyte)1;
+
+        public void OnDisconnected()
+        {
+            lastSentSkillId = -1;
+            lastFlagReqMs = 0;
+            lastZoneReqMs = 0;
+            lastMoveMs = 0;
+            lastSkillSwitchMs = 0;
+            whiffStreak = 0;
+            whiffResyncCycles = 0;
+            emptyZoneSinceMs = 0;
+            ghostResyncSent = false;
         }
 
         public void Clear()
@@ -174,6 +234,10 @@ namespace Mod.UpSm
             lastReadyZone = -1;
             lastSentSkillId = -1;
             lastSkillSwitchMs = 0;
+            lastStandMoveMs = 0;
+            lastPosHeartbeatMs = 0;
+            emptyZoneSinceMs = 0;
+            ghostResyncSent = false;
             lastAttackMapId = -1;
             lastAttackZoneId = -1;
             lastReportedCount = -1;
@@ -181,6 +245,7 @@ namespace Mod.UpSm
             lastWhiffHp = -1;
             lastWhiffCount = -1;
             whiffStreak = 0;
+            whiffResyncCycles = 0;
             useAlternateSkill = false;
         }
 
@@ -188,6 +253,7 @@ namespace Mod.UpSm
         public bool TickTarget(Char me, long nowMs, UpSmBridge bridge, Action<string, string> setState)
         {
             if (Role != "target" || me == null) return false;
+            TrackObservedMap(nowMs);
 
             if (GameOps.IsDead)
             {
@@ -235,6 +301,11 @@ namespace Mod.UpSm
 
             if (TileMap.zoneID != effZone)
             {
+                if (ShouldWaitChallengeZoneSettle(nowMs, mapEnteredMs))
+                {
+                    setState?.Invoke("PVP", $"Bia Thách Đấu: ổn định map trước khi sang K{effZone}...");
+                    return true;
+                }
                 if (nowMs - lastZoneReqMs >= 2500L)
                 {
                     lastZoneReqMs = nowMs;
@@ -256,10 +327,36 @@ namespace Mod.UpSm
             }
 
             int standX = System.Math.Clamp(420, 120, System.Math.Max(200, TileMap.pxw - 160));
-            if (System.Math.Abs(me.cx - standX) > 48 && nowMs - lastMoveMs >= 250L)
+            int standY = GameOps.FindFloorY(standX, me.cy);
+            if (System.Math.Abs(me.cx - standX) > 48)
             {
-                lastMoveMs = nowMs;
-                GameOps.MoveToward(standX, GameOps.FindFloorY(standX, me.cy), 160, snapFloor: true);
+                lastStandMoveMs = nowMs;
+                if (nowMs - lastMoveMs >= 220L)
+                {
+                    lastMoveMs = nowMs;
+                    GameOps.MoveToward(standX, standY, 120, snapFloor: true);
+                }
+                setState?.Invoke("PVP", $"Bia Thách Đấu: di chuyển vào vị trí K{TileMap.zoneID}...");
+                return true;
+            }
+            if (!IsDummySettledAtStandX(me.cx, standX, lastStandMoveMs, nowMs))
+            {
+                setState?.Invoke("PVP", $"Bia Thách Đấu: ổn định tọa độ K{TileMap.zoneID}...");
+                return true;
+            }
+            if (lastPosHeartbeatMs == 0L)
+            {
+                lastPosHeartbeatMs = nowMs;
+            }
+            else if (nowMs - lastPosHeartbeatMs >= ChallengePosHeartbeatMs)
+            {
+                lastPosHeartbeatMs = nowMs;
+                standNudgeBit = !standNudgeBit;
+                int hbX = standNudgeBit ? standX + 4 : standX;
+                me.cx = hbX;
+                me.cy = standY;
+                me.cxSend = hbX - 1;
+                Service.gI().charMove();
             }
 
             if (lastReadyMap != TileMap.mapID || lastReadyZone != TileMap.zoneID || nowMs - lastReadySentMs >= 18_000L)
@@ -277,6 +374,7 @@ namespace Mod.UpSm
         public bool TickHunter(Char me, UpSmProfile prof, long nowMs, UpSmBridge bridge, Action<string, string> setState)
         {
             if (me == null || prof == null) return false;
+            TrackObservedMap(nowMs);
             if (Role == "target") return false;
 
             string mode = (prof.ChallengeQuestMode ?? "auto_guest_user").Trim().ToLowerInvariant();
@@ -327,6 +425,11 @@ namespace Mod.UpSm
 
             if (TileMap.zoneID != assignedZoneId)
             {
+                if (ShouldWaitChallengeZoneSettle(nowMs, mapEnteredMs))
+                {
+                    setState?.Invoke("QUEST", $"NV #16 ({cnt}/10): ổn định map trước khi vào K{assignedZoneId}...");
+                    return true;
+                }
                 if (nowMs - lastZoneReqMs >= 2500L)
                 {
                     lastZoneReqMs = nowMs;
@@ -354,11 +457,16 @@ namespace Mod.UpSm
                 lastAttackZoneId = TileMap.zoneID;
                 lastSentSkillId = -1;
                 whiffStreak = 0;
+                whiffResyncCycles = 0;
+                emptyZoneSinceMs = 0;
+                ghostResyncSent = false;
             }
 
             Char victim = FindAssignedTarget(me);
             if (victim != null)
             {
+                emptyZoneSinceMs = 0;
+                ghostResyncSent = false;
                 int floorY = GameOps.FindFloorY(victim.cx, victim.cy);
                 bool needApproach = System.Math.Abs(me.cx - victim.cx) > 24 || System.Math.Abs(me.cy - floorY) > 28;
                 if (needApproach)
@@ -380,12 +488,29 @@ namespace Mod.UpSm
                             if (++whiffStreak >= 2)
                             {
                                 whiffStreak = 0;
+                                whiffResyncCycles++;
                                 useAlternateSkill = !useAlternateSkill;
                                 lastSentSkillId = -1;
                                 sk = PickChallengeAttackSkill(me, useAlternateSkill) ?? sk;
-                                me.cxSend = me.cx > 2 ? me.cx - 1 : me.cx + 1;
-                                GameOps.MoveToward(victim.cx, floorY, 120, snapFloor: true, exact: true);
-                                Service.gI().charMove();
+                                if (whiffResyncCycles >= 2)
+                                {
+                                    whiffResyncCycles = 0;
+                                    int standX = System.Math.Clamp(420, 120, System.Math.Max(200, TileMap.pxw - 160));
+                                    if (System.Math.Abs(me.cx - standX) > 36)
+                                        GameOps.MoveToward(standX, GameOps.FindFloorY(standX, me.cy), 120, snapFloor: true, exact: true);
+                                    if (nowMs - lastFlagReqMs >= 2500L)
+                                    {
+                                        lastFlagReqMs = nowMs;
+                                        Service.gI().getFlag(1, ComputeChallengeFlagResyncValue(me.cFlag));
+                                    }
+                                    Service.gI().finishLoadMap();
+                                }
+                                else
+                                {
+                                    me.cxSend = me.cx > 2 ? me.cx - 1 : me.cx + 1;
+                                    GameOps.MoveToward(victim.cx, floorY, 120, snapFloor: true, exact: true);
+                                    Service.gI().charMove();
+                                }
                             }
                         }
                         else
@@ -394,6 +519,7 @@ namespace Mod.UpSm
                             lastWhiffHp = victim.cHP;
                             lastWhiffCount = cnt;
                             whiffStreak = 0;
+                            whiffResyncCycles = 0;
                         }
 
                         if (me.cx != me.cxSend || me.cy != me.cySend) Service.gI().charMove();
@@ -422,6 +548,35 @@ namespace Mod.UpSm
                 return true;
             }
             whiffStreak = 0;
+            whiffResyncCycles = 0;
+
+            bool noOthers = GameScr.vCharInMap == null || GameScr.vCharInMap.size() == 0;
+            if (noOthers)
+            {
+                if (emptyZoneSinceMs == 0L) { emptyZoneSinceMs = nowMs; ghostResyncSent = false; }
+                int gAct = ClassifyChallengeGhostRecovery(emptyZoneSinceMs, ghostResyncSent, nowMs);
+                if (gAct == 1)
+                {
+                    ghostResyncSent = true;
+                    Service.gI().finishLoadMap();
+                    setState?.Invoke("QUEST", $"NV #16 ({cnt}/10): đồng bộ lại khu K{TileMap.zoneID} (zp=0)...");
+                    return true;
+                }
+                if (gAct == 2)
+                {
+                    emptyZoneSinceMs = 0L;
+                    ghostResyncSent = false;
+                    lastZoneReqMs = nowMs;
+                    Service.gI().requestChangeZone(assignedZoneId == 0 ? 1 : 0, -1);
+                    setState?.Invoke("QUEST", $"NV #16 ({cnt}/10): thoát ghost-zone K{TileMap.zoneID} -> vào lại...");
+                    return true;
+                }
+            }
+            else
+            {
+                emptyZoneSinceMs = 0L;
+                ghostResyncSent = false;
+            }
 
             setState?.Invoke("QUEST", $"NV #16 ({cnt}/10): chờ bia chạy ra K{TileMap.zoneID}...");
             return true;
@@ -434,7 +589,6 @@ namespace Mod.UpSm
             {
                 Char c = GameScr.vCharInMap.elementAt(i) as Char;
                 if (c == null || c == me || c.charID <= 0 || c.cHP <= 0 || c.statusMe == 14) continue;
-                if (c.cFlag == 0) continue;
                 if (targetChars.Contains(CleanCharName(c.cName))) return c;
             }
             return null;

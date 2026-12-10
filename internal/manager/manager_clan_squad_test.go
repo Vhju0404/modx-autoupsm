@@ -16,11 +16,19 @@ func TestSquadClanRelayTenAccBatches(t *testing.T) {
 	prof := model.FarmProfile{
 		ID:              "prof_squad",
 		Name:            "Squad 10",
-		MilestoneMode:   "moc_2_clan",
+		MilestoneMode:   "moc_3_map12k",
+		TargetTaskID:    17,
 		ProfileClanMode: "auto_create_daily",
 		AutoDailyQuest:  true,
 		DailyDoMob:      true,
 		DailyDoKill:     true,
+	}
+	// Xác minh Mốc 2 (NV #12) không bao giờ bị kéo vào luồng tự tạo bang
+	if !stopsAtClanQuestWithoutCreating(model.Account{}, model.FarmProfile{MilestoneMode: "moc_2_clan", TargetTaskID: 12}) {
+		t.Fatal("Mốc 2 (NV#12) phải ngưng ngay không tạo bang")
+	}
+	if stopsAtClanQuestWithoutCreating(model.Account{}, prof) {
+		t.Fatal("Mốc 3 (Map 12K / NV#17) vẫn phải được tạo bang để qua NV#12")
 	}
 	if err := st.SaveProfile(prof); err != nil {
 		t.Fatal(err)

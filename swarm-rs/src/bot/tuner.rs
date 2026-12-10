@@ -1,6 +1,6 @@
 pub const INITIAL_EXTRA_MARGIN_MS: i64 = 64;
 pub const MIN_EXTRA_MARGIN_MS: i64 = 4;
-pub const MAX_EXTRA_MARGIN_MS: i64 = 140;
+pub const MAX_EXTRA_MARGIN_MS: i64 = 220;
 pub const HARD_MIN_AUTO_CD_MS: i64 = 304;
 
 /// AIMD Server-ACK Auto-Pacer (ported 1-to-1 from auto-up-sm-pro):

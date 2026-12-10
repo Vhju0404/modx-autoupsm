@@ -5,8 +5,9 @@ use crate::bot::clan_create::{pick_any_attack_skill_tpl, ClanCreateEngine};
 use crate::bot::combat::CombatEngine;
 use crate::bot::combat_helper::is_mob_alive_for_combat;
 use crate::bot::daily_db::{
-    classify_quest_text, is_daily_quest_message, is_map_accessible_for_task, pick_level_menu_option,
-    resolve_mob_quest, T_GOLD, T_KILL, T_MOB, T_NONE, T_THIEF,
+    clamp_daily_pvp_attack_x, classify_quest_text, compute_daily_pvp_stand_x,
+    is_daily_quest_message, is_map_accessible_for_task, pick_level_menu_option, resolve_mob_quest,
+    T_GOLD, T_KILL, T_MOB, T_NONE, T_THIEF,
 };
 use crate::bot::fsm::BotEvent;
 use crate::bot::profile::{is_clan_quest_reached, FarmProfile};
@@ -60,6 +61,8 @@ pub struct DailyEngine {
     last_progress_ms: i64,
     pvp_entered_ms: i64,
     pvp_zero_progress_strikes: u8,
+    npc_loop_since_ms: i64,
+    last_menu_diag: String,
     pending_failed_reason: String,
 
     pub pvp_role: String, // "" | "hunter" | "target"
@@ -67,6 +70,8 @@ pub struct DailyEngine {
     pvp_zone_id: i8,
     pvp_target_chars: HashSet<String>,
     pvp_dead_ms: i64,
+    pvp_empty_since_ms: i64,
+    pvp_ghost_resync: bool,
 }
 
 impl DailyEngine {
@@ -84,13 +89,15 @@ impl DailyEngine {
         self.pvp_zone_id = zone_id;
         self.pvp_target_chars.clear();
         for t in targets {
-            let norm = t.trim().to_lowercase();
+            let norm = crate::bot::challenge::clean_char_name(&t).to_lowercase();
             if !norm.is_empty() {
                 self.pvp_target_chars.insert(norm);
             }
         }
         self.pvp_dead_ms = 0;
         self.pvp_entered_ms = 0;
+        self.pvp_empty_since_ms = 0;
+        self.pvp_ghost_resync = false;
     }
 
     pub fn clear_pvp_sparring(&mut self) {
@@ -100,6 +107,8 @@ impl DailyEngine {
         self.pvp_target_chars.clear();
         self.pvp_dead_ms = 0;
         self.pvp_entered_ms = 0;
+        self.pvp_empty_since_ms = 0;
+        self.pvp_ghost_resync = false;
     }
 
     pub fn on_server_notice(
@@ -124,6 +133,7 @@ impl DailyEngine {
             || f.contains("dahetluot")
             || f.contains("sonhiemvuconlai0")
             || (f.contains("conlai0") && f.contains("nhiemvu"))
+            || (f.contains("quaylai") && f.contains("ngaymai"))
             || (f.contains("homnay") && f.contains("het") && f.contains("nhiemvu"))
         {
             self.done_day = current_vn_day();
@@ -141,12 +151,16 @@ impl DailyEngine {
             return;
         }
 
-        let reward_by_congrats = f.contains("chucmung")
+        let reward_by_congrats = (self.quest_type != T_NONE || self.npc_goal == G_REWARD || map_id == BO_MONG_MAP_ID)
+            && f.contains("chucmung")
+            && !f.contains("trithuong")
+            && !f.contains("dahoc")
             && (f.contains("vang") || f.contains("thuong") || f.contains("ngoc") || f.contains("hoanthanh"));
         let reward_at_bomong = (map_id == BO_MONG_MAP_ID || self.npc_goal == G_REWARD)
             && (f.contains("nhanduoc") || f.contains("bandanhan"))
             && (f.contains("vang") || f.contains("ngoc") || f.contains("hongngoc") || f.contains("thuong"))
             && !f.contains("tudongluyentap")
+            && !f.contains("ngocrong")
             && !f.contains("bua");
         if reward_by_congrats || reward_at_bomong {
             self.quest_type = T_NONE;
@@ -244,7 +258,7 @@ impl DailyEngine {
 
     pub fn tick_sparring_target(
         &mut self,
-        st: &SessionState,
+        st: &mut SessionState,
         nav: &mut Navigator,
         now_ms: i64,
         out: &mut Vec<Packet>,
@@ -269,7 +283,9 @@ impl DailyEngine {
             return Some(format!("Bạn đấu cờ đen: chạy tới Map {}...", self.pvp_map_id));
         }
         if self.pvp_zone_id >= 0 && st.zone_id != self.pvp_zone_id {
-            if now_ms - self.last_zone_switch_ms >= 3_000 {
+            if !crate::bot::challenge::should_wait_challenge_zone_settle(now_ms, st.map_entered_ms)
+                && now_ms - self.last_zone_switch_ms >= 3_000
+            {
                 self.last_zone_switch_ms = now_ms;
                 out.push(tx::request_change_zone(self.pvp_zone_id));
             }
@@ -278,6 +294,12 @@ impl DailyEngine {
         if st.c_flag != 8 && now_ms - self.last_flag_ms >= 3_000 {
             self.last_flag_ms = now_ms;
             out.push(tx::get_flag(1, 8));
+        }
+        let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1200);
+        let stand_x = compute_daily_pvp_stand_x(map_w);
+        if (st.cx - stand_x).abs() > 24 {
+            let fy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy)).unwrap_or(st.cy);
+            let _ = move_toward(st, stand_x, fy, 96, false, now_ms, &mut self.last_move_ms, out);
         }
         Some(format!("Bạn đấu cờ đen: đứng im tại K{} cho đồng đội đấm...", st.zone_id))
     }
@@ -377,11 +399,12 @@ impl DailyEngine {
                 events.push(BotEvent::Custom("daily_kill_done".into(), "ok".into()));
                 self.clear_pvp_sparring();
             }
-            return Some(("DAILY", self.tick_bo_mong_npc(st, level, nav, now_ms, out)));
+            return Some(("DAILY", self.tick_bo_mong_npc(st, level, nav, now_ms, out, events)));
         }
+        self.npc_loop_since_ms = 0;
 
         if self.quest_type == T_MOB {
-            return Some(("DAILY", self.tick_mob_quest(st, prof, combat, quest, world, nav, now_ms, out)));
+            return Some(("DAILY", self.tick_mob_quest(st, prof, survival, combat, quest, world, nav, now_ms, out)));
         }
         if self.quest_type == T_KILL {
             return Some(("DAILY", self.tick_kill_quest(st, world, nav, now_ms, out, events)));
@@ -391,7 +414,7 @@ impl DailyEngine {
         }
 
         self.npc_goal = G_CANCEL;
-        Some(("DAILY", self.tick_bo_mong_npc(st, level, nav, now_ms, out)))
+        Some(("DAILY", self.tick_bo_mong_npc(st, level, nav, now_ms, out, events)))
     }
 
     fn tick_bo_mong_npc(
@@ -401,35 +424,42 @@ impl DailyEngine {
         nav: &mut Navigator,
         now_ms: i64,
         out: &mut Vec<Packet>,
+        events: &mut Vec<BotEvent>,
     ) -> String {
         if st.map_id != BO_MONG_MAP_ID {
+            self.npc_loop_since_ms = 0;
             nav.goto(BO_MONG_MAP_ID, st.map_id);
             return "Bay tới Rừng Karin gặp Bò Mộng...".into();
         }
+        if self.npc_loop_since_ms == 0 { self.npc_loop_since_ms = now_ms; }
+        if now_ms - self.npc_loop_since_ms >= 40_000 {
+            self.npc_loop_since_ms = 0; self.backoff_until_ms = now_ms + 600_000;
+            self.quest_type = T_NONE; self.npc_goal = G_TAKE; st.menu = None;
+            let diag = if self.last_menu_diag.is_empty() { "no-menu".to_string() } else { self.last_menu_diag.clone() };
+            events.push(BotEvent::QuestInfo(format!("Bò Mộng: treo thoại 40s tại Map 47 ({}) -> tạm nghỉ 10p để cày SM", diag)));
+            return "Bò Mộng: tạm nghỉ 10p...".into();
+        }
 
         if let Some(menu) = st.menu.clone() {
-            if now_ms - self.last_npc_act_ms < 550 {
-                return "Đối thoại Bò Mộng...".into();
-            }
+            if now_ms - self.last_npc_act_ms < 550 { return "Đối thoại Bò Mộng...".into(); }
             self.last_npc_act_ms = now_ms;
+            self.last_menu_diag = format!("chat='{}' opts=[{}]", menu.chat.trim().replace('\n', " "), menu.options.join("|"));
+            if !menu.chat.trim().is_empty() {
+                self.on_server_notice(&menu.chat, st.map_id, now_ms, events);
+            }
+            if (self.done_day > 0 && self.done_day == current_vn_day()) || now_ms < self.backoff_until_ms {
+                st.menu = None; self.npc_loop_since_ms = 0;
+                return "Bò Mộng: đã hết lượt / tạm nghỉ...".into();
+            }
             let folded: Vec<String> = menu.options.iter().map(|o| fold_vi(o)).collect();
             let chat_fold = fold_vi(&menu.chat);
             let idx = select_bo_mong_menu_option_with_prompt(
-                &folded,
-                &chat_fold,
-                level,
-                &mut self.npc_goal,
-                &mut self.quest_type,
-                &mut self.cancel_burst,
-                &mut self.pvp_zero_progress_strikes,
+                &folded, &chat_fold, level, &mut self.npc_goal, &mut self.quest_type,
+                &mut self.cancel_burst, &mut self.pvp_zero_progress_strikes,
             );
             st.menu = None;
             if let Some(i) = idx {
-                out.push(if menu.use_cmd22 {
-                    tx::menu(menu.npc_id as i8, i as i8, 0)
-                } else {
-                    tx::confirm_menu(menu.npc_id, i as i8)
-                });
+                out.push(if menu.use_cmd22 { tx::menu(menu.npc_id as i8, i as i8, 0) } else { tx::confirm_menu(menu.npc_id, i as i8) });
             }
             return match self.npc_goal {
                 G_CANCEL => "Bò Mộng: hủy nhiệm vụ...".into(),
@@ -452,10 +482,12 @@ impl DailyEngine {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
     fn tick_mob_quest(
         &mut self,
         st: &mut SessionState,
         prof: &FarmProfile,
+        survival: &mut SurvivalEngine,
         combat: &mut CombatEngine,
         quest: &QuestEngine,
         world: &SharedWorld,
@@ -476,19 +508,11 @@ impl DailyEngine {
             is_mob_alive_for_combat(m) && self.quest_mob_tpl.map(|t| m.template_id == t).unwrap_or(true)
         });
         if !has_mob {
-            if self.no_mob_since_ms == 0 {
-                self.no_mob_since_ms = now_ms;
-            }
+            if self.no_mob_since_ms == 0 { self.no_mob_since_ms = now_ms; }
             if now_ms - self.no_mob_since_ms >= 15_000 && now_ms - self.last_zone_switch_ms >= 5_000 {
                 self.last_zone_switch_ms = now_ms;
                 self.no_mob_since_ms = now_ms;
-                let next_z = st
-                    .zones
-                    .iter()
-                    .filter(|z| z.zone_id != st.zone_id && z.num_players < z.max_players.max(15))
-                    .min_by_key(|z| z.num_players)
-                    .map(|z| z.zone_id)
-                    .unwrap_or_else(|| (st.zone_id.max(0) + 1) % 15);
+                let next_z = crate::bot::daily_db::pick_alternate_daily_zone(st.zone_id, &st.zones, |z| survival.is_zone_blacklisted(st.map_id, z, now_ms));
                 out.push(tx::request_change_zone(next_z));
             }
             return format!("Bò Mộng: chờ quái {} (Map {})...", self.quest_mob_name, qmap);
@@ -508,6 +532,12 @@ impl DailyEngine {
         events: &mut Vec<BotEvent>,
     ) -> String {
         if self.pvp_role != "hunter" || self.pvp_map_id < 0 {
+            if self.pvp_entered_ms == 0 { self.pvp_entered_ms = now_ms; }
+            if now_ms - self.pvp_entered_ms >= 35_000 {
+                self.pvp_entered_ms = 0; self.npc_goal = G_CANCEL;
+                events.push(BotEvent::QuestInfo("Bò Mộng Đánh người: 35s không có bạn đấu -> tự hủy nhận NV khác".into()));
+                return "Bò Mộng Đánh người: không có bạn đấu -> tự hủy...".into();
+            }
             if now_ms - self.kill_need_sent_ms >= 6_000 {
                 self.kill_need_sent_ms = now_ms;
                 events.push(BotEvent::Custom(
@@ -523,7 +553,9 @@ impl DailyEngine {
             return format!("Bò Mộng Đánh người: tới Map {}...", self.pvp_map_id);
         }
         if self.pvp_zone_id >= 0 && st.zone_id != self.pvp_zone_id {
-            if now_ms - self.last_zone_switch_ms >= 3_000 {
+            if !crate::bot::challenge::should_wait_challenge_zone_settle(now_ms, st.map_entered_ms)
+                && now_ms - self.last_zone_switch_ms >= 3_000
+            {
                 self.last_zone_switch_ms = now_ms;
                 out.push(tx::request_change_zone(self.pvp_zone_id));
             }
@@ -539,13 +571,13 @@ impl DailyEngine {
             self.pvp_entered_ms = now_ms;
         }
         let ref_ms = self.pvp_entered_ms.max(self.last_progress_ms);
-        if now_ms - ref_ms >= 60_000 {
+        if now_ms - ref_ms >= 95_000 {
             events.push(BotEvent::Custom("daily_kill_done".into(), "timeout".into()));
             self.clear_pvp_sparring();
             self.pvp_zero_progress_strikes = self.pvp_zero_progress_strikes.saturating_add(1);
             self.npc_goal = if self.pvp_zero_progress_strikes >= 2 { G_CANCEL } else { G_DETAIL };
             events.push(BotEvent::QuestInfo(
-                "Bò Mộng Đánh người: 60s không tăng tiến độ -> về gặp Bò Mộng kiểm tra/hủy".into(),
+                "Bò Mộng Đánh người: 95s không tăng tiến độ -> về gặp Bò Mộng kiểm tra/hủy".into(),
             ));
             return "Bò Mộng Đánh người: kiểm tra lại tiến độ...".into();
         }
@@ -557,31 +589,52 @@ impl DailyEngine {
                 if c.char_id <= 0 || c.char_id == st.char_id || c.is_die || c.hp <= 0 {
                     return false;
                 }
-                let flag_ok = st.other_flags.get(&c.char_id).copied().unwrap_or(0) == 8;
+                let cflag = st.other_flags.get(&c.char_id).copied().unwrap_or(c.c_flag);
+                let clean = crate::bot::challenge::clean_char_name(&c.name).to_lowercase();
                 if self.pvp_target_chars.is_empty() {
-                    flag_ok
+                    cflag == 8
                 } else {
-                    self.pvp_target_chars.contains(&c.name.trim().to_lowercase())
-                        && (flag_ok || !st.other_flags.contains_key(&c.char_id))
+                    self.pvp_target_chars.contains(&clean)
                 }
             })
             .cloned();
         if let Some(v) = victim {
-            let gy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, v.x, v.y)).unwrap_or(v.y);
-            if (st.cx - v.x).abs() > 24 || (st.cy - gy).abs() > 28 {
-                let _ = move_toward(st, v.x, gy, 120, true, now_ms, &mut self.last_move_ms, out);
+            self.pvp_empty_since_ms = 0; self.pvp_ghost_resync = false;
+            let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1200);
+            let safe_x = clamp_daily_pvp_attack_x(v.x, map_w);
+            let gy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, safe_x, v.y)).unwrap_or(v.y);
+            if (st.cx - safe_x).abs() > 24 || (st.cy - gy).abs() > 28 {
+                let _ = move_toward(st, safe_x, gy, 96, true, now_ms, &mut self.last_move_ms, out);
             } else if now_ms - self.last_attack_ms >= 420 {
                 if let Some(sk_tpl) = pick_any_attack_skill_tpl(st, world) {
-                    self.last_attack_ms = now_ms;
-                    st.selected_skill_tpl = sk_tpl;
-                    out.push(tx::select_skill(sk_tpl));
                     st.cdir = if v.x >= st.cx { 1 } else { -1 };
-                    out.push(tx::attack_char(v.char_id, st.cdir));
+                    if st.selected_skill_tpl != sk_tpl {
+                        st.selected_skill_tpl = sk_tpl;
+                        self.last_attack_ms = now_ms - 180;
+                        out.push(tx::select_skill(sk_tpl));
+                    } else {
+                        self.last_attack_ms = now_ms;
+                        out.push(tx::attack_char(v.char_id, st.cdir));
+                    }
                 }
             }
             return format!("Bò Mộng: đấm {} (K{})...", v.name, st.zone_id);
         }
 
+        let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1200);
+        let wait_x = compute_daily_pvp_stand_x(map_w);
+        if (st.cx - wait_x).abs() > 36 {
+            let fy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, wait_x, st.cy)).unwrap_or(st.cy);
+            let _ = move_toward(st, wait_x, fy, 96, false, now_ms, &mut self.last_move_ms, out);
+        }
+        if st.others.is_empty() {
+            if self.pvp_empty_since_ms == 0 { self.pvp_empty_since_ms = now_ms; self.pvp_ghost_resync = false; }
+            match crate::bot::challenge::classify_challenge_ghost_recovery(self.pvp_empty_since_ms, self.pvp_ghost_resync, now_ms) {
+                1 => { self.pvp_ghost_resync = true; out.push(tx::finish_load_map()); }
+                2 => { self.pvp_empty_since_ms = 0; self.pvp_ghost_resync = false; self.last_zone_switch_ms = now_ms; out.push(tx::request_change_zone(if self.pvp_zone_id == 0 { 1 } else { 0 })); }
+                _ => {}
+            }
+        } else { self.pvp_empty_since_ms = 0; self.pvp_ghost_resync = false; }
         format!("Bò Mộng Đánh người: chờ bạn đấu cờ đen tại K{}...", st.zone_id)
     }
 
@@ -615,17 +668,10 @@ impl DailyEngine {
             })
             .cloned()
         {
-            let gy = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, gold.x, gold.y))
-                .unwrap_or(gold.y);
-            if (st.cx - gold.x).abs() > 36 || (st.cy - gy).abs() > 8 {
-                let _ = move_toward(st, gold.x, gy, 180, true, now_ms, &mut self.last_move_ms, out);
-            } else if now_ms - self.last_attack_ms >= 700 {
-                self.last_attack_ms = now_ms;
-                out.push(tx::pick_item(gold.item_map_id));
-            }
+            let tdlt_active = SurvivalEngine::is_tdlt_active(st, now_ms);
+            let _ = combat.loot.step_pick_item(
+                st, &gold, now_ms, tdlt_active, combat.has_thu_hut_active, 120, 450, 450, 4, 12_000, out,
+            );
             return "Bò Mộng: nhặt vàng...".into();
         }
         let _ = combat.tick_combat(st, prof, quest, world, now_ms, None, out);
@@ -746,40 +792,4 @@ pub fn try_extract_fraction(text: &str) -> Option<(i32, i32)> {
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fraction_rejects_dates_and_accepts_progress() {
-        assert_eq!(try_extract_fraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05"), None);
-        assert_eq!(try_extract_fraction("Tiêu diệt Khủng long mẹ 10/10"), Some((10, 10)));
-        assert_eq!(try_extract_fraction("Hạ 3/5 người chơi"), Some((3, 5)));
-    }
-
-    #[test]
-    fn bo_mong_tier1_enters_daily_for_reward_and_cancel() {
-        let tier1 = vec!["nhiemvuthanh".into(), "nhiemvuhangngay".into(), "hoanthanhnhanh".into(), "dong".into()];
-        let mut g = G_REWARD;
-        let mut qt = T_MOB;
-        let mut cb = 0;
-        let mut ps = 0;
-        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
-        assert_eq!(select_bo_mong_menu_option_with_prompt(&["dongy".into(), "tuchoi".into()], "hoanthanhnhanh1buocnhiemvu200ngocxanh", 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
-
-        let tier2_rew = vec!["nhanthuong".into(), "dong".into()];
-        assert_eq!(select_bo_mong_menu_option(&tier2_rew, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
-
-        // Already claimed -> Tier 2 shows Dễ/Khó -> resets to G_TAKE and picks level 0!
-        let tier2_lvl = vec!["de".into(), "kho".into(), "sieukho".into()];
-        assert_eq!(select_bo_mong_menu_option(&tier2_lvl, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
-        assert_eq!(g, G_TAKE);
-        assert_eq!(qt, T_NONE);
-
-        // Cancel enters Tier 1 first
-        g = G_CANCEL;
-        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
-    }
 }

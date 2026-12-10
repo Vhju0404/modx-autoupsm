@@ -17,6 +17,7 @@ namespace Mod.UpSm
         public const long ManualPickIntervalMs = 2000L;
         public const long MuleHomeAckTimeoutMs = 65_000L;
 
+        private readonly UpSmLootPick recLoot = new UpSmLootPick();
         public bool IsGoldMule { get; private set; }
 
         // Trạng thái Acc Nhả Vàng (gold_mule)
@@ -68,10 +69,13 @@ namespace Mod.UpSm
         private int recDropY;
         private long recLastNeedMs;
         private long recLastReadyMs;
-        private long recLastPickMs;
         private long recGoldBeforePick = -1;
         private long recZoneSwitchMs;
         private long recMoveMs;
+        private int obsZoneMapId = -1;
+        private long obsMapEnteredMs;
+
+        private void TrackObservedMap(long nowMs) { if (TileMap.mapID != obsZoneMapId) { obsZoneMapId = TileMap.mapID; obsMapEnteredMs = nowMs; } }
 
         public bool SuppressSurvivalHeal => IsGoldMule && !muleWaitingAck && !string.IsNullOrEmpty(muleReceiverId);
 
@@ -221,6 +225,7 @@ namespace Mod.UpSm
         public bool ShouldActivateProfileAutoCreate(Char me, UpSmProfile prof, bool sllPipelineActive)
         {
             if (IsGoldMule || sllPipelineActive || me == null || prof == null || me.clan != null) return false;
+            if (prof.MilestoneMode == "moc_2_clan" || prof.TargetTaskID == 12) return false;
             // Khi chạy dưới QLTK (IpcPort > 0), Go Supervisor bầu đúng 1 Founder/10 acc để kéo cả đội vào chung 1 Bang!
             if (ModConfig.IpcPort > 0) return false;
             string m = prof.ProfileClanMode ?? "join_list";
@@ -321,6 +326,7 @@ namespace Mod.UpSm
             // Chọn khu trống 0 người (hoặc đúng muleSpotZone nếu chỉ định)
             if (HasStrangerInZone(me))
             {
+                TrackObservedMap(nowMs);
                 muleSpotAnnounced = false;
                 if (TrySwitchEmptyZone(nowMs, preferredZone: -1))
                 {
@@ -330,7 +336,8 @@ namespace Mod.UpSm
             }
             else if (muleSpotZone >= 0 && TileMap.zoneID != muleSpotZone)
             {
-                if (nowMs - muleZoneAskAtMs >= 3000L)
+                TrackObservedMap(nowMs);
+                if (!UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, obsMapEnteredMs) && nowMs - muleZoneAskAtMs >= 3000L)
                 {
                     muleZoneAskAtMs = nowMs;
                     Service.gI().requestChangeZone(muleSpotZone, -1);
@@ -340,6 +347,7 @@ namespace Mod.UpSm
             }
             else if (muleSpotZone < 0 && !muleSpotAnnounced && TileMap.zoneID <= 1)
             {
+                TrackObservedMap(nowMs);
                 if (TrySwitchEmptyZone(nowMs, preferredZone: -1))
                 {
                     setState?.Invoke("GOLD_MULE", "Nhả vàng: tìm khu vắng 0 người...");
@@ -504,7 +512,8 @@ namespace Mod.UpSm
 
             if (recSpotZone >= 0 && TileMap.zoneID != recSpotZone)
             {
-                if (nowMs - recZoneSwitchMs >= 3000L)
+                TrackObservedMap(nowMs);
+                if (!UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, obsMapEnteredMs) && nowMs - recZoneSwitchMs >= 3000L)
                 {
                     recZoneSwitchMs = nowMs;
                     Service.gI().requestChangeZone(recSpotZone, -1);
@@ -522,25 +531,12 @@ namespace Mod.UpSm
             ItemMap goldItem = FindNearestGoldItem(me);
             if (goldItem != null)
             {
-                int gx = goldItem.xEnd > 0 ? goldItem.xEnd : goldItem.x;
-                int gy = GameOps.FindFloorY(gx, goldItem.yEnd > 0 ? goldItem.yEnd : goldItem.y);
-                if (System.Math.Abs(me.cx - gx) > 36 || System.Math.Abs(me.cy - gy) > 8)
-                {
-                    if (nowMs - recMoveMs >= 250L)
-                    {
-                        recMoveMs = nowMs;
-                        GameOps.MoveToward(gx, gy, 180, snapFloor: true);
-                    }
-                    setState?.Invoke("CLAN", "Đáp sát bãi vàng để nhặt...");
-                    return true;
-                }
                 if (recGoldBeforePick < 0) recGoldBeforePick = me.xu;
-                if (nowMs - recLastPickMs >= ManualPickIntervalMs)
-                {
-                    recLastPickMs = nowMs;
-                    Service.gI().pickItem(goldItem.itemMapID);
-                }
-                setState?.Invoke("CLAN", $"Đang nhặt vàng thủ công (2s/lần, hiện có {me.xu:#,0})...");
+                LootStepResult lres = recLoot.StepPickItem(me, goldItem, nowMs, allowTdltBlink: false, hasThuHut: false,
+                    hopPx: 120, pickGapMs: ManualPickIntervalMs, holdMs: 500L, maxTries: 12, blacklistMs: 10_000L);
+                setState?.Invoke("CLAN", lres == LootStepResult.Moved
+                    ? "Đáp sát bãi vàng để nhặt..."
+                    : $"Đang nhặt vàng thủ công (2s/lần, hiện có {me.xu:#,0})...");
                 return true;
             }
 
@@ -564,7 +560,7 @@ namespace Mod.UpSm
             recGoldBeforePick = -1;
             recLastNeedMs = 0;
             recLastReadyMs = 0;
-            recLastPickMs = 0;
+            recLoot.Clear();
         }
 
         private bool HasStrangerInZone(Char me)
@@ -594,7 +590,7 @@ namespace Mod.UpSm
 
         private bool TrySwitchEmptyZone(long nowMs, int preferredZone)
         {
-            if (nowMs - muleZoneAskAtMs < 3500L) return true;
+            if (UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, obsMapEnteredMs) || nowMs - muleZoneAskAtMs < 3500L) return true;
             muleZoneAskAtMs = nowMs;
             int[] zones = GameScr.gI()?.zones;
             if (preferredZone >= 0)

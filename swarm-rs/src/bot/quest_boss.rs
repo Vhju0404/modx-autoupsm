@@ -118,13 +118,14 @@ impl QuestEngine {
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
-        if st.map_id != 46 {
+        let at_karin_prep = matches!(st.map_id, 46 | 1);
+        if !at_karin_prep {
             self.pay_pay_armor_start_ms = 0;
         }
-        if st.map_id != 46 && st.map_id != 47 {
+        if !at_karin_prep && st.map_id != 47 {
             self.hold_armor_off_for_pay_pay = false;
         }
-        if !self.need_reequip_armor_at_karin || st.map_id == 46 || st.is_loading_map {
+        if !self.need_reequip_armor_at_karin || at_karin_prep || st.is_loading_map {
             return None;
         }
         if st.body.first().and_then(|o| o.as_ref()).is_some() {
@@ -155,24 +156,11 @@ impl QuestEngine {
         None
     }
 
-    pub fn track_pick_attempt(&mut self, item_map_id: i16, now_ms: i64) {
-        if item_map_id != self.last_pick_item_id {
-            self.last_pick_item_id = item_map_id;
-            self.last_pick_tries = 1;
-            return;
-        }
-        self.last_pick_tries += 1;
-        if self.last_pick_tries >= 6 {
-            self.unpickable_until.insert(item_map_id, now_ms + 20_000);
-            self.last_pick_item_id = -1;
-            self.last_pick_tries = 0;
-        }
-    }
-
     pub fn find_quest_ground_item(
         &self,
         st: &SessionState,
         world: &SharedWorld,
+        shared_loot: &crate::bot::loot_pick::LootPickState,
         sub_fold: &str,
         task_npc_id: i8,
         now_ms: i64,
@@ -182,7 +170,8 @@ impl QuestEngine {
         let want_book = sub_fold.contains("truyen") || sub_fold.contains("doremon");
         let want_ball = sub_fold.contains("ngocrong") || sub_fold.contains("7sao");
         for im in &st.items {
-            if self.unpickable_until.get(&im.item_map_id).map(|&u| now_ms < u).unwrap_or(false) {
+            let key = crate::bot::loot_pick::make_loot_key(im);
+            if shared_loot.is_skipped(&key, now_ms) {
                 continue;
             }
             if im.player_id != -1 && im.player_id != 0 && im.player_id != st.char_id && im.player_id != -st.char_id {

@@ -31,6 +31,10 @@ namespace Mod.Core
         public static bool AutoReviveHome => ModConfig.GetExtraBool("autoRevive", false);
         public static bool AutoPickItem => ModConfig.GetExtraBool("autoPick", false);
 
+        /// <summary>Xây dựng 400 HP (200..1000 HP tối đa) nâng ngưỡng hồi lên >= 60% để không bị quái 2-hit chết trước khi kịp ăn đậu/TTNL.</summary>
+        public static int EffectiveLowHpThresholdPct(int basePct, long hpFull)
+            => (hpFull >= 200L && hpFull <= 1000L) ? System.Math.Max(basePct, 60) : basePct;
+
         /// <summary>Hàm quyết định thuần (Brain) tách khỏi game state — test DST trực tiếp.</summary>
         public static SurvivalAction DecideAction(bool isDead, int hpPct, int mpPct,
             bool autoBean, int beanHp, int beanMp, bool autoRevive, bool canUseBean = true)
@@ -86,9 +90,11 @@ namespace Mod.Core
             if (ModConfig.Paused || !GameOps.InGame) return;
 
             bool canBean = AutoBean && GameOps.CanUseBeanNow();
+            bool lowStam = GameOps.Me != null && GameOps.Me.cMaxStamina > 0 && GameOps.Me.cStamina <= 20;
+            int effBeanHp = ModConfig.GetExtraBool("beanHpSkip", false) ? 5 : EffectiveLowHpThresholdPct(BeanHpThreshold, GameOps.Me?.cHPFull ?? 0L);
             SurvivalAction act = DecideAction(
-                GameOps.IsDead, GameOps.HpPercent, GameOps.MpPercent,
-                AutoBean, BeanHpThreshold, BeanMpThreshold, AutoReviveHome, canBean);
+                GameOps.IsDead, (GameOps.Me != null && GameOps.Me.cHP <= 1) ? 0 : GameOps.HpPercent, lowStam ? 0 : GameOps.MpPercent,
+                AutoBean, effBeanHp, BeanMpThreshold, AutoReviveHome, canBean);
 
             if (act == SurvivalAction.ReviveHome)
             {

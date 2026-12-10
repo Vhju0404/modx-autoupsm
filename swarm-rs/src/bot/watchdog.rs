@@ -17,6 +17,7 @@ pub struct HitWatchdog {
     tracked_power: i64,
     whiff_hits: u32,
     consecutive_skips: u32,
+    pub blacklist_count: u64,
     last_map_id: u16,
     last_zone_id: i8,
 }
@@ -45,6 +46,15 @@ impl HitWatchdog {
             self.last_map_id = map_id;
             self.last_zone_id = zone_id;
             self.reset();
+        }
+    }
+
+    pub fn blacklist_mob(&mut self, mob_id: u8, now_ms: i64, duration_ms: i64) {
+        self.blacklist_until.insert(mob_id, now_ms + duration_ms.max(2_000));
+        self.blacklist_count = self.blacklist_count.saturating_add(1);
+        if self.tracked_mob_id == Some(mob_id) {
+            self.tracked_mob_id = None;
+            self.whiff_hits = 0;
         }
     }
 
@@ -85,6 +95,7 @@ impl HitWatchdog {
         }
         if self.whiff_hits >= Self::SKIP_WHIFF {
             self.blacklist_until.insert(mob_id, now_ms + Self::BLACKLIST_MS);
+            self.blacklist_count = self.blacklist_count.saturating_add(1);
             self.tracked_mob_id = None;
             self.whiff_hits = 0;
             self.consecutive_skips += 1;

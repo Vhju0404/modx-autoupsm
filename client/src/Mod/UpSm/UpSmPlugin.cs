@@ -100,7 +100,7 @@ namespace Mod.UpSm
         public override void OnMapLoaded(int mapId, int zoneId)
         {
             mapEnteredAtMs = Environment.TickCount64;
-            combat.ClearStaleAutoZoneOnMapChange();
+            combat.ClearStaleAutoZoneOnMapChange(mapEnteredAtMs);
         }
 
         public override void OnDialog(string text)
@@ -141,6 +141,8 @@ namespace Mod.UpSm
             if (maint == MaintenanceNoticeKind.AdvanceWarning) { bridge.SendEvent("maint_notice", text); return; }
             if (maint == MaintenanceNoticeKind.Imminent) { bridge.SendEvent("server_maintenance", "imminent|" + text); return; }
             if (maint == MaintenanceNoticeKind.Active) { bridge.SendEvent("server_maintenance", text); return; }
+            if (IsGuestProtectWallNotice(text) && (GameOps.Me?.cPower ?? 0) >= 1_450_000L)
+            { MapRouter.Instance.Cancel(); bridge.SendEvent("fatal_error", "Acc Guest (-101) đạt mốc 1.5M SM bị TeaMobi khóa chuyển map — cần đăng ký bảo vệ tài khoản hoặc dùng acc email/MK"); hostRef?.RequestQuit(); return; }
             if (f.Contains("canitnhat") && f.Contains("tiemnang"))
                 UpSmPotentialAndGear.BackoffPotential(Environment.TickCount64, 10_000L);
             if (f.Contains("khongthevao") || f.Contains("chuahoanthanhnhiemvu") || f.Contains("chuatheden"))
@@ -162,7 +164,12 @@ namespace Mod.UpSm
         public override void OnDisconnected(bool isMainSession)
         {
             if (!active) return;
-            if (isMainSession) { ResetCaptchaTracking(); clanCoord.OnReconnect(); charm.OnDisconnected(); skill3.OnDisconnected(); skillLearn.OnDisconnected(); shopGear.OnDisconnected(); UpSmPotentialAndGear.ResetPending(); }
+            if (isMainSession)
+            {
+                Char discMe = GameOps.Me;
+                if (discMe != null) { discMe.cFlag = 0; discMe.cTypePk = 0; }
+                ResetCaptchaTracking(); combat.ResetNoExpTimer(0L); clanCoord.OnReconnect(); buffFlag.OnDisconnected(); challenge.OnDisconnected(); charm.OnDisconnected(); skill3.OnDisconnected(); skillLearn.OnDisconnected(); shopGear.OnDisconnected(); UpSmPotentialAndGear.ResetPending();
+            }
             if (GameOps.InGame) return;
             string scr = GameCanvas.currentScreen?.GetType().Name ?? "null";
             CrashDiagnostics.Mark($"preworld-disc main={isMainSession} screen={scr} phase={SessionGuard.Instance.Phase}");
@@ -280,13 +287,14 @@ namespace Mod.UpSm
             // Leader & Gold Mule Isolation Invariants
             if (clanCoord.IsClanLeader)
             {
+                combat.ResetNoExpTimer(nowMs);
                 clanCoord.TickLeader(me, nowMs, bridge, SetState);
                 MaybeSendTelemetry(nowMs);
                 return;
             }
             if (clanCreate.IsGoldMule)
             {
-                ModConfig.SetExtra("autoBean", "0");
+                ModConfig.SetExtra("autoBean", "0"); combat.ResetNoExpTimer(nowMs);
                 if (MapRouter.Instance.IsBusy) { SetState("TRAVEL", MapRouter.Instance.StateLabel); MaybeSendTelemetry(nowMs); return; }
                 clanCreate.TickGoldMule(me, nowMs, bridge, SetState);
                 MaybeSendTelemetry(nowMs);
@@ -299,15 +307,20 @@ namespace Mod.UpSm
                 if (challenge.IsTargetRole) challenge.TickTarget(me, nowMs, bridge, SetState); else daily.TickSparringTarget(me, nowMs, SetState);
                 MaybeSendTelemetry(nowMs); return;
             }
+            bool hasBatTu = charm.IsCharmActive(217, hudNowUnix);
             bool suppressHomeBean = challenge.NoHomeBeanActive && (TileMap.mapID == me.cgender + 21 || challenge.IsActive);
+            ModConfig.SetExtra("beanHpSkip", hasBatTu ? "1" : "0");
             ModConfig.SetExtra("autoBean", (suppressHomeBean || skill3.ShouldDeferBean(me, profile, nowMs)) ? "0" : "1");
 
             SamplePowerRate(me, nowMs);
             combat.TrackExpProgress(me, nowMs);
-            survival.TrackDeathAndPenalty(me, nowMs, quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive, msg => bridge.SendEvent("quest_info", msg));
+            if (quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive) combat.ResetNoExpTimer(nowMs);
+            if (survival.TrackDeathAndPenalty(me, nowMs, quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive, msg => bridge.SendEvent("quest_info", msg)))
+                bridge.SendEvent("boss_zone", $"{TileMap.mapID}:{TileMap.zoneID}");
             buffFlag.TrackFlagDeath(me, GameOps.IsDead, quest.WasFightingQuestBoss || daily.IsPvpActive || challenge.IsActive, nowMs, msg => bridge.SendEvent("quest_info", msg));
 
             if (GameOps.IsDead) { skill3.AbortCharge(me); SetState("DEAD", "Đang hồi sinh về nhà..."); MaybeSendTelemetry(nowMs); return; }
+            if (HandleMilestoneCompletion(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
             if (!clanCreate.AutoCreateActive && clanCoord.IsClonePipelineActive)
             {
                 string subLow = UpSmQuestCatalog.GetCurrentSubNameLower(me);
@@ -322,7 +335,6 @@ namespace Mod.UpSm
                     }
                 }
             }
-            if (HandleMilestoneCompletion(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
             if (TickCaptchaGuard(me, nowMs)) { MaybeSendTelemetry(nowMs); return; }
             int homeNoExpSec = combat.GetLastExpSec(nowMs);
             if (UpSmCombatAndZone.ShouldRestartHomeStuckPure(UpSmQuest.GetCurrentTaskId(me), TileMap.mapID, me.cgender + 21, homeNoExpSec, profile.NoExpRestartSec))
@@ -339,28 +351,24 @@ namespace Mod.UpSm
             skill3.TickLearnAndAttach(me, profile, nowMs, mapEnteredAtMs, msg => bridge.SendEvent("quest_info", msg));
             ResolveEffectiveZoneConfig(me, out string effZoneMode, out int effZoneId, out bool isGroupFarm);
             bool groupZonePinned = groupDrop.IsGroupZonePinned(profile);
-            bool holdPinnedZone = (isGroupFarm && (groupZonePinned || UpSmGroupAndDrop.CountPlantedSatellitesInMap() > 0))
-                || (!isGroupFarm && effZoneMode == "fixed" && effZoneId >= 0 && TileMap.zoneID == effZoneId);
-            if (!MapRouter.Instance.IsBusy && combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState, effZoneMode, effZoneId, isGroupFarm, groupZonePinned)) { skill3.AbortCharge(me); MaybeSendTelemetry(nowMs); return; }
-            if (survival.HandleWildBossDodge(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), () =>
+            bool pvpZoneOwn = daily.IsPvpActive || challenge.IsActive;
+            if (!pvpZoneOwn && !MapRouter.Instance.IsBusy && combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState, effZoneMode, effZoneId, isGroupFarm, groupZonePinned)) { skill3.AbortCharge(me); MaybeSendTelemetry(nowMs); return; }
+            if (!pvpZoneOwn && survival.HandleWildBossDodge(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), () =>
             {
                 if (isGroupFarm)
                 {
-                    if (effZoneId >= 0 && TileMap.zoneID != effZoneId)
-                        combat.RequestZoneSwitch(effZoneId);
-                    else if (!groupZonePinned)
-                        bridge.SendEvent("boss_zone", $"{TileMap.mapID}:{TileMap.zoneID}");
+                    if (effZoneId >= 0 && TileMap.zoneID != effZoneId) combat.RequestZoneSwitch(effZoneId);
+                    else bridge.SendEvent("boss_zone", $"{TileMap.mapID}:{TileMap.zoneID}");
                 }
-                else
-                    combat.RequestZoneSwitch(-1);
-            }, holdPinnedZone))
+                else combat.RequestZoneSwitch(-1);
+            }))
             {
                 skill3.AbortCharge(me);
                 combat.ProcessPendingZoneSwitch(me, profile, survival, nowMs, SetState, effZoneMode, effZoneId, isGroupFarm, groupZonePinned);
                 MaybeSendTelemetry(nowMs);
                 return;
             }
-            if (skill3.TickSupportSkill(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            if (skill3.TickSupportSkill(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), hasBatTu))
             {
                 MaybeSendTelemetry(nowMs);
                 return;
@@ -438,39 +446,44 @@ namespace Mod.UpSm
                 MaybeSendTelemetry(nowMs);
                 return;
             }
+            bool holdQuestForGroup = groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(me), me.cPower, me.clan != null, UpSmQuest.GetCurrentTaskIndex(me), me.cHPGoc, me.cMPGoc, me.cDamGoc);
+            bool activeMainQuest = quest.IsActiveMainQuestStep(me, profile, survival, targetTaskOverride, holdQuestForGroup);
             bool eventBusy = quest.WasFightingQuestBoss || clanCreate.AutoCreateActive || daily.IsPvpActive || challenge.IsActive;
-            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy && !shopGear.IsBusy
+            bool sideBlocked = eventBusy || activeMainQuest;
+            bool bagEmergency = GameOps.IsBagFull() || combat.HasPendingForceStoreOrSell;
+            if ((!sideBlocked || (!eventBusy && bagEmergency)) && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy && !shopGear.IsBusy
                 && combat.HandleStoreAndSell(me, profile, nowMs, SetState, bridge))
             { MaybeSendTelemetry(nowMs); return; }
-            if (!eventBusy && !skillLearn.IsBusy && !charm.IsBuySessionActive && !shopGear.IsBusy && buffFlag.HandleAutoBuyTDLT(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            if (!sideBlocked && !skillLearn.IsBusy && !charm.IsBuySessionActive && !shopGear.IsBusy && buffFlag.HandleAutoBuyTDLT(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
             { MaybeSendTelemetry(nowMs); return; }
-            if (!eventBusy && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.TryOpportunisticFreeCharm(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            if (!sideBlocked && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.TryOpportunisticFreeCharm(me, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
             { MaybeSendTelemetry(nowMs); return; }
-            if (!eventBusy && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.HandleAutoBuyCharm(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), survival))
+            if (!sideBlocked && !skillLearn.IsBusy && !buffFlag.IsBuySessionActive && !shopGear.IsBusy && charm.HandleAutoBuyCharm(me, profile, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), survival))
             { MaybeSendTelemetry(nowMs); return; }
-            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !shopGear.IsBusy
+            if (!sideBlocked && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !shopGear.IsBusy
                 && skillLearn.TickLearnSkills(me, profile, survival, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
             { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
-            if (!eventBusy && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy
-                && shopGear.Tick(me, profile, quest.HoldArmorOffForPayPay, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg)))
+            bool survGearRescue = !eventBusy && shopGear.WantsSurvivalGearRescue(me, profile, survival.MapTierPenalty, nowMs);
+            if ((!sideBlocked || survGearRescue) && !buffFlag.IsBuySessionActive && !charm.IsBuySessionActive && !skillLearn.IsBusy
+                && shopGear.Tick(me, profile, quest.HoldArmorOffForPayPay, nowMs, SetState, msg => bridge.SendEvent("quest_info", msg), survival.MapTierPenalty))
             { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
 
             if (clanCreate.TickFounder(me, profile, clanCoord.IsClonePipelineActive, nowMs, bridge, clanCoord, SetState))
             { MaybeSendTelemetry(nowMs); return; }
-            bool holdQuestForGroup = groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(me), me.cPower, me.clan != null);
-            if (!quest.WasFightingQuestBoss && !challenge.IsActive && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, holdQuestForGroup || quest.ShouldRunQuestNow(me, profile, targetTaskOverride)))
+            if (activeMainQuest && daily.PvpRole == "hunter") { bridge?.SendEvent("daily_kill_done", "preempt"); daily.ClearPvpSparring(); }
+            if (!quest.WasFightingQuestBoss && !challenge.IsActive && !activeMainQuest && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, holdQuestForGroup || activeMainQuest))
             { MaybeSendTelemetry(nowMs); return; }
 
             if (!holdQuestForGroup && !quest.WasFightingQuestBoss && challenge.TickHunter(me, profile, nowMs, bridge, SetState))
             { combat.ResetNoExpTimer(nowMs); MaybeSendTelemetry(nowMs); return; }
             if (!holdQuestForGroup && quest.ShouldRunQuestNow(me, profile, targetTaskOverride))
             {
-                if (quest.RunQuestStep(me, profile, survival, nowMs, mapEnteredAtMs, SetState,
+                if (quest.RunQuestStep(me, profile, survival, combat.SharedLoot, nowMs, mapEnteredAtMs, SetState,
                     msg => bridge.SendEvent("quest_info", msg), () => combat.RequestZoneSwitch(-1), out bool wantCombat))
                 {
                     if (wantCombat)
                     {
-                        if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned))
+                        if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned, mapEnteredAtMs, inQuestCombat: true))
                         { MaybeSendTelemetry(nowMs); return; }
                         groupDrop.TickAutoDrop(me, profile, nowMs);
                         groupDrop.TickSatellite(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg), combat.HasPendingZoneSwitch);
@@ -493,14 +506,18 @@ namespace Mod.UpSm
             if (TileMap.mapID != grindMap)
             { MapRouter.Instance.GoTo(grindMap); SetState("TRAVEL", $"Đi bãi train map {grindMap}"); MaybeSendTelemetry(nowMs); return; }
 
-            if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned))
+            if (combat.HandleZoneManagement(me, profile, survival, effZoneMode, effZoneId, nowMs, SetState, hostRef, bridge, isGroupFarm, groupZonePinned, mapEnteredAtMs))
             { MaybeSendTelemetry(nowMs); return; }
 
             groupDrop.TickAutoDrop(me, profile, nowMs);
             groupDrop.TickSatellite(me, profile, nowMs, msg => bridge.SendEvent("quest_info", msg), combat.HasPendingZoneSwitch);
+            quest.ClearMobFilter();
             combat.TickCombat(me, profile, quest, nowMs, SetState, hasThuHut: charm.IsCharmActive(219, UpSmCharm.NowUnixMs()));
             MaybeSendTelemetry(nowMs);
         }
+
+        public static bool IsGuestProtectWallNotice(string text)
+        { string f = ModConfig.Fold(text ?? ""); return f.Contains("dangkydebaovetaikhoan", StringComparison.Ordinal) || (f.Contains("dangky", StringComparison.Ordinal) && f.Contains("baovetaikhoan", StringComparison.Ordinal)); }
 
         private void HandleServerCmd(UpSmInboundCmd cmd, long nowMs)
         {
@@ -510,10 +527,11 @@ namespace Mod.UpSm
                     if (!string.IsNullOrWhiteSpace(cmd.RawDataJson))
                     {
                         Char curMe = GameOps.Me;
-                        bool prevHold = curMe != null && groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(curMe), curMe.cPower, curMe.clan != null);
+                        bool prevHold = curMe != null && groupDrop.ShouldHoldQuestForGroup(profile, UpSmQuest.GetCurrentTaskId(curMe), curMe.cPower, curMe.clan != null, UpSmQuest.GetCurrentTaskIndex(curMe), curMe.cHPGoc, curMe.cMPGoc, curMe.cDamGoc);
                         profile = UpSmProfile.ParseFromJson(cmd.RawDataJson);
                         ApplyProfileSettings();
                         quest.ResetForProfile();
+                        combat.SharedLoot.Clear();
                         charm.OnProfileChanged(profile);
                         shopGear.OnProfileChanged(profile);
                         if (!profile.AutoSkill3) skill3.AbortCharge(curMe);
@@ -578,7 +596,7 @@ namespace Mod.UpSm
                     MapRouter.Instance.Cancel(); milestoneSent = false;
                     break;
                 case "clan_create_clear": clanCreate.ClearCreateAssign(); break;
-                case "clan_leader_release": clanCoord.ReleaseAutoLeader(); milestoneSent = false; break;
+                case "clan_leader_release": clanCoord.ReleaseAutoLeader(); combat.ResetNoExpTimer(nowMs); milestoneSent = false; break;
                 case "gold_pump_assign":
                     MapRouter.Instance.Cancel();
                     if (ReadStringField(cmd.RawDataJson, "role") == "mule")

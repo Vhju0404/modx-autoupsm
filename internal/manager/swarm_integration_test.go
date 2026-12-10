@@ -92,6 +92,30 @@ func TestSwarmHybridCapAndLifecycleOffline(t *testing.T) {
 	if m.isSwarmPID(12345) {
 		t.Fatalf("expected isSwarmPID(12345)=false before daemon start")
 	}
+
+	// Regression: ValidateClientHello must reject duplicate PID using isAccountAliveLocked,
+	// and never treat a non-active swarm PID as alive or kill an active shared swarm daemon.
+	if err := st.SaveAccounts([]model.Account{{
+		ID: "acc_dup_guard", Username: "dupuser", Password: "p", ServerID: "sv4",
+	}}); err != nil {
+		t.Fatalf("SaveAccounts: %v", err)
+	}
+	m.mu.Lock()
+	m.runtimes["acc_dup_guard"] = &model.AccountRuntime{
+		AccountID: "acc_dup_guard",
+		Running:   true,
+		PID:       os.Getpid(), // genuinely alive process
+	}
+	m.mu.Unlock()
+	if m.validateHello("acc_dup_guard", "dupuser", 999999, store.ComputeSessionSig("acc_dup_guard")) {
+		t.Fatalf("expected validateHello to reject duplicate PID when main PID is alive")
+	}
+	if !m.validateHello("acc_dup_guard", "dupuser", os.Getpid(), store.ComputeSessionSig("acc_dup_guard")) {
+		t.Fatalf("expected validateHello to accept matching live PID")
+	}
+	m.mu.Lock()
+	delete(m.runtimes, "acc_dup_guard")
+	m.mu.Unlock()
 }
 
 // TestSwarmHybridLiveIntegration boots a real Manager + Hub + singleton game/nro-swarm.exe

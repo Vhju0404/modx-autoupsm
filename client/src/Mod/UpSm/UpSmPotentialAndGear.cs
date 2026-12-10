@@ -72,6 +72,22 @@ namespace Mod.UpSm
 
             if (m == "custom")
             {
+                // Chia 3 bậc cân bằng khi đặt nhiều chỉ số (vd Mốc 3: 10k HP / 1k KI / 300 SĐ)
+                // để không dồn 3Tr TN vào HP trước khiến acc cầm 15 SĐ + 100 KI đấm Quỷ bay/Karin/Heo cực chậm.
+                int hp1 = targetHp > 0 ? System.Math.Min(targetHp, 400) : 0;
+                int ki1 = targetKi > 0 ? System.Math.Min(targetKi, 400) : 0;
+                int sd1 = targetSd > 0 ? System.Math.Min(targetSd, 50) : 0;
+                if (hp1 > 0 && hpGoc < hp1) return 0;
+                if (ki1 > 0 && mpGoc < ki1) return 1;
+                if (sd1 > 0 && damGoc < sd1) return 2;
+
+                int hp2 = targetHp > 0 ? System.Math.Min(targetHp, 1500) : 0;
+                int ki2 = targetKi > 0 ? System.Math.Min(targetKi, 600) : 0;
+                int sd2 = targetSd > 0 ? System.Math.Min(targetSd, 120) : 0;
+                if (hp2 > 0 && hpGoc < hp2) return 0;
+                if (ki2 > 0 && mpGoc < ki2) return 1;
+                if (sd2 > 0 && damGoc < sd2) return 2;
+
                 if (targetHp > 0 && hpGoc < targetHp) return 0;
                 if (targetKi > 0 && mpGoc < targetKi) return 1;
                 if (targetSd > 0 && damGoc < targetSd) return 2;
@@ -143,6 +159,31 @@ namespace Mod.UpSm
             _ => 0
         };
 
+        /// <summary>
+        /// Chuẩn hóa cấu hình cộng tiềm năng hiệu lực (SSOT khớp Go/Rust):
+        /// - Mốc 3 (Map 12K): để trống (0/0/0) — kể cả khi đang chọn mode "custom" — tự áp mặc định HP 10k / KI 1k / SĐ 300;
+        ///   nhập lẻ từng ô thì ô để 0 tự lấy mốc mặc định trước Bulon để không bao giờ kẹt cổng chỉ số.
+        /// - Mốc khác: nếu chọn "custom" nhưng xóa trống cả 3 ô (0/0/0) -> rơi về "default_400_sd" thay vì đứng im không cộng.
+        /// </summary>
+        public static (string mode, int targetHp, int targetKi, int targetSd) ResolveEffectivePotentialConfig(UpSmProfile prof)
+        {
+            string mode = string.IsNullOrEmpty(prof?.PotentialMode) ? "default_400_sd" : prof.PotentialMode;
+            int hp = prof?.TargetHP ?? 0;
+            int ki = prof?.TargetKI ?? 0;
+            int sd = prof?.TargetSD ?? 0;
+            if (prof != null && prof.IsMap12kPipeline)
+            {
+                if (hp <= 0 && ki <= 0 && sd <= 0)
+                    return ("custom", 10_000, 1_000, 300);
+                if (mode == "custom")
+                    return ("custom", hp > 0 ? hp : 10_000, ki > 0 ? ki : 1_000, sd > 0 ? sd : 300);
+                return (mode, hp > 0 ? hp : 10_000, ki > 0 ? ki : 1_000, sd);
+            }
+            if (mode == "custom" && hp <= 0 && ki <= 0 && sd <= 0)
+                return ("default_400_sd", 0, 0, 0);
+            return (mode, hp, ki, sd);
+        }
+
         public static void TickSmartPotential(Char me, UpSmProfile prof, long nowMs, bool reserveForPunchLv2)
         {
             if (me == null || prof == null || !prof.AutoUpPotential || reserveForPunchLv2) return;
@@ -166,19 +207,19 @@ namespace Mod.UpSm
             if (Hint.isOnTask(3, 0) && !Hint.isViewPotential)
                 Hint.isViewPotential = true;
 
-            string mode = string.IsNullOrEmpty(prof.PotentialMode) ? "default_400_sd" : prof.PotentialMode;
-            int stat = ChooseNextPotentialStat(me.cHPGoc, me.cMPGoc, me.cDamGoc, mode, prof.TargetHP, prof.TargetKI, prof.TargetSD);
+            var (mode, effHp, effKi, effSd) = ResolveEffectivePotentialConfig(prof);
+            int stat = ChooseNextPotentialStat(me.cHPGoc, me.cMPGoc, me.cDamGoc, mode, effHp, effKi, effSd);
             if (stat < 0) return;
 
             int batch = ComputePotentialBatch(me.cTiemNang, me.cHPGoc, me.cMPGoc, me.cDamGoc, me.expForOneAdd,
-                stat, mode, prof.TargetHP, prof.TargetKI, prof.TargetSD);
+                stat, mode, effHp, effKi, effSd);
             if (batch <= 0 && Hint.isOnTask(3, 0) && me.cPower < 2500L)
             {
                 for (int alt = 0; alt <= 1; alt++)
                 {
                     if (alt == stat) continue;
                     int b = ComputePotentialBatch(me.cTiemNang, me.cHPGoc, me.cMPGoc, me.cDamGoc, me.expForOneAdd,
-                        alt, mode, prof.TargetHP, prof.TargetKI, prof.TargetSD);
+                        alt, mode, effHp, effKi, effSd);
                     if (b > 0) { stat = alt; batch = b; break; }
                 }
             }

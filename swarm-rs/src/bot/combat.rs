@@ -1,17 +1,19 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use crate::bot::combat_helper::{
-    choose_combat_skill, classify_loot_priority, compute_cluster_stand_x, compute_combat_stand_y,
-    compute_loot_pick_y, count_mob_neighbors, effective_skill_range, instant_blink_to,
-    is_fly_mob_type, is_loot_owner_accessible, is_mob_alive_for_combat, is_tdlt_blink_paused,
-    pick_safe_best_zone, should_crowd_switch_zone, should_try_remote_loot_pick, MIN_SKILL_SWITCH_GAP_MS,
-    SKILL_SWITCH_COOLDOWN_MS,
+    can_tdlt_stand_still_for_mob, choose_combat_skill, compute_cluster_stand_x,
+    compute_combat_stand_y, compute_effective_vertical_range, compute_flying_stand_x,
+    count_mob_neighbors, effective_skill_range, instant_blink_to, is_fly_mob_type,
+    is_mob_alive_for_combat, is_tdlt_blink_paused, pick_fallback_unblacklisted_zone,
+    pick_safe_best_zone, should_crowd_switch_zone, should_hover_keep_nudge, should_skip_super_mob,
+    AIR_GLIDE_STEP_PX, HOVER_KEEP_PX, MIN_SKILL_SWITCH_GAP_MS, SKILL_SWITCH_COOLDOWN_MS,
 };
+use crate::bot::loot_pick::{LootPickState, LootStepResult};
 use crate::bot::tuner::AutoPacer;
 #[cfg(test)]
-pub use crate::bot::combat_helper::estimate_conservative_hit_damage;
+pub use crate::bot::combat_helper::{can_tdlt_stand_still, estimate_conservative_hit_damage};
 pub use crate::bot::combat_helper::{
-    can_tdlt_stand_still, compute_effective_skill_cooldown_ms, MIN_GLOBAL_ATTACK_GAP_MS,
+    compute_effective_skill_cooldown_ms, MIN_GLOBAL_ATTACK_GAP_MS,
 };
 use crate::bot::profile::FarmProfile;
 use crate::bot::quest::QuestEngine;
@@ -71,7 +73,6 @@ pub struct CombatEngine {
     pub last_attack_ms: i64,
     pub last_skill_switch_ms: i64,
     pub last_move_ms: i64,
-    pub last_pick_ms: i64,
     pub last_zone_req_ms: i64,
     pub last_zone_switch_ms: i64,
     pub zone_req_attempts: u8,
@@ -89,13 +90,19 @@ pub struct CombatEngine {
     pub locked_mob_id: Option<u8>,
     pub last_attacked_mob_id: Option<u8>,
     pub same_mob_miss_count: u32,
-    pub lag_loot_skip_until: HashMap<i16, i64>,
-    pub loot_first_seen_ms: HashMap<i16, i64>,
-    pub loot_last_try_ms: HashMap<i16, i64>,
-    pub loot_try_count: HashMap<i16, u8>,
+    pub loot: LootPickState,
     pub last_combat_map_id: u16,
     pub last_combat_zone_id: i8,
     pub has_thu_hut_active: bool,
+    pub empty_mob_since_ms: i64,
+    pub empty_mob_resync_sent: bool,
+    pub last_air_move_ms: i64,
+    pub last_air_x: i16,
+    pub last_air_y: i16,
+    pub hover_dir: i16,
+    pub in_quest_combat: bool,
+    pub last_quest_prog_sig: u64,
+    pub last_quest_prog_ms: i64,
 }
 
 impl CombatEngine {
@@ -106,9 +113,14 @@ impl CombatEngine {
             self.last_pot_seen = st.potential;
             return;
         }
-        if st.power > self.last_power_seen || st.potential > self.last_pot_seen {
+        // Only real SM growth resets NoExp watchdog (passive TĐLT TN ticks must NEVER mask a deadlocked zone!).
+        let real_gain = st.power > self.last_power_seen
+            || (st.power >= 40_000_000_000 && st.potential > self.last_pot_seen);
+        if real_gain {
             self.last_exp_ms = now_ms;
             self.last_power_seen = st.power;
+            self.last_pot_seen = st.potential;
+        } else if st.potential < self.last_pot_seen {
             self.last_pot_seen = st.potential;
         }
     }
@@ -162,15 +174,33 @@ impl CombatEngine {
         if st.task.task_id < 2 && self.pending_zone.is_none() {
             return None;
         }
-        let pinned = zone_mode == "fixed" && fixed_zone >= 0 && (group_zone_pinned || !group_farm_enabled);
+        // Group mode lets Go QLTK coordinate boss evacuation; solo fixed mode still dodges lethal Broly/death-blacklisted zones!
+        let pinned = group_farm_enabled && zone_mode == "fixed" && fixed_zone >= 0 && group_zone_pinned;
         let blacklisted = !pinned && surv.is_zone_blacklisted(st.map_id, st.zone_id, now_ms);
         let no_exp = self.last_exp_sec(now_ms);
         let cur_others = st.count_other_players() as i32;
+        let quest_stall_switch = if self.in_quest_combat {
+            let q_sig = ((st.map_id as u64) << 40)
+                | (((st.zone_id as u8) as u64) << 32)
+                | (((st.task.task_id as u8) as u64) << 24)
+                | (((st.task.index as u8) as u64) << 16)
+                | (st.task.count as u16 as u64);
+            if q_sig != self.last_quest_prog_sig || self.last_quest_prog_ms <= 0 {
+                self.last_quest_prog_sig = q_sig;
+                self.last_quest_prog_ms = now_ms;
+            }
+            crate::bot::combat_helper::should_switch_zone_for_quest_kill_stall(
+                group_farm_enabled, zone_mode, true, cur_others, now_ms - self.last_quest_prog_ms,
+            )
+        } else {
+            self.last_quest_prog_ms = 0;
+            false
+        };
         let no_exp_switch = !group_farm_enabled && zone_mode != "fixed" && prof.no_exp_switch_sec > 10 && no_exp >= prof.no_exp_switch_sec;
         let forced_switch = self.pending_zone.is_some()
             || blacklisted
-            || (zone_mode == "fixed" && fixed_zone >= 0 && st.zone_id != fixed_zone)
-            || no_exp_switch;
+            || (zone_mode == "fixed" && fixed_zone >= 0 && st.zone_id != fixed_zone && !surv.is_zone_blacklisted(st.map_id, fixed_zone, now_ms))
+            || no_exp_switch || quest_stall_switch;
         let crowded = !group_farm_enabled && zone_mode != "fixed" && should_crowd_switch_zone(prof.max_players_in_zone, cur_others);
         if !forced_switch && !crowded {
             return None;
@@ -183,10 +213,11 @@ impl CombatEngine {
                 }
             }
         }
-        if now_ms - self.last_zone_switch_ms < 4000 {
+        // Respect TeaMobi post-map-enter settle window (~1.8s) so requestChangeZone never races finishLoadMap into a ghost zp=0 zone.
+        if (st.map_entered_ms > 0 && now_ms - st.map_entered_ms < 1800) || now_ms - self.last_zone_switch_ms < 4000 {
             return None;
         }
-        if zone_mode == "fixed" && fixed_zone >= 0 {
+        if zone_mode == "fixed" && fixed_zone >= 0 && !blacklisted && !surv.is_zone_blacklisted(st.map_id, fixed_zone, now_ms) {
             self.pending_zone = None;
             if st.zone_id == fixed_zone {
                 return None;
@@ -216,13 +247,15 @@ impl CombatEngine {
                 self.zone_req_attempts = 0;
                 self.pending_zone = None;
                 if forced_switch {
-                    let next_z = (st.zone_id.max(0) + 1) % 15;
+                    let next_z = pick_fallback_unblacklisted_zone(st.zone_id, |z| {
+                        surv.is_zone_blacklisted(st.map_id, z, now_ms)
+                    });
                     self.last_zone_switch_ms = now_ms;
                     self.last_exp_ms = now_ms;
                     out.push(tx::request_change_zone(next_z));
                     return Some(format!("Chuyển thẳng sang khu K{}", next_z));
                 }
-                self.last_zone_switch_ms = now_ms + 8_000;
+                self.last_zone_switch_ms = now_ms + 56_000;
                 return None;
             }
             if now_ms - self.last_zone_req_ms >= 2500 {
@@ -249,16 +282,17 @@ impl CombatEngine {
             forced_switch,
             &zone_tuples,
         ) {
-            if no_exp_switch && cur_others > 0 {
+            if (no_exp_switch || quest_stall_switch) && cur_others > 0 {
                 surv.mark_boss_zone(st.map_id, st.zone_id, now_ms + 90_000);
             }
             self.last_zone_switch_ms = now_ms;
             self.last_exp_ms = now_ms;
+            self.last_quest_prog_ms = now_ms;
             out.push(tx::request_change_zone(bz));
             return Some(format!("Đổi sang khu vắng K{}", bz));
         }
         if !forced_switch {
-            self.last_zone_switch_ms = now_ms + 8_000;
+            self.last_zone_switch_ms = now_ms + 56_000;
         }
         None
     }
@@ -279,11 +313,13 @@ impl CombatEngine {
             self.locked_mob_id = None;
             self.last_attacked_mob_id = None;
             self.same_mob_miss_count = 0;
-            self.lag_loot_skip_until.clear();
-            self.loot_first_seen_ms.clear();
-            self.loot_last_try_ms.clear();
-            self.loot_try_count.clear();
+            self.loot.clear();
             self.pacer.on_zone_change();
+            self.empty_mob_since_ms = 0;
+            self.empty_mob_resync_sent = false;
+            self.last_air_move_ms = 0;
+            self.last_air_x = i16::MIN;
+            self.last_air_y = i16::MIN;
             st.selected_skill_tpl = -1;
         }
         self.watchdog.sync_location(st.map_id, st.zone_id);
@@ -294,16 +330,44 @@ impl CombatEngine {
             self.locked_mob_id = None;
             self.target_mob_name.clear();
             self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
-            self.try_pick_loot(st, prof, world, now_ms, tdlt_active, false, out);
-            return "Chờ quái hồi sinh...".into();
+            if !st.mobs.is_empty() && forced_mob_tpl.is_none() && quest.preferred_mob_ids.is_empty() && quest.preferred_mob_keyword.is_empty() {
+                if self.empty_mob_since_ms == 0 { self.empty_mob_since_ms = now_ms; }
+                let empty_ms = now_ms - self.empty_mob_since_ms;
+                if empty_ms >= 22_000 && !self.empty_mob_resync_sent {
+                    self.empty_mob_resync_sent = true;
+                    out.push(tx::finish_load_map());
+                } else if empty_ms >= 38_000 && now_ms - self.last_zone_switch_ms >= 10_000 {
+                    self.empty_mob_since_ms = now_ms;
+                    self.empty_mob_resync_sent = false;
+                    self.last_zone_switch_ms = now_ms;
+                    let bounce_z = (st.zone_id.max(0) + 1) % 15;
+                    out.push(tx::request_change_zone(bounce_z));
+                    return format!("Resync khu K{} (quái kẹt không hồi sinh)...", bounce_z);
+                }
+            }
+            let lres = self.loot.tick_combat_loot(
+                st, prof, world, now_ms, tdlt_active, self.has_thu_hut_active, false, out,
+            );
+            return if lres.is_busy() {
+                "Nhặt vật phẩm...".into()
+            } else {
+                "Chờ quái hồi sinh...".into()
+            };
         };
+        self.empty_mob_since_ms = 0;
+        self.empty_mob_resync_sent = false;
         self.locked_mob_id = Some(target.mob_id);
 
-        // Pick nearby loot / gold / dragon balls (blink or hop into <=42px pick range when needed)
+        // Unified 2-tick loot pickup: NEVER combine move + pick_item + attack in one tick (even under TĐLT!)
         let has_mob_near = (st.cx - if target.x_first > 0 { target.x_first } else { target.x }).abs() <= 120;
-        let moved_for_loot = self.try_pick_loot(st, prof, world, now_ms, tdlt_active, has_mob_near, out);
-        if moved_for_loot && !tdlt_active {
-            return "Nhặt vật phẩm...".into();
+        let loot_res = self.loot.tick_combat_loot(
+            st, prof, world, now_ms, tdlt_active, self.has_thu_hut_active, has_mob_near, out,
+        );
+        if loot_res.is_busy() {
+            return match loot_res {
+                LootStepResult::Moved => "Áp sát nhặt vật phẩm...".into(),
+                _ => "Nhặt vật phẩm...".into(),
+            };
         }
 
         self.target_mob_name = world.mob_name(target.template_id);
@@ -338,10 +402,12 @@ impl CombatEngine {
         let dy = (st.cy - anchor_y).abs();
 
         let is_fly = is_fly_mob_type(world.mob_type(target.template_id));
-        let tdlt_stand_still = can_tdlt_stand_still(
+        let eff_range_y = compute_effective_vertical_range(range_y, is_fly);
+        let tdlt_stand_still = can_tdlt_stand_still_for_mob(
             tdlt_active,
             prof.tele_to_mob_tdlt,
             target.template_id,
+            is_fly,
             self.watchdog.whiff_hits(),
             dx,
             dy,
@@ -349,22 +415,43 @@ impl CombatEngine {
             range_y,
         );
 
-        // Ghost-mob guard: only ghost-kill when actually in close range (<=48px) AND >=8 unconfirmed hits AND >=3.5s
-        // without confirm — never ghost-kill a living flying/far mob while TĐLT stand-still is whiffing from across the map!
+        // Server-Authoritative Recovery (Rule 14): NEVER mutate `m.is_die = true / status = 0` outside proto/rx*.rs!
+        // Unconfirmed hits -> first resync directly onto actual (target.x, target.y), then temporary HitWatchdog blacklist + zone switch.
         let same_mob = self.last_attacked_mob_id == Some(target.mob_id);
         if !same_mob || (self.last_attack_ms > 0 && st.last_hit_confirm_ms >= self.last_attack_ms) {
             self.same_mob_miss_count = 0;
         }
         if same_mob
-            && self.same_mob_miss_count >= 8
-            && now_ms - st.last_hit_confirm_ms >= 3_500
-            && dx <= 48
-            && dy <= 48
+            && self.same_mob_miss_count == 5
+            && now_ms - st.last_hit_confirm_ms >= 2_500
         {
-            if let Some(gm) = st.mobs.iter_mut().find(|m| m.mob_id == target.mob_id) {
-                gm.is_die = true;
-                gm.status = 0;
+            let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(2000);
+            let r_stand_x = if is_fly { compute_flying_stand_x(st.cx, target.x, map_w, true) } else { target.x };
+            let r_floor = st
+                .map_grid
+                .as_ref()
+                .map(|g| g.find_floor_y(&st.tile_types, r_stand_x, target.y))
+                .unwrap_or(target.y);
+            let r_stand_y = compute_combat_stand_y(target.y, r_floor, is_fly);
+            let r_snap = !is_fly && r_stand_y == r_floor;
+            if let Some(rs) = ready_skill.as_ref() {
+                st.selected_skill_tpl = rs.template_id as i16;
+                out.push(tx::select_skill(rs.template_id as i16));
             }
+            if tdlt_blink_avail {
+                instant_blink_to(st, r_stand_x, r_stand_y, r_snap, now_ms, out);
+            } else {
+                let hop = if r_snap { 96 } else { AIR_GLIDE_STEP_PX };
+                move_toward(st, r_stand_x, r_stand_y, hop, true, now_ms, &mut self.last_move_ms, out);
+            }
+            self.same_mob_miss_count = 6;
+            return format!("Đồng bộ vị trí {}", self.target_mob_name);
+        }
+        if same_mob
+            && self.same_mob_miss_count >= 8
+            && now_ms - st.last_hit_confirm_ms >= 4_000
+        {
+            self.watchdog.blacklist_mob(target.mob_id, now_ms, 12_000);
             self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
             self.pacer.reset_miss_streak();
             self.locked_mob_id = None;
@@ -382,10 +469,14 @@ impl CombatEngine {
             if !other_avail && self.pending_zone.is_none() {
                 self.pending_zone = Some(-1);
             }
-            return format!("Bỏ qua quái ảo {}", self.target_mob_name);
+            return format!(
+                "Tạm né {} ({}/{}HP lv{} st{} m=({},{}) f=({},{}) p=({},{}) mg={}ms)",
+                self.target_mob_name, target.hp, target.max_hp, target.level_boss, target.status,
+                target.x, target.y, target.x_first, target.y_first, st.cx, st.cy, self.pacer.extra_margin_ms
+            );
         }
 
-        if !tdlt_stand_still && (dx > range_x || dy > range_y) {
+        if !tdlt_stand_still && (dx > range_x || dy > eff_range_y) {
             let tdlt_blink = tdlt_blink_avail;
             // TĐLT Zero-Chase: do not chase while cooling down; once ready, 1-packet instant blink + attack same tick!
             if tdlt_blink
@@ -394,7 +485,10 @@ impl CombatEngine {
             {
                 return format!("Đánh {} ({} HP)", self.target_mob_name, target.hp);
             }
-            let stand_x = if (tdlt_blink && self.watchdog.whiff_hits() >= 1) || is_fly {
+            let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(2000);
+            let stand_x = if is_fly {
+                compute_flying_stand_x(st.cx, anchor_x, map_w, false)
+            } else if tdlt_blink && self.watchdog.whiff_hits() >= 1 {
                 anchor_x
             } else {
                 let others = self.collect_cluster_anchors(st, target.mob_id, quest, world, now_ms);
@@ -409,14 +503,56 @@ impl CombatEngine {
             let snap_floor = !is_fly && stand_y == floor_y;
             if tdlt_blink {
                 instant_blink_to(st, stand_x, stand_y, snap_floor, now_ms, out);
+            } else if is_fly {
+                let cur_air = st
+                    .map_grid
+                    .as_ref()
+                    .map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0)
+                    .unwrap_or(false);
+                let gfy = st
+                    .map_grid
+                    .as_ref()
+                    .map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy))
+                    .unwrap_or(st.cy);
+                if !cur_air && (st.cx - stand_x).abs() > 48 && gfy <= st.cy + 48 {
+                    move_toward(st, stand_x, gfy, 72, false, now_ms, &mut self.last_move_ms, out);
+                } else {
+                    move_toward(st, stand_x, stand_y, AIR_GLIDE_STEP_PX, true, now_ms, &mut self.last_move_ms, out);
+                }
             } else {
-                move_toward(st, stand_x, stand_y, 108, true, now_ms, &mut self.last_move_ms, out);
+                move_toward(st, stand_x, stand_y, 96, false, now_ms, &mut self.last_move_ms, out);
             }
             self.same_mob_miss_count = 0;
-            if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > range_y {
+            if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > eff_range_y {
                 self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
                 return format!("Áp sát {}", self.target_mob_name);
             }
+        }
+
+        // Anti-air-hover guard (`ModTrain hoverKeep ±4px / 2.5s`): prevents TeaMobi RESET_POINT drops mid-air.
+        let airborne_now = !crate::world::shared::is_air_map(st.map_id)
+            && st.map_grid.as_ref().map(|g| {
+                g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0
+                    && st.cy < g.find_floor_y(&st.tile_types, st.cx, st.cy) - 12
+            }).unwrap_or(false);
+        if !airborne_now || st.cx != self.last_air_x || st.cy != self.last_air_y || self.last_air_move_ms <= 0 {
+            self.last_air_x = st.cx;
+            self.last_air_y = st.cy;
+            self.last_air_move_ms = if airborne_now { now_ms } else { 0 };
+        } else if should_hover_keep_nudge(true, st.cx, st.cy, self.last_air_x, self.last_air_y, self.last_air_move_ms, now_ms) {
+            if self.hover_dir == 0 { self.hover_dir = HOVER_KEEP_PX; }
+            let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
+            let mut nx = (st.cx + self.hover_dir).clamp(2, max_w);
+            if nx == st.cx { nx = (st.cx - self.hover_dir).clamp(2, max_w); }
+            self.hover_dir = -self.hover_dir;
+            st.cdir = if nx >= st.cx { 1 } else { -1 };
+            st.cx = nx;
+            st.cx_send = nx;
+            st.cy_send = st.cy;
+            self.last_air_x = nx;
+            self.last_air_y = st.cy;
+            self.last_air_move_ms = now_ms;
+            out.push(tx::char_move(true, nx, Some(st.cy)));
         }
 
         let Some(sk) = ready_skill else {
@@ -445,7 +581,7 @@ impl CombatEngine {
         let prev_conf = self.pacer.confirmed_hits;
         let prev_miss = self.pacer.missed_hits;
         self.pacer.on_attack_sent(now_ms, st.last_hit_confirm_ms, eff_cd, solo_zone, in_warmup);
-        let in_attack_range = (st.cx - anchor_x).abs() <= range_x && (st.cy - anchor_y).abs() <= range_y;
+        let in_attack_range = (st.cx - anchor_x).abs() <= range_x && (st.cy - anchor_y).abs() <= eff_range_y;
         if same_mob && self.last_attack_ms > 0 {
             if self.pacer.confirmed_hits > prev_conf {
                 self.same_mob_miss_count = 0;
@@ -479,21 +615,20 @@ impl CombatEngine {
         if !tdlt_stand_still && (self.watchdog.whiff_hits() == 3 || wd == HitWatchdogAction::ResyncMove) {
             st.selected_skill_tpl = sk_tpl;
             out.push(tx::select_skill(sk_tpl));
+            let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(2000);
+            let r_stand_x = if is_fly { compute_flying_stand_x(st.cx, target.x, map_w, true) } else { target.x };
             let r_floor = st
                 .map_grid
                 .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, target.x, target.y))
+                .map(|g| g.find_floor_y(&st.tile_types, r_stand_x, target.y))
                 .unwrap_or(target.y);
             let r_stand_y = compute_combat_stand_y(target.y, r_floor, is_fly);
             let r_snap = !is_fly && r_stand_y == r_floor;
             if tdlt_active && !is_tdlt_blink_paused(st, now_ms) {
-                instant_blink_to(st, target.x, r_stand_y, r_snap, now_ms, out);
+                instant_blink_to(st, r_stand_x, r_stand_y, r_snap, now_ms, out);
             } else {
-                st.cx = target.x;
-                st.cy = r_stand_y;
-                st.cx_send = target.x;
-                st.cy_send = r_stand_y;
-                out.push(tx::char_move(is_fly, target.x, Some(r_stand_y)));
+                let hop = if r_snap { 96 } else { AIR_GLIDE_STEP_PX };
+                move_toward(st, r_stand_x, r_stand_y, hop, true, now_ms, &mut self.last_move_ms, out);
             }
         } else if wd == HitWatchdogAction::SkipMob {
             let filter = forced_mob_tpl.is_none()
@@ -512,132 +647,7 @@ impl CombatEngine {
             self.pending_zone = Some(-1);
         }
         let suffix = if tdlt_stand_still { " · TĐLT Đứng im" } else { "" };
-        format!("Đánh {} ({} HP{})", self.target_mob_name, target.hp, suffix)
-    }
-
-    fn try_pick_loot(
-        &mut self,
-        st: &mut SessionState,
-        prof: &FarmProfile,
-        world: &SharedWorld,
-        now_ms: i64,
-        tdlt_active: bool,
-        has_mob_near: bool,
-        out: &mut Vec<Packet>,
-    ) -> bool {
-        if self.lag_loot_skip_until.len() > 64 {
-            self.lag_loot_skip_until.clear();
-        }
-        if self.loot_first_seen_ms.len() > 128 {
-            self.loot_first_seen_ms.clear();
-        }
-        if self.loot_last_try_ms.len() > 128 {
-            self.loot_last_try_ms.clear();
-        }
-        if self.loot_try_count.len() > 128 {
-            self.loot_try_count.clear();
-        }
-        let bag_full = st.free_bag_slots() == 0;
-        let can_tdlt_blink = tdlt_active && !is_tdlt_blink_paused(st, now_ms);
-        let mut best: Option<(u8, u8, i32, i16, i16, i16, u8)> = None;
-        for it in &st.items {
-            if self.lag_loot_skip_until.get(&it.item_map_id).copied().unwrap_or(0) > now_ms {
-                continue;
-            }
-            if let Some(&last_try) = self.loot_last_try_ms.get(&it.item_map_id) {
-                if now_ms - last_try < 450 {
-                    continue;
-                }
-            }
-            let first_seen = *self.loot_first_seen_ms.entry(it.item_map_id).or_insert(now_ms);
-            if !is_loot_owner_accessible(it.player_id, st.char_id, now_ms - first_seen) {
-                continue;
-            }
-            let item_tp = world.item_type(it.template_id);
-            let prio = classify_loot_priority(
-                bag_full,
-                prof.pick_all,
-                prof.auto_drop_items,
-                &prof.drop_item_ids,
-                &prof.pick_item_ids,
-                it.template_id as i32,
-                item_tp,
-                it.player_id,
-            );
-            if prio == 0 {
-                continue;
-            }
-            let dist = (st.cx - it.x).abs() as i32 + (st.cy - it.y).abs() as i32;
-            let max_dist = if tdlt_active || !has_mob_near {
-                10_000
-            } else if prio >= 3 {
-                700
-            } else {
-                180
-            };
-            if dist > max_dist {
-                continue;
-            }
-            let own_rank = if it.player_id == st.char_id
-                || it.player_id == -st.char_id
-                || it.player_id == -1
-                || it.player_id == 0
-            {
-                1
-            } else {
-                0
-            };
-            let tries = self.loot_try_count.get(&it.item_map_id).copied().unwrap_or(0);
-            let better = best
-                .map(|(bp, bo, bd, _, _, _, _)| {
-                    prio > bp || (prio == bp && (own_rank > bo || (own_rank == bo && dist < bd)))
-                })
-                .unwrap_or(true);
-            if better {
-                best = Some((prio, own_rank, dist, it.item_map_id, it.x, it.y, tries));
-            }
-        }
-        let Some((_, _, _, item_map_id, ix, iy, tries)) = best else {
-            return false;
-        };
-        let dx_loot = (st.cx - ix).abs();
-        let dy_loot = (st.cy - iy).abs();
-        let direct_pick = should_try_remote_loot_pick(tdlt_active, self.has_thu_hut_active, dx_loot, dy_loot, tries);
-        let mut moved = false;
-        if !direct_pick {
-            if can_tdlt_blink && now_ms - self.last_pick_ms < 260 {
-                return false;
-            }
-            let floor_y = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, ix, iy))
-                .unwrap_or(iy);
-            let (pick_y, snap) = compute_loot_pick_y(iy, floor_y);
-            if can_tdlt_blink {
-                instant_blink_to(st, ix, pick_y, snap, now_ms, out);
-            } else {
-                move_toward(st, ix, pick_y, 108, snap, now_ms, &mut self.last_move_ms, out);
-            }
-            moved = true;
-            if (st.cx - ix).abs() > 60 || (st.cy - iy).abs() > 65 {
-                return true;
-            }
-        }
-        if now_ms - self.last_pick_ms < 260 {
-            return moved;
-        }
-        self.last_pick_ms = now_ms;
-        self.loot_last_try_ms.insert(item_map_id, now_ms);
-        let next_tries = tries.saturating_add(1);
-        if next_tries >= 6 {
-            self.lag_loot_skip_until.insert(item_map_id, now_ms + 10_000);
-            self.loot_try_count.insert(item_map_id, 0);
-        } else {
-            self.loot_try_count.insert(item_map_id, next_tries);
-        }
-        out.push(tx::pick_item(item_map_id));
-        moved
+        format!("Đánh {} ({}/{} HP lv{} mg={}ms{})", self.target_mob_name, target.hp, target.max_hp, target.level_boss, self.pacer.extra_margin_ms, suffix)
     }
 
     fn collect_cluster_anchors(
@@ -699,6 +709,7 @@ impl CombatEngine {
         let mut candidates: Vec<&MobState> = Vec::with_capacity(st.mobs.len());
         let mut anchors: Vec<(i16, i16)> = Vec::with_capacity(st.mobs.len());
         let mut locked: Option<MobState> = None;
+        let mut super_fallback: Option<(i32, MobState)> = None;
         let mut fallback: Option<(i32, MobState)> = None;
         for m in &st.mobs {
             if !is_mob_alive_for_combat(m) {
@@ -715,6 +726,12 @@ impl CombatEngine {
             let mx = if m.x_first > 0 { m.x_first } else { m.x };
             let my = if m.y_first > 0 { m.y_first } else { m.y };
             let d = (st.cx - mx).abs() as i32 + (st.cy - my).abs() as i32;
+            if should_skip_super_mob(m.level_boss, st.hp_max) {
+                if super_fallback.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
+                    super_fallback = Some((d, m.clone()));
+                }
+                continue;
+            }
             if self.watchdog.is_blacklisted(m.mob_id, now_ms) {
                 if fallback.as_ref().map(|(bd, _)| d < *bd).unwrap_or(true) {
                     fallback = Some((d, m.clone()));
@@ -759,6 +776,9 @@ impl CombatEngine {
             }
         }
         if let Some((_, m)) = fallback {
+            return Some(m);
+        }
+        if let Some((_, m)) = super_fallback {
             return Some(m);
         }
         if forced_mob_tpl.is_none() && filter && !quest.strict_preferred_mob {

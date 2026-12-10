@@ -149,7 +149,9 @@ async fn run_session_inner(
                         b.send_event("login_heartbeat", &short);
                     }
                 }
-                sleep(wait_dur).await;
+                if sleep_or_stop(&mut stop_rx, wait_dur).await {
+                    return SessionOutcome::StoppedByControl;
+                }
                 continue;
             }
         };
@@ -312,6 +314,11 @@ async fn run_session_inner(
                     }
                     if f.contains("xincho") && f.contains("giay") {
                         let wait_s = crate::text::extract_first_number(&f).unwrap_or(15).clamp(5, 38) as u64;
+                        let msg = format!("Chờ cooldown đăng nhập ({}s)...", wait_s);
+                        fsm.set_state("LOGIN", &msg);
+                        if let Some(b) = bridge.as_ref() {
+                            b.send_event("login_heartbeat", &msg);
+                        }
                         need_reconnect_delay = Some(Duration::from_secs(wait_s + 2));
                         break;
                     }
@@ -537,10 +544,23 @@ async fn run_session_inner(
         if rotate_sticky_on_reconnect && cfg.base_proxy.is_sticky_template() {
             sticky_sid = random_session_id();
         }
-        sleep(need_reconnect_delay.unwrap_or(Duration::from_secs(5))).await;
+        if sleep_or_stop(&mut stop_rx, need_reconnect_delay.unwrap_or(Duration::from_secs(5))).await {
+            return SessionOutcome::StoppedByControl;
+        }
     }
 
     SessionOutcome::Error("exhausted attempts".into())
+}
+
+async fn sleep_or_stop(stop_rx: &mut Option<oneshot::Receiver<()>>, dur: Duration) -> bool {
+    let Some(rx) = stop_rx.as_mut() else {
+        sleep(dur).await;
+        return false;
+    };
+    tokio::select! {
+        _ = sleep(dur) => false,
+        _ = rx => true,
+    }
 }
 
 fn backup_registered_user(real_user: String, server_id: String) {

@@ -73,7 +73,7 @@ pub fn find_next_hop(
     if total == 0 || total > MAX_GRID_CELLS || types.len() < total {
         return None;
     }
-    let hop = max_hop_px.clamp(36, 144);
+    let hop = max_hop_px.clamp(24, 144);
     let dx = (dst_x - cur_x).abs();
     let dy = (dst_y - cur_y).abs();
     if dx <= 4 && dy <= 4 {

@@ -161,14 +161,14 @@ func (m *Manager) tickSquadClanRelay() {
 	m.mu.Lock()
 	m.ensureSquadMapsLocked()
 
-	// Gom danh sách acc thuộc chế độ auto_create_* theo từng server
+	// Gom danh sách acc thuộc chế độ auto_create_* theo từng server (bỏ qua Mốc 2 NV#12 vì đến NV vào bang là ngưng, không tạo bang)
 	squadBySv := make(map[string][]model.Account)
 	for _, a := range accs {
 		if isAuxRole(a.AccountRole) {
 			continue
 		}
 		p, ok := profMap[a.ProfileID]
-		if !ok || !isSquadAutoCreateMode(p.ProfileClanMode) {
+		if !ok || !isSquadAutoCreateMode(p.ProfileClanMode) || stopsAtClanQuestWithoutCreating(a, p) {
 			continue
 		}
 		squadBySv[a.ServerID] = append(squadBySv[a.ServerID], a)

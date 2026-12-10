@@ -2,7 +2,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::proto::codec::{Packet, Reader};
-use crate::proto::rx_map::{parse_load_info_map, parse_other_char, read_item_array, recount_potions};
+use crate::proto::rx_map::{parse_load_info_map, parse_other_char_core, read_item_array, recount_potions};
 use crate::proto::rx_static::{parse_item_new, parse_update_map, parse_update_skill};
 use crate::proto::tx;
 use crate::state::{ScreenPhase, SessionState};
@@ -176,7 +176,13 @@ pub fn handle_sub_command(
         7 => {
             let cid = rd.read_i32()?;
             let clan_id = rd.read_i32()?;
-            if let Ok(oc) = parse_other_char(cid, clan_id, rd) {
+            let prev_flag = st
+                .other_flags
+                .get(&cid)
+                .copied()
+                .or_else(|| st.others.iter().find(|c| c.char_id == cid).map(|c| c.c_flag))
+                .unwrap_or(0);
+            if let Ok(oc) = parse_other_char_core(cid, clan_id, rd, prev_flag) {
                 if let Some(ex) = st.others.iter_mut().find(|c| c.char_id == cid) {
                     *ex = oc;
                 } else {
@@ -263,4 +269,84 @@ pub fn handle_sub_command(
         _ => {}
     }
     Ok(())
+}
+
+/// Mirror `Controller.cs` top-level notice opcodes into `st.pending_info_queue`:
+/// `-25` / `94` / `35` (`info1.addInfo(utf)`), `92` (`info1.addInfo(str2)` when `sender == ""`),
+/// `-70` (`BIG_MESSAGE` `ChatPopup.serverChatPopUp`).
+pub fn handle_server_notice_packet(cmd: i8, rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result<()> {
+    match cmd {
+        -25 | 94 | 35 => {
+            let text = rd.read_utf()?;
+            st.last_info = Some(text.clone());
+            st.pending_info_queue.push(text);
+        }
+        92 => {
+            let sender = rd.read_utf()?;
+            let text = rd.read_utf()?;
+            if sender.is_empty() && !text.trim().is_empty() {
+                st.last_info = Some(text.clone());
+                st.pending_info_queue.push(text);
+            }
+        }
+        -70 => {
+            let avatar = rd.read_i16()?;
+            let text = rd.read_utf()?;
+            if !text.trim().is_empty() {
+                // Mirror Controller.cs:3434 ChatPopup.addBigMessage -> popup_text ONLY (consumed by daily.rs on Map 47),
+                // NOT info1 pending_info_queue so Guest (-101) login nag popups never pollute server info notices.
+                st.popup_text = Some((avatar, text));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::rx::handle_packet;
+
+    fn put_utf(buf: &mut Vec<u8>, s: &str) {
+        let b = s.as_bytes();
+        buf.extend_from_slice(&(b.len() as u16).to_be_bytes());
+        buf.extend_from_slice(b);
+    }
+
+    #[test]
+    fn pass21_decodes_cmd_35_92_and_neg70_into_pending_info_queue() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut st = SessionState::default();
+
+        // cmd = 35 (Controller.cs:5228 info1.addInfo)
+        let mut d35 = Vec::new();
+        put_utf(&mut d35, "Hôm nay bạn đã hết nhiệm vụ rồi");
+        let _ = handle_packet(&Packet { cmd: 35, data: d35 }, &mut st, &world, 1000);
+        assert_eq!(st.pending_info_queue.len(), 1);
+        assert!(st.pending_info_queue[0].contains("hết nhiệm vụ"));
+
+        // cmd = 92 with empty sender -> system notice into info1; non-empty sender -> global player chat ignored
+        let mut d92_sys = Vec::new();
+        put_utf(&mut d92_sys, "");
+        put_utf(&mut d92_sys, "Số nhiệm vụ còn lại: 0");
+        let _ = handle_packet(&Packet { cmd: 92, data: d92_sys }, &mut st, &world, 1000);
+        assert_eq!(st.pending_info_queue.len(), 2);
+
+        let mut d92_chat = Vec::new();
+        put_utf(&mut d92_chat, "SomePlayer");
+        put_utf(&mut d92_chat, "bán vàng giá rẻ");
+        let _ = handle_packet(&Packet { cmd: 92, data: d92_chat }, &mut st, &world, 1000);
+        assert_eq!(st.pending_info_queue.len(), 2);
+
+        // cmd = -70 BIG_MESSAGE (Controller.cs:3426) -> popup_text only (does not pollute pending_info_queue)
+        let mut d70 = Vec::new();
+        d70.extend_from_slice(&17i16.to_be_bytes());
+        put_utf(&mut d70, "Bạn đã hết lượt nhiệm vụ hôm nay");
+        d70.push(0);
+        let _ = handle_packet(&Packet { cmd: -70, data: d70 }, &mut st, &world, 1000);
+        assert_eq!(st.pending_info_queue.len(), 2);
+        assert_eq!(st.popup_text.as_ref().map(|(a, _)| *a), Some(17));
+        assert!(st.popup_text.as_ref().unwrap().1.contains("hết lượt"));
+    }
 }

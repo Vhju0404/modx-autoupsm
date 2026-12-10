@@ -171,6 +171,14 @@ pub fn classify_create_char_dialog(raw: &str) -> CreateCharDialogAction {
     CreateCharDialogAction::RetryName
 }
 
+/// True when TeaMobi blocks a Guest (-101 `User...`) account from changing maps at >= 1.5M SM:
+/// `"Hãy vào menu chọn đăng ký để bảo vệ tài khoản"`.
+pub fn is_guest_protect_wall_notice(text: &str) -> bool {
+    let f = fold_vi(text);
+    f.contains("dangkydebaovetaikhoan")
+        || (f.contains("dangky") && f.contains("baovetaikhoan"))
+}
+
 /// Generate clean `[a-z0-9]` 7-9 char name starting with letter, avoiding blocked tokens.
 pub fn generate_clean_char_name(prefix: &str, attempt: u32) -> String {
     const LETTERS: &[u8] = b"abcdefghjkmnpqrstuvwxyz";

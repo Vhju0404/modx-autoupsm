@@ -117,6 +117,10 @@ struct TelemetryBody {
     last_exp_sec: i32,
     hits_per_min: i32,
     total_hits: u64,
+    pick_tx: u64,
+    pick_ok: u64,
+    reset_point_count: u32,
+    mob_blacklist_count: u64,
     target_mob: String,
     active_skill: String,
     hp: i64,
@@ -195,6 +199,9 @@ impl HubBridge {
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
 
             loop {
+                if out_rx.is_closed() {
+                    return;
+                }
                 match TcpStream::connect(addr).await {
                     Ok(stream) => {
                         let _ = stream.set_nodelay(true);
@@ -209,6 +216,9 @@ impl HubBridge {
                         })
                         .unwrap_or_default();
                         if wr.write_all(format!("{}\n", hello).as_bytes()).await.is_err() {
+                            if out_rx.is_closed() {
+                                return;
+                            }
                             sleep(Duration::from_secs(1)).await;
                             continue;
                         }
@@ -258,11 +268,10 @@ impl HubBridge {
                             }
                         }
                     }
-                    Err(_) => {
-                        if out_rx.is_closed() {
-                            return;
-                        }
-                    }
+                    Err(_) => {}
+                }
+                if out_rx.is_closed() {
+                    return;
                 }
                 sleep(Duration::from_secs(1)).await;
             }
@@ -349,6 +358,10 @@ impl HubBridge {
             last_exp_sec: fsm.combat.last_exp_sec(now_ms),
             hits_per_min: fsm.combat.hits_per_min(now_ms),
             total_hits: st.total_hits,
+            pick_tx: st.pick_tx,
+            pick_ok: st.pick_ok,
+            reset_point_count: st.reset_point_count,
+            mob_blacklist_count: fsm.combat.watchdog.blacklist_count,
             target_mob: fsm.combat.target_mob_name.clone(),
             active_skill: fsm.combat.active_skill_name.clone(),
             hp: if in_game { st.hp } else { 0 },
@@ -509,5 +522,29 @@ mod tests {
         assert_eq!(sig.len(), 16);
         assert_eq!(sig, compute_session_sig(" acc_1 "));
         assert_eq!(base64_encode(b"NRO"), "TlJP");
+    }
+
+    #[tokio::test]
+    async fn dropped_hub_bridge_never_reconnects_after_peer_disconnect() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+        let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = ln.local_addr().unwrap().port();
+        let bridge = HubBridge::connect(port, "acc_drop_test".into(), "u_drop".into());
+        let (mut s1, _) = tokio::time::timeout(Duration::from_secs(2), ln.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut buf = [0u8; 256];
+        let n = tokio::time::timeout(Duration::from_secs(2), s1.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(n > 0 && std::str::from_utf8(&buf[..n]).unwrap_or("").contains("hello"));
+        drop(bridge);
+        drop(s1);
+        // Must NOT reconnect after 1.3s once out_tx is dropped
+        let second = tokio::time::timeout(Duration::from_millis(1350), ln.accept()).await;
+        assert!(second.is_err(), "dropped HubBridge leaked a zombie reconnect");
     }
 }

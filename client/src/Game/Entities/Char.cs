@@ -7374,7 +7374,11 @@ public class Char : IMapObject
 		GameScr.gI().twHp = 0L;
 		GameScr.gI().isInjureMp = true;
 		GameScr.gI().twMp = 0L;
-		if (cHP < 0)
+		if (me && !isDie && !meDead && statusMe != 14 && cHP < 1L)
+		{
+			cHP = 1L;
+		}
+		else if (cHP < 0)
 		{
 			cHP = 0L;
 		}

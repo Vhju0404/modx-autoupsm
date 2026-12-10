@@ -46,11 +46,20 @@ pub fn classify_skill3_book_name(name: &str) -> Option<i8> {
 
 pub fn is_skill3_confirm_text(text: &str, auto_skill3: bool, char_gender: i8) -> bool {
     let f = fold_vi(text);
-    if !f.contains("cochacmuondung") || f.contains("thaiduonghasan") || !auto_skill3 {
+    let has_verb = f.contains("cochacmuondung") || f.contains("muonhoc") || f.contains("sudung");
+    if !has_verb || f.contains("thaiduonghasan") || !auto_skill3 {
         return false;
     }
     (char_gender == 1 && f.contains("trithuong"))
         || (char_gender == 2 && f.contains("taitaonangluong"))
+}
+
+pub fn skill3_book_retry_cooldown_ms(attempt_num: u32) -> i64 {
+    match attempt_num {
+        0 | 1 => 25_000,
+        2 => 120_000,
+        _ => 300_000,
+    }
 }
 
 pub fn is_regular_skill_book_confirm_text(text: &str) -> bool {
@@ -91,6 +100,7 @@ pub fn normalize_threshold_pct(raw_pct: i32) -> i32 {
     v.clamp(10, 95)
 }
 
+#[allow(dead_code)]
 pub fn should_start_xayda_ttnl(
     auto_skill3: bool,
     gender: i8,
@@ -265,6 +275,8 @@ pub struct Skill3Engine {
     pub last_attach_ms: i64,
     pub logged_attached_skill: Option<i8>,
     pub book_cooldown_until: HashMap<i16, i64>,
+    pub book_attempts: HashMap<i16, u32>,
+    pub last_learned_skill3_lv: i32,
 
     pub charging_ttnl: bool,
     pub charge_started_ms: i64,
@@ -273,6 +285,8 @@ pub struct Skill3Engine {
     pub last_charge_tick_ms: i64,
     pub last_ttnl_stop_ms: i64,
     pub charge_map_id: u16,
+    pub ttnl_kite_started_ms: i64,
+    pub ttnl_last_move_ms: i64,
 
     pub pending_heal_fire_ms: i64,
     pub pending_heal_cd_ms: i64,
@@ -303,6 +317,8 @@ impl Skill3Engine {
         self.heal_verify_at_ms = 0;
         self.heal_verify_target_cid = 0;
         self.ally_heal_backoff_until_ms.clear();
+        self.book_attempts.clear();
+        self.book_cooldown_until.clear();
         self.logged_attached_skill = None;
     }
 
@@ -418,6 +434,11 @@ impl Skill3Engine {
             let learned_lv = Self::find_learned_skill(st, world, sk_id)
                 .map(|s| (s.point as i32).max(1))
                 .unwrap_or(0);
+            if learned_lv > self.last_learned_skill3_lv {
+                self.last_learned_skill3_lv = learned_lv;
+                self.book_attempts.clear();
+                self.book_cooldown_until.clear();
+            }
             if let Ok(meta) = world.meta.read() {
                 for it in st.bag.iter().flatten() {
                     let Some(tpl) = meta.items.get(&it.template_id) else { continue };
@@ -436,8 +457,14 @@ impl Skill3Engine {
                     if self.book_cooldown_until.get(&tpl.id).copied().unwrap_or(0) > now_ms {
                         continue;
                     }
-                    self.book_cooldown_until.insert(tpl.id, now_ms + 25_000);
-                    events.push(BotEvent::QuestInfo(format!("Tự học Skill 3: {}", tpl.name)));
+                    let tries = self.book_attempts.entry(tpl.id).or_insert(0);
+                    *tries = tries.saturating_add(1);
+                    let attempt_num = *tries;
+                    self.book_cooldown_until
+                        .insert(tpl.id, now_ms + skill3_book_retry_cooldown_ms(attempt_num));
+                    if attempt_num == 1 {
+                        events.push(BotEvent::QuestInfo(format!("Tự học Skill 3: {}", tpl.name)));
+                    }
                     out.push(tx::use_item(0, 1, it.index_ui, -1));
                     return;
                 }
@@ -467,12 +494,14 @@ impl Skill3Engine {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn tick_support(
         &mut self,
         st: &mut SessionState,
         prof: &FarmProfile,
         world: &SharedWorld,
         nav_busy: bool,
+        has_bat_tu: bool,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
@@ -562,13 +591,34 @@ impl Skill3Engine {
             if (nav_busy && !in_safe_village) || now_ms < self.last_ttnl_stop_ms || now_ms - self.last_ttnl_stop_ms < 1_200 {
                 return None;
             }
-            if !should_start_xayda_ttnl(true, st.gender, st.hp, st.hp_max, st.mp, st.mp_max, threshold_pct) {
+            let eff_hp_pct = if has_bat_tu { 5 } else { crate::bot::combat_helper::effective_low_hp_threshold_pct(threshold_pct, st.hp_max) };
+            let low_hp = st.hp <= 1 || (st.hp_max > 0 && st.hp * 100 <= st.hp_max * eff_hp_pct as i64);
+            let low_mp = st.mp_max > 0 && st.mp * 100 < st.mp_max * threshold_pct as i64;
+            let low_stam = st.max_stamina > 0 && st.stamina <= 20;
+            if !low_hp && !low_mp && !low_stam {
                 return None;
             }
             let sk = Self::find_learned_skill(st, world, SKILL_TTNL)?;
             if !Self::is_support_skill_ready(st, &sk, now_ms) {
+                self.ttnl_kite_started_ms = 0;
                 return None;
             }
+            if !in_safe_village {
+                let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1200);
+                let mob_xs: Vec<i16> = st.mobs.iter()
+                    .filter(|m| crate::bot::combat_helper::is_mob_alive_for_combat(m))
+                    .map(|m| if m.x_first > 0 { m.x_first } else { m.x })
+                    .collect();
+                if let Some(safe_x) = crate::bot::combat_helper::pick_safe_ttnl_spot(st.cx, map_w, &mob_xs) {
+                    if self.ttnl_kite_started_ms == 0 { self.ttnl_kite_started_ms = now_ms; }
+                    if now_ms - self.ttnl_kite_started_ms < 2_400 {
+                        let fy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, safe_x, st.cy)).unwrap_or(st.cy);
+                        crate::world::xmap::move_toward(st, safe_x, fy, 120, true, now_ms, &mut self.ttnl_last_move_ms, out);
+                        return Some("Lùi né quái gồng Tái tạo NL...".into());
+                    }
+                }
+            }
+            self.ttnl_kite_started_ms = 0;
             if st.selected_skill_tpl != SKILL_TTNL as i16 {
                 st.selected_skill_tpl = SKILL_TTNL as i16;
                 out.push(tx::select_skill(SKILL_TTNL as i16));

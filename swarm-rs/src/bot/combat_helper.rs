@@ -45,6 +45,73 @@ pub fn is_mob_alive_for_combat(m: &MobState) -> bool {
     m.hp > 0 && m.status != 0 && m.status != 1 && !(m.is_die && m.status != 5)
 }
 
+/// Skip Super-Mobs (`level_boss > 0`, 10x HP/DMG) as primary targets for low-HP chars (< 15k HP).
+pub fn should_skip_super_mob(level_boss: i8, my_hp_max: i64) -> bool {
+    level_boss > 0 && my_hp_max > 0 && my_hp_max < 15_000
+}
+
+/// Glass-cannon low-HP builds (`200..=1000` max HP, e.g. `default_400_sd`) trigger heal/bean at >= 60% HP
+/// so 1 mob hit (~180 dmg on 420 HP) triggers recovery before a 2nd hit one-shots.
+pub fn effective_low_hp_threshold_pct(base_pct: i32, hp_max: i64) -> i32 {
+    if (200..=1_000).contains(&hp_max) {
+        base_pct.max(60)
+    } else {
+        base_pct
+    }
+}
+
+/// Escape KS-ers on solo kill/drop quests: if quest count hasn't advanced for >= 75s while other players are in zone, force switch.
+pub fn should_switch_zone_for_quest_kill_stall(
+    group_farm_enabled: bool,
+    zone_mode: &str,
+    in_quest_combat: bool,
+    other_players: i32,
+    stall_ms: i64,
+) -> bool {
+    !group_farm_enabled && zone_mode != "fixed" && in_quest_combat && other_players > 0 && stall_ms >= 75_000
+}
+
+/// Fallback zone picker when `open_ui_zone` times out: skips blacklisted zones instead of blindly hopping into Broly.
+pub fn pick_fallback_unblacklisted_zone(current_zone: i8, mut is_blacklisted: impl FnMut(i8) -> bool) -> i8 {
+    let cur = current_zone.max(0);
+    for step in 1..=15 {
+        let z = (cur + step) % 15;
+        if z != cur && !is_blacklisted(z) {
+            return z;
+        }
+    }
+    (cur + 1) % 15
+}
+
+/// Before Xayda starts TTNL (`skill_not_focus(1)`), check if any alive mob is within 180px.
+/// If so, return the safest horizontal spot (`[84 .. map_w - 84]`) maximizing min-distance from all alive mobs
+/// so mobs cannot punch & interrupt TTNL mid-charge (`isCharge = false`).
+pub fn pick_safe_ttnl_spot(cx: i16, map_w: i16, alive_mob_xs: &[i16]) -> Option<i16> {
+    if alive_mob_xs.is_empty() || map_w < 300 {
+        return None;
+    }
+    let min_dist_at = |x: i16| -> i32 {
+        alive_mob_xs.iter().map(|&mx| (x - mx).abs() as i32).min().unwrap_or(i32::MAX)
+    };
+    let cur_min = min_dist_at(cx);
+    if cur_min > 180 {
+        return None;
+    }
+    let lo = 84i16;
+    let hi = (map_w - 84).max(lo + 16);
+    let cands = [lo, hi, (cx - 260).clamp(lo, hi), (cx + 260).clamp(lo, hi), map_w / 2];
+    let mut best_x = cx;
+    let mut best_d = cur_min;
+    for c in cands {
+        let d = min_dist_at(c);
+        if d > best_d {
+            best_d = d;
+            best_x = c;
+        }
+    }
+    if best_d >= cur_min + 60 && (best_x - cx).abs() > 36 { Some(best_x) } else { None }
+}
+
 /// Mirror `UpSmCombatHelper.EffectiveSkillRangePure`:
 /// - Melee (`0/2/4/17/9` or `dx <= 64`): `rx = [44..52]`, `ry = [36..42]` (strictly < 48px so 2-tile ledge hovers always drop to floor!)
 /// - Ranged (`dx > 64`): `rx = [64..215]`, `ry = [42..84]`.
@@ -60,11 +127,51 @@ pub fn effective_skill_range_pure(tpl_id: i8, dx: i16, dy: i16) -> (i16, i16) {
     }
 }
 
+pub const AIR_GLIDE_STEP_PX: i16 = 30;
+pub const AIR_GLIDE_GAP_MS: i64 = 200;
+pub const FLY_MELEE_RANGE_Y: i16 = 18;
+pub const FLY_BESIDE_PX: i16 = 20;
+pub const HOVER_KEEP_MS: i64 = 2500;
+pub const HOVER_KEEP_PX: i16 = 4;
+
+/// Stand `±20px` beside flying mobs (`ModTrain BESIDE_PX=20`) instead of `dx=0` directly on top;
+/// `flip_side=true` switches side on resync so `char_move` always transmits a non-zero delta.
+pub fn compute_flying_stand_x(cur_x: i16, anchor_x: i16, map_width: i16, flip_side: bool) -> i16 {
+    let max_w = if map_width > 48 { map_width - 24 } else { 2000 };
+    let mut side: i16 = if cur_x > anchor_x { 1 } else { -1 };
+    if flip_side {
+        side = -side;
+    }
+    let mut cand = anchor_x.saturating_add(side * FLY_BESIDE_PX);
+    if cand < 24 || cand > max_w {
+        cand = anchor_x.saturating_sub(side * FLY_BESIDE_PX);
+    }
+    cand.clamp(24, max_w)
+}
+
 pub fn effective_skill_range(sk: Option<&SkillMeta>) -> (i16, i16) {
     match sk {
         Some(s) => effective_skill_range_pure(s.template_id, s.dx, s.dy),
         None => (48, 40),
     }
+}
+
+/// Flying mobs require level vertical alignment `<= 18px` (`ModTrain AIR_RY=18`), never punch from 40px below.
+pub fn compute_effective_vertical_range(base_range_y: i16, is_fly: bool) -> i16 {
+    if is_fly { base_range_y.min(FLY_MELEE_RANGE_Y) } else { base_range_y }
+}
+
+/// Anti-air-hover guard (`ModTrain hoverKeep ±4px / 2.5s`) preventing TeaMobi RESET_POINT drops after ~3.5s mid-air.
+pub fn should_hover_keep_nudge(
+    airborne: bool,
+    cx: i16,
+    cy: i16,
+    last_x: i16,
+    last_y: i16,
+    last_air_move_ms: i64,
+    now_ms: i64,
+) -> bool {
+    airborne && last_air_move_ms > 0 && cx == last_x && cy == last_y && now_ms - last_air_move_ms >= HOVER_KEEP_MS
 }
 
 /// Ground mobs always snap onto `floor_y` (never hover above them); flying mobs stay at `target_y`.
@@ -117,8 +224,9 @@ pub fn compute_cluster_stand_x(
     mid.clamp(anchor_x - shift, anchor_x + shift)
 }
 
-/// TĐLT stands still in 1 spot firing across the whole map when `!tele_to_mob_tdlt && mob_template_id != 0`
-/// (ported from Mod PC + auto-up-sm-pro; only drops out if whiff_hits >= 8).
+/// TĐLT stands still in 1 spot firing across the whole map when `!tele_to_mob_tdlt && mob_template_id != 0`;
+/// drops out at `whiff_hits >= 6` (matching `HitWatchdog::RESYNC_WHIFF`, ~2.4s) so normal 2-3 hit server misses
+/// on flying mobs don't kick into mid-air RESET_POINT loops.
 pub fn can_tdlt_stand_still(
     can_auto_play: bool,
     tele_to_mob_tdlt: bool,
@@ -129,7 +237,26 @@ pub fn can_tdlt_stand_still(
     _range_x: i16,
     _range_y: i16,
 ) -> bool {
-    can_auto_play && !tele_to_mob_tdlt && mob_template_id != 0 && whiff_hits < 8
+    can_auto_play && !tele_to_mob_tdlt && mob_template_id != 0 && whiff_hits < 6
+}
+
+/// Flying mobs outside reach (e.g. y=168 while standing on floor y=360) must NEVER whiff 6 times from the ground.
+#[allow(clippy::too_many_arguments)]
+pub fn can_tdlt_stand_still_for_mob(
+    can_auto_play: bool,
+    tele_to_mob_tdlt: bool,
+    mob_template_id: i16,
+    is_fly: bool,
+    whiff_hits: u32,
+    dx: i16,
+    dy: i16,
+    range_x: i16,
+    range_y: i16,
+) -> bool {
+    if is_fly && (dx > range_x || dy > compute_effective_vertical_range(range_y, true)) {
+        return false;
+    }
+    can_tdlt_stand_still(can_auto_play, tele_to_mob_tdlt, mob_template_id, whiff_hits, dx, dy, range_x, range_y)
 }
 
 /// Count nearby alive mobs within `(rx, ry)` of `(cx, cy)` for 2-phase cluster target scoring.
@@ -253,7 +380,15 @@ pub fn estimate_conservative_hit_damage(dam_goc: i32, skill_damage_pct: i16) -> 
 }
 
 pub fn is_tdlt_blink_paused(st: &SessionState, now_ms: i64) -> bool {
-    st.reset_point_count >= 2 && st.last_reset_point_ms > 0 && now_ms - st.last_reset_point_ms < 8_000
+    is_tdlt_blink_paused_pure(st.reset_point_count, st.last_reset_point_ms, now_ms)
+}
+
+pub fn is_tdlt_blink_paused_pure(reset_point_count: u32, last_reset_point_ms: i64, now_ms: i64) -> bool {
+    if last_reset_point_ms <= 0 || reset_point_count < 2 {
+        return false;
+    }
+    let window_ms = if reset_point_count >= 6 { 45_000 } else { 8_000 };
+    now_ms - last_reset_point_ms < window_ms
 }
 
 /// Direct 1-packet TĐLT blink mirroring `GameScr.autoPlay` (`cx/cy -> charMove`).
@@ -270,7 +405,8 @@ pub fn instant_blink_to(
         return false;
     }
     if is_tdlt_blink_paused(st, now_ms) {
-        return teleport_to_capped(st, dst_x, dst_y, snap_floor, 108, out);
+        let cap = if snap_floor { 96 } else { AIR_GLIDE_STEP_PX };
+        return teleport_to_capped(st, dst_x, dst_y, snap_floor, cap, out);
     }
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
@@ -546,6 +682,7 @@ pub fn is_currency_loot(tid: i32, item_type: i8) -> bool {
     is_gold_template(tid, item_type) || matches!(item_type, 10 | 34) || matches!(tid, 77 | 861)
 }
 
+#[cfg(test)]
 pub fn is_loot_owner_accessible(item_player_id: i32, my_char_id: i32, seen_duration_ms: i64) -> bool {
     if item_player_id == -2 {
         return false;
@@ -553,7 +690,25 @@ pub fn is_loot_owner_accessible(item_player_id: i32, my_char_id: i32, seen_durat
     if item_player_id == -1 || item_player_id == 0 || item_player_id == my_char_id || item_player_id == -my_char_id {
         return true;
     }
-    seen_duration_ms >= 32_000
+    seen_duration_ms >= 45_000
+}
+
+/// Mirror `UpSmCombatHelper.IsLootOwnerAccessibleForItem` + `ModNewbie.java:2048` + `ModNewbiePick.java:175`:
+/// Other players' non-gold items (7-star dragon balls, quest drops, gear) NEVER unlock publicly — only gold does after 45s.
+pub fn is_loot_owner_accessible_for_item(
+    item_player_id: i32,
+    my_char_id: i32,
+    seen_duration_ms: i64,
+    tid: i32,
+    item_type: i8,
+) -> bool {
+    if item_player_id == -2 {
+        return false;
+    }
+    if item_player_id == -1 || item_player_id == 0 || item_player_id == my_char_id || item_player_id == -my_char_id {
+        return true;
+    }
+    is_gold_template(tid, item_type) && seen_duration_ms >= 45_000
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -602,15 +757,16 @@ pub fn classify_loot_priority(
 }
 
 pub fn compute_loot_pick_y(item_y: i16, floor_y: i16) -> (i16, bool) {
-    if floor_y > 0 && (floor_y - item_y).abs() <= 36 {
+    if floor_y > 0 && (floor_y - item_y).abs() <= 18 {
         (floor_y, true)
     } else {
         (item_y, false)
     }
 }
 
-/// Chuẩn bản Up Vàng (UpSmPro): có TĐLT hoặc Bùa Thu Hút thì đứng yên gửi `pick_item` trực tiếp trước (2 lần đầu),
-/// chỉ tự blink áp sát nếu đồ vẫn chưa nhặt được sau 2 lần thử từ xa.
-pub fn should_try_remote_loot_pick(tdlt_active: bool, has_thu_hut: bool, dx: i16, dy: i16, item_tries: u8) -> bool {
-    (dx <= 60 && dy <= 65) || has_thu_hut || (tdlt_active && item_tries < 2)
+/// Server-authoritative pick gate (`GameScr.cs:4328`: `dx <= 40 && dy < 40`, landed vertically):
+/// remote pickup is ONLY valid when Bùa Thu Hút (`219`) is genuinely active; never fake-remote on TĐLT alone.
+#[allow(dead_code)]
+pub fn should_try_remote_loot_pick(_tdlt_active: bool, has_thu_hut: bool, dx: i16, dy: i16, _item_tries: u8) -> bool {
+    (dx <= 36 && dy <= 16) || has_thu_hut
 }

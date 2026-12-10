@@ -19,7 +19,7 @@ namespace Mod.UpSm
         public const long TravelTimeoutMs = 60000L;
         public const long ShopTimeoutMs = 22000L;
         public const long ShopPopulateWaitMs = 3000L;
-        public const long FlagDeathWindowMs = 60000L;
+        public const long FlagDeathWindowMs = 180000L;
         public const int FlagDeathLimit = 5;
         public const long FlagCooldownAfterDeathsMs = 600000L;
 
@@ -56,6 +56,12 @@ namespace Mod.UpSm
             FinishBuySession();
             lastFailedBuyGems = -1;
             tdltBuyBackoffUntilMs = 0;
+        }
+
+        public void OnDisconnected()
+        {
+            lastFlagReqMs = 0;
+            FinishBuySession();
         }
 
         public void OnServerFeedback(string text, Char me)
@@ -459,7 +465,8 @@ namespace Mod.UpSm
 
         public void TrackFlagDeath(Char me, bool isDeadNow, bool wasFightingQuestBoss, long nowMs, Action<string> logEvent)
         {
-            if (isDeadNow && !wasDeadFlagTrack && !wasFightingQuestBoss && me != null && me.cFlag > 0)
+            bool alreadyPaused = flagPauseUntilMs > 0 && nowMs < flagPauseUntilMs;
+            if (isDeadNow && !wasDeadFlagTrack && !wasFightingQuestBoss && !alreadyPaused && me != null && me.cFlag > 0)
             {
                 if (RecordFlagDeathAndCheckTrip(recentFlagDeaths, nowMs))
                 {
@@ -495,15 +502,17 @@ namespace Mod.UpSm
 
             bool inHomeOrTraining = TileMap.mapID == me.cgender + 21 || TileMap.isTrainingMap();
             int tid = UpSmQuest.GetCurrentTaskId(me);
+            if (pausedByDeaths && lastFlagReqMs > 0 && nowMs - lastFlagReqMs < 12_000L) return false;
             if (!ShouldRequestFlagChange(me.cFlag, desired, tid, inHomeOrTraining, GameOps.IsDead, Char.ischangingMap, nowMs, lastFlagReqMs))
                 return false;
             if (!ActionGate.TryPass(ActionChannel.Item, nowMs)) return false;
 
+            bool firstPauseReq = pausedByDeaths && lastFlagReqMs == 0;
             lastFlagReqMs = nowMs;
             Service.gI().getFlag(1, (sbyte)desired);
             if (desired == 8) logEvent?.Invoke("Tự bật Cờ Đen (+10% TNSM)");
             else if (desired > 0) logEvent?.Invoke($"Tự bật Cờ #{desired} (+5% TNSM)");
-            else if (pausedByDeaths) logEvent?.Invoke("Tạm tắt cờ PK 10 phút (chống bị săn)");
+            else if (pausedByDeaths) { if (firstPauseReq) logEvent?.Invoke("Tạm tắt cờ PK 10 phút (chống bị săn)"); }
             else logEvent?.Invoke("Tắt cờ PK");
             return true;
         }

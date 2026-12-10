@@ -43,6 +43,10 @@ namespace Mod.Core
         private int dropNudgeDir;
         private int sameMapTravelId = -1;
         private long sameMapTravelSinceMs;
+        private long lastCancelAtMs;
+
+        public static bool ShouldResetSameMapTravelClock(int prevMapId, int curMapId, long prevSinceMs, long lastCancelMs, long nowMs)
+            => prevMapId != curMapId || prevSinceMs <= 0L || (lastCancelMs > 0L && nowMs - lastCancelMs >= 15_000L);
 
         public override string Name => "Core.MapRouter";
         public int TargetMapId => targetMapId;
@@ -65,11 +69,13 @@ namespace Mod.Core
             targetMapId = goalMapId; activeRoute = null; stepIndex = 0; stepStalls = 0; replanCount = 0;
             stepStartedAtMs = 0; menuOpened = false; npcMenuStep = 0; lastMapChangeReqMs = 0; mapChangeAttempts = 0;
             portalProbeMode = 0; zoneResyncCountOnMap = 0; lastProgressAtMs = 0; rpProbedOnMap = false; dropNudgeDir = 0;
-            if (GameOps.InGame && (sameMapTravelId != TileMap.mapID || sameMapTravelSinceMs == 0))
+            long nowMs = Environment.TickCount64;
+            if (GameOps.InGame && ShouldResetSameMapTravelClock(sameMapTravelId, TileMap.mapID, sameMapTravelSinceMs, lastCancelAtMs, nowMs))
             {
                 sameMapTravelId = TileMap.mapID;
-                sameMapTravelSinceMs = Environment.TickCount64;
+                sameMapTravelSinceMs = nowMs;
             }
+            lastCancelAtMs = 0;
             return true;
         }
 
@@ -78,6 +84,7 @@ namespace Mod.Core
             targetMapId = -1; activeRoute = null; stepIndex = 0; stepStalls = 0; replanCount = 0;
             menuOpened = false; npcMenuStep = 0; lastMapChangeReqMs = 0; mapChangeAttempts = 0;
             portalProbeMode = 0; zoneResyncCountOnMap = 0; lastProgressAtMs = 0; rpProbedOnMap = false; dropNudgeDir = 0;
+            lastCancelAtMs = Environment.TickCount64;
             ClearRouterChangingMapFlag();
             if (Char.isLockKey && !Char.isLoadingMap) { Char.isLockKey = false; InfoDlg.hide(); }
             ControlLease.Release(LeaseName);
@@ -93,6 +100,7 @@ namespace Mod.Core
             if (isMainSession)
             {
                 ClearRouterChangingMapFlag();
+                sameMapTravelSinceMs = 0;
                 Cancel();
             }
         }
@@ -611,11 +619,12 @@ namespace Mod.Core
             bool reachedDrop = IsAtDropThreshold(me.cx, me.cy, tx, ty, TileMap.pxh, isAir);
             if (!reachedDrop && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 140L)
                 return;
-            int dropHop = GameOps.ResetPointCountOnMap >= 1 ? 48 : 64;
+            int dropHop = GameOps.ResetPointCountOnMap >= 3 ? GameOps.AirGlideStepPx : (GameOps.ResetPointCountOnMap >= 1 ? 48 : 64);
+            int stepY = (isAir && System.Math.Abs(me.cx - tx) > 36 && me.cy < ty - 48) ? me.cy : ty;
             ExecuteAtomicTransition(
                 Char.ischangingMap,
                 reachedDrop,
-                () => { lastPortalMoveAtMs = nowMs; return GameOps.TeleportTo(tx, ty, snapFloor: false, maxHopPx: dropHop); },
+                () => { lastPortalMoveAtMs = nowMs; return GameOps.TeleportTo(tx, stepY, snapFloor: false, maxHopPx: dropHop); },
                 () => IsAtDropThreshold(me.cx, me.cy, tx, ty, TileMap.pxh, isAir),
                 () => ActionGate.TryPass(ActionChannel.Move),
                 ForceSendDropAnchorAndMove,

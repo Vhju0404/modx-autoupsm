@@ -108,6 +108,7 @@ type FarmProfile struct {
 
 	// Map & Khu
 	FarmMapID            int            `json:"farm_map_id"`            // -1 = theo Leo Thang / Map từng hành tinh; >= 0 = ép đúng Map Up người chơi chọn
+	PostQuestMapID       int            `json:"post_quest_map_id,omitempty"` // Mốc 3: Map dồn up SM sau khi xong NV#16 (mặc định 34 = Đông Nam Guru; hỗ trợ 19/6/10/111)
 	FarmZoneID           int            `json:"farm_zone_id"`           // -1 = tự chọn khu (khu vắng / khu chung); >= 0 = cố định Khu người chơi chọn
 	GroupFarmEnabled     bool           `json:"group_farm_enabled"`     // Bật Up cùng nhau: dồn toàn bộ acc chung server + profile vào cùng 1 khu
 	GroupByClan          bool           `json:"group_by_clan"`          // Tách Up cùng nhau & Vệ tinh riêng theo từng Bang (mỗi Bang 1 khu/map riêng!)
@@ -257,8 +258,12 @@ type AccountRuntime struct {
 	TicketRemain  string     `json:"ticket_remain"`
 	LastExpSec    int        `json:"last_exp_sec"`
 	HitsPerMin    int        `json:"hits_per_min"`
-	TotalHits     int        `json:"total_hits"`
-	TargetMob     string     `json:"target_mob"`
+	TotalHits         int        `json:"total_hits"`
+	PickTx            int        `json:"pick_tx,omitempty"`
+	PickOk            int        `json:"pick_ok,omitempty"`
+	ResetPointCount   int        `json:"reset_point_count,omitempty"`
+	MobBlacklistCount int        `json:"mob_blacklist_count,omitempty"`
+	TargetMob         string     `json:"target_mob"`
 	ActiveSkill   string     `json:"active_skill"`
 	HP            int64      `json:"hp"`
 	HPMax         int64      `json:"hp_max"`

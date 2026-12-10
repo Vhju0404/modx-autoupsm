@@ -32,7 +32,7 @@ namespace Mod.UpSm
         private int knownTreeLevel;
         private bool knownTreeUpdating;
         private long lastBoxWithdrawMs;
-        private long lastChickenPickMs;
+        private readonly UpSmLootPick homeLoot = new UpSmLootPick();
         private long chickenPickPendingUntilMs;
         private int chickenPickTries;
         private long chickenGiveUpUntilMs;
@@ -50,6 +50,9 @@ namespace Mod.UpSm
         private readonly Dictionary<int, int> lockedMapsUntilTask = new Dictionary<int, int>();
         private long lastBossLogMs;
         private long lastBossSwitchMs;
+        private int lastZoneDeathKey = -1;
+        private long lastZoneDeathAtMs;
+        private int zoneDeathStreak;
 
         public long BossPowerGate => bossPowerGate;
         public int MapTierPenalty => mapTierPenalty;
@@ -75,6 +78,9 @@ namespace Mod.UpSm
             bossPowerGate = 0;
             bossFailCount = 0;
             bossBlacklistedZones.Clear();
+            lastZoneDeathKey = -1;
+            lastZoneDeathAtMs = 0;
+            zoneDeathStreak = 0;
         }
 
         public void OnServerFeedback(string text, long nowMs)
@@ -135,8 +141,8 @@ namespace Mod.UpSm
         public static bool ShouldEatHomeChickenPure(bool onHomeMap, int taskId, bool hasChicken, long hp, long hpFull, long mp, long mpFull)
             => onHomeMap && taskId >= 1 && hasChicken && (hp < hpFull || mp < mpFull);
 
-        public static bool ShouldUpgradePeaLv2Pure(bool enabled, int treeLevel, bool isUpdating, long gold, long nowMs, long backoffUntilMs)
-            => enabled && treeLevel == 1 && !isUpdating && gold >= 5000L && nowMs >= backoffUntilMs;
+        public static bool ShouldUpgradePeaLv2Pure(bool enabled, int treeLevel, bool isUpdating, long gold, long nowMs, long backoffUntilMs, bool reserveGoldForClan = false)
+            => enabled && treeLevel == 1 && !isUpdating && gold >= (reserveGoldForClan ? 15000L : 5000L) && nowMs >= backoffUntilMs;
 
         public void MarkMapLocked(int mapId, int unlockTaskId)
         {
@@ -197,16 +203,18 @@ namespace Mod.UpSm
             return ladder[0];
         }
 
-        public void TrackDeathAndPenalty(Char me, long nowMs, bool wasFightingQuestBoss, Action<string> logEvent)
+        public bool TrackDeathAndPenalty(Char me, long nowMs, bool wasFightingQuestBoss, Action<string> logEvent)
         {
             bool deadNow = GameOps.IsDead;
+            bool killedByWildBoss = false;
             if (deadNow && !wasDeadLastTick)
             {
                 Char wildBoss = FindDangerousWildBoss(me);
                 if (wildBoss != null && TileMap.zoneID >= 0)
                 {
-                    MarkBossZone(TileMap.mapID, TileMap.zoneID, nowMs + 300000L);
-                    logEvent?.Invoke($"Bị {wildBoss.cName} hạ tại K{TileMap.zoneID} -> khóa khu 5 phút");
+                    MarkBossZone(TileMap.mapID, TileMap.zoneID, nowMs + 600000L);
+                    killedByWildBoss = true;
+                    logEvent?.Invoke($"Bị {wildBoss.cName} hạ tại K{TileMap.zoneID} -> khóa khu 10 phút");
                 }
                 else if (wasFightingQuestBoss || TileMap.mapID == 46 || TileMap.mapID == 47)
                 {
@@ -225,6 +233,9 @@ namespace Mod.UpSm
                         mapTierPenalty = System.Math.Min(3, mapTierPenalty + 1);
                         mapPenaltyResetMs = nowMs + 300000L;
                     }
+                    int homeMap = me != null ? me.cgender + 21 : -1;
+                    if (RecordZoneDeathAndCheckBlacklist(TileMap.mapID, TileMap.zoneID, homeMap, nowMs))
+                        logEvent?.Invoke($"Bị hạ liên tiếp 2 lần tại M{TileMap.mapID} K{TileMap.zoneID} -> khóa khu 5p");
                 }
             }
             wasDeadLastTick = deadNow;
@@ -232,6 +243,7 @@ namespace Mod.UpSm
             if (mapTierPenalty > 0 && nowMs >= mapPenaltyResetMs) mapTierPenalty = 0;
             if (bossPowerGate > 0 && me != null && (UpSmQuest.GetCurrentTaskId(me) >= 11 || me.cPower >= bossPowerGate))
                 bossPowerGate = 0;
+            return killedByWildBoss;
         }
 
         public void SetBossPowerGate(long targetPower)
@@ -447,8 +459,10 @@ namespace Mod.UpSm
             bool waitPeaAnim = tree != null && tree.id != 0 && tree.isPeasEffect;
             bool wantHarvest = prof.AutoHarvestPea && tree != null && tree.id != 0 && tree.currPeas > 0
                 && !tree.isUpdate && !tree.isPeasEffect && CanAcceptHarvestedBean(me) && nowMs >= peaHarvestBackoffUntilMs;
+            bool reserveForClan = me.clan == null && tid >= 12
+                && (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.OrdinalIgnoreCase);
             bool wantUpgrade = tree != null && tree.id != 0 && !tree.isPeasEffect
-                && ShouldUpgradePeaLv2Pure(prof.AutoUpgradePeaLv2, tree.level, tree.isUpdate, me.xu, nowMs, peaUpgradeBackoffUntilMs);
+                && ShouldUpgradePeaLv2Pure(prof.AutoUpgradePeaLv2, tree.level, tree.isUpdate, me.xu, nowMs, peaUpgradeBackoffUntilMs, reserveForClan);
             int boxPea = FindPeaIndexInBox(me);
             bool wantBoxWithdraw = !GameOps.HasBeanInBag() && boxPea >= 0 && GameOps.FreeBagSlots() > 0;
 
@@ -501,20 +515,12 @@ namespace Mod.UpSm
                     setStatus?.Invoke("BUFF", "Đáp đất ở nhà ăn Đùi gà...");
                     return true;
                 }
-                int cx = chicken.xEnd > 0 ? chicken.xEnd : chicken.x;
-                int cy = chicken.yEnd > 0 ? chicken.yEnd : chicken.y;
-                (int pickY, bool snap) = UpSmCombatHelper.ComputeLootPickY(cy, GameOps.FindFloorY(cx, cy));
-                if (System.Math.Abs(me.cx - cx) > 18 || System.Math.Abs(me.cy - pickY) > 24)
-                    GameOps.MoveToward(cx, pickY, 120, snapFloor: snap, exact: true);
-                bool inPickRange = System.Math.Abs(me.cx - cx) <= 40 && System.Math.Abs(me.cy - cy) <= 44;
-                if (inPickRange && nowMs - lastChickenPickMs >= 550L && ActionGate.TryPass(ActionChannel.Item, nowMs))
+                LootStepResult lres = homeLoot.StepPickItem(me, chicken, nowMs, allowTdltBlink: false, hasThuHut: false,
+                    hopPx: 120, pickGapMs: 550L, holdMs: 500L, maxTries: 6, blacklistMs: 15_000L);
+                if (lres == LootStepResult.Picked)
                 {
-                    if (me.cx != me.cxSend || me.cy != me.cySend)
-                        Service.gI().charMove();
-                    lastChickenPickMs = nowMs;
                     chickenPickPendingUntilMs = nowMs + 1800L;
                     chickenPickTries++;
-                    Service.gI().pickItem(chicken.itemMapID);
                     if (chickenPickTries >= 6)
                     {
                         chickenGiveUpUntilMs = nowMs + 15_000L;
@@ -654,22 +660,47 @@ namespace Mod.UpSm
             ControlLease.Release(LeaseName);
         }
 
+        public bool RecordZoneDeathAndCheckBlacklist(int mapId, int zoneId, int homeMap, long nowMs)
+        {
+            if (zoneId < 0 || mapId == homeMap || mapId == 45 || mapId == 46 || mapId == 47
+                || (mapId >= 39 && mapId <= 41) || UpSmCombatHelper.IsSafeTownOrNpcMap(mapId))
+                return false;
+            int key = mapId * 1000 + zoneId;
+            if (lastZoneDeathKey == key && nowMs - lastZoneDeathAtMs <= 120_000L) zoneDeathStreak++;
+            else { lastZoneDeathKey = key; zoneDeathStreak = 1; }
+            lastZoneDeathAtMs = nowMs;
+            if (zoneDeathStreak >= 2)
+            {
+                zoneDeathStreak = 0;
+                MarkBossZone(mapId, zoneId, nowMs + 300_000L);
+                return true;
+            }
+            return false;
+        }
+
         public bool HandleWildBossDodge(Char me, long nowMs, Action<string, string> setStatus, Action<string> logEvent, Action requestSwitchZone, bool holdPinnedZone = false)
         {
-            if (me == null || MapRouter.Instance.IsBusy || holdPinnedZone) return false;
+            if (me == null || MapRouter.Instance.IsBusy) return false;
             Char boss = FindDangerousWildBoss(me);
             if (boss == null) return false;
 
             if (me.charFocus == boss) me.charFocus = null;
             if (me.isCharge) me.stopUseChargeSkill();
 
+            int dist = System.Math.Abs(me.cx - boss.cx);
+            if (dist <= 320)
+            {
+                int mapW = TileMap.pxw > 120 ? TileMap.pxw : 1200;
+                int safeX = boss.cx > mapW / 2 ? 96 : mapW - 96;
+                GameOps.MoveToward(safeX, GameOps.FindFloorY(safeX, me.cy), 180, snapFloor: true);
+            }
             if (UpSmQuest.GetCurrentTaskId(me) >= 2)
             {
-                MarkBossZone(TileMap.mapID, TileMap.zoneID, nowMs + 300000L);
+                MarkBossZone(TileMap.mapID, TileMap.zoneID, nowMs + 600000L);
                 if (nowMs - lastBossLogMs >= 25000L)
                 {
                     lastBossLogMs = nowMs;
-                    logEvent?.Invoke($"Phát hiện {boss.cName} tại K{TileMap.zoneID} -> đổi khu (khóa 5p)");
+                    logEvent?.Invoke($"Phát hiện {boss.cName} tại K{TileMap.zoneID} -> đổi khu (khóa 10p)");
                 }
                 if (nowMs - lastBossSwitchMs >= 6000L)
                 {
@@ -679,16 +710,7 @@ namespace Mod.UpSm
                 setStatus?.Invoke("ZONE", $"Né {boss.cName} -> đổi khu");
                 return true;
             }
-
-            int dist = System.Math.Abs(me.cx - boss.cx);
-            if (dist <= 260)
-            {
-                int mapW = TileMap.pxw > 120 ? TileMap.pxw : 1200;
-                int safeX = boss.cx > mapW / 2 ? 96 : mapW - 96;
-                GameOps.MoveToward(safeX, GameOps.FindFloorY(safeX, me.cy), 180, snapFloor: true);
-                setStatus?.Invoke("BUFF", $"Tránh {boss.cName}");
-                return true;
-            }
+            if (dist <= 320) { setStatus?.Invoke("BUFF", $"Tránh {boss.cName}"); return true; }
             return false;
         }
 

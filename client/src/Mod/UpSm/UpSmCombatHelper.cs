@@ -43,6 +43,58 @@ namespace Mod.UpSm
         public static bool IsMobAliveForCombat(Mob m)
             => m != null && IsMobAliveForCombat(m.isDie, m.hp, m.status, m.isMobMe);
 
+        /// <summary>Bỏ qua Siêu Quái (levelBoss &gt; 0, 10x HP/DMG) làm mục tiêu chính với acc HP thấp (&lt; 15k).</summary>
+        public static bool ShouldSkipSuperMob(sbyte levelBoss, long myHpFull)
+            => levelBoss > 0 && myHpFull > 0L && myHpFull < 15_000L;
+
+        public static int EffectiveLowHpThresholdPct(int basePct, long hpFull)
+            => SurvivalGuard.EffectiveLowHpThresholdPct(basePct, hpFull);
+
+        /// <summary>Thoát KS trên NV đánh/nhặt solo: có người khác trong khu và tiến độ NV không nhúc nhích >= 75s -> ép đổi khu.</summary>
+        public static bool ShouldSwitchZoneForQuestKillStall(bool groupFarmEnabled, string zoneMode, bool inQuestCombat, int otherPlayers, long stallMs)
+            => !groupFarmEnabled && zoneMode != "fixed" && inQuestCombat && otherPlayers > 0 && stallMs >= 75_000L;
+
+        /// <summary>Fallback đổi khu khi danh sách khu timeout: bỏ qua khu đang bị khóa Broly/PKer.</summary>
+        public static int PickFallbackUnblacklistedZone(int currentZone, Func<int, bool> isBlacklisted)
+        {
+            int cur = System.Math.Max(0, currentZone);
+            for (int step = 1; step <= 15; step++)
+            {
+                int z = (cur + step) % 15;
+                if (z != cur && (isBlacklisted == null || !isBlacklisted(z)))
+                    return z;
+            }
+            return (cur + 1) % 15;
+        }
+
+        /// <summary>Trước khi Xayda gồng TTNL: nếu có quái sống trong 180px, chọn điểm an toàn xa quái nhất để không bị vả mất gồng.</summary>
+        public static int PickSafeTtnlSpotPure(int cx, int mapW, IReadOnlyList<int> aliveMobXs)
+        {
+            if (aliveMobXs == null || aliveMobXs.Count == 0 || mapW < 300) return -1;
+            int MinDistAt(int x)
+            {
+                int mn = int.MaxValue;
+                for (int i = 0; i < aliveMobXs.Count; i++)
+                {
+                    int d = System.Math.Abs(x - aliveMobXs[i]);
+                    if (d < mn) mn = d;
+                }
+                return mn;
+            }
+            int curMin = MinDistAt(cx);
+            if (curMin > 180) return -1;
+            int lo = 84;
+            int hi = System.Math.Max(lo + 16, mapW - 84);
+            int[] cands = { lo, hi, System.Math.Clamp(cx - 260, lo, hi), System.Math.Clamp(cx + 260, lo, hi), mapW / 2 };
+            int bestX = cx, bestD = curMin;
+            for (int i = 0; i < cands.Length; i++)
+            {
+                int d = MinDistAt(cands[i]);
+                if (d > bestD) { bestD = d; bestX = cands[i]; }
+            }
+            return (bestD >= curMin + 60 && System.Math.Abs(bestX - cx) > 36) ? bestX : -1;
+        }
+
         /// <summary>
         /// Tầm đánh hiệu dụng chuẩn server TeaMobi v250:
         /// - Cận chiến / đấm (dx <= 64 hoặc id thuộc 0/2/4/17/9): rx = [44..52], ry = [36..42] (luôn < 48px để bậc 2 tile buộc đáp sàn!).
@@ -62,10 +114,36 @@ namespace Mod.UpSm
             return (rrx, rry);
         }
 
+        public const int AirGlideStepPx = 30;
+        public const long AirGlideGapMs = 200L;
+        public const int FlyMeleeRangeY = 18;
+        public const int FlyBesidePx = 20;
+        public const long HoverKeepMs = 2500L;
+        public const int HoverKeepPx = 4;
+
+        /// <summary>Đứng cách quái bay ±20px bên cạnh (khớp ModTrain BESIDE_PX=20), không đè dx=0 lên đầu quái; flipSide=true đổi bên để ép gửi charMove thật khi resync.</summary>
+        public static int ComputeFlyingStandX(int curX, int anchorX, int mapWidth, bool flipSide = false)
+        {
+            int maxW = mapWidth > 48 ? mapWidth - 24 : 2000;
+            int side = curX > anchorX ? 1 : -1;
+            if (flipSide) side = -side;
+            int cand = anchorX + side * FlyBesidePx;
+            if (cand < 24 || cand > maxW) cand = anchorX - side * FlyBesidePx;
+            return System.Math.Clamp(cand, 24, maxW);
+        }
+
         public static (int rx, int ry) EffectiveSkillRange(Skill s)
             => s == null
                 ? (48, 40)
                 : EffectiveSkillRangePure(s.template?.id ?? 0, s.dx, s.dy);
+
+        /// <summary>Quái bay buộc lên ngang tầm dọc <= 18px (khớp ModTrain AIR_RY=18 / GameScr melee dy), không dừng cách 40px đấm gió.</summary>
+        public static int ComputeEffectiveVerticalRange(int baseRangeY, bool isFly)
+            => isFly ? System.Math.Min(baseRangeY, FlyMeleeRangeY) : baseRangeY;
+
+        /// <summary>Kiểm tra có cần nhích ngang ±4px giữ độ cao trên không (chống TeaMobi bắn RESET_POINT khi đứng im > 3.5s giữa trời).</summary>
+        public static bool ShouldHoverKeepNudge(bool airborne, int cx, int cy, int lastX, int lastY, long lastAirMoveMs, long nowMs)
+            => airborne && lastAirMoveMs > 0 && cx == lastX && cy == lastY && nowMs - lastAirMoveMs >= HoverKeepMs;
 
         /// <summary>
         /// Quái đất luôn đáp thẳng mặt sàn floorY (tránh lơ lửng trên đầu); quái bay bám đúng độ cao targetY.
@@ -117,11 +195,23 @@ namespace Mod.UpSm
         /// <summary>
         /// TĐLT đứng 1 chỗ xóa anim đánh toàn map chuẩn Mod PC + Up SM Pro:
         /// hễ có TĐLT &amp;&amp; !TeleToMobTDLT &amp;&amp; không phải Mộc nhân (tpl 0) thì đứng im xả đòn toàn map,
-        /// tuyệt đối KHÔNG tele đuổi theo quái (chỉ resync nếu whiff liên tiếp >= 8 phát).
+        /// tuyệt đối KHÔNG tele đuổi theo quái (chỉ resync nếu whiff liên tiếp >= 6 phát khớp HitWatchdog::ResyncWhiffThreshold).
         /// </summary>
         public static bool CanTdltStandStill(bool canAutoPlay, bool teleToMobTdlt, int mobTemplateId,
             int whiffHits, int dx, int dy, int rangeX, int rangeY)
-            => canAutoPlay && !teleToMobTdlt && mobTemplateId != 0 && whiffHits < 8;
+            => canAutoPlay && !teleToMobTdlt && mobTemplateId != 0 && whiffHits < 6;
+
+        /// <summary>
+        /// Quái bay nằm ngoài tầm đánh (vd y=168 khi nhân vật đang đứng sàn y=360) TUYỆT ĐỐI không đứng im đấm gió 6 phát dưới đất;
+        /// quái đất giữ nguyên hành vi TĐLT Đứng im của profile.
+        /// </summary>
+        public static bool CanTdltStandStillForMob(bool canAutoPlay, bool teleToMobTdlt, int mobTemplateId, bool isFly,
+            int whiffHits, int dx, int dy, int rangeX, int rangeY)
+        {
+            if (isFly && (dx > rangeX || dy > ComputeEffectiveVerticalRange(rangeY, true)))
+                return false;
+            return CanTdltStandStill(canAutoPlay, teleToMobTdlt, mobTemplateId, whiffHits, dx, dy, rangeX, rangeY);
+        }
 
         /// <summary>Đếm số quái lân cận trong tầm đánh quanh tâm (cx, cy) — bốc từ UpSmProCombatHelper.PickBestMob.</summary>
         public static int CountMobNeighbors(int cx, int cy, int rx, int ry, IReadOnlyList<(int x, int y)> anchors)
@@ -500,7 +590,19 @@ namespace Mod.UpSm
         {
             if (itemPlayerId == -2) return false; // Vệ tinh / vật phẩm aura đang cắm trên map
             if (itemPlayerId == -1 || itemPlayerId == 0 || itemPlayerId == myCharId || itemPlayerId == -myCharId) return true;
-            return seenDurationMs >= 32_000L; // Sau ~30s TeaMobi mở khóa quyền nhặt công khai (client không nhận gói đổi playerId)
+            return seenDurationMs >= 45_000L; // TeaMobi Super 1/2/3 giữ chủ sở hữu vàng ~35-45s
+        }
+
+        /// <summary>
+        /// Chuẩn thực chiến ModNewbie.java:2048 + ModNewbiePick.java:175:
+        /// đồ người khác đánh rớt KHÔNG BAO GIỜ mở khóa nhặt công khai (đặc biệt 7 sao / đồ NV / trang bị — bấm nhặt mãi vẫn xịt);
+        /// chỉ cho phép nhặt vàng rơi của người khác sau >= 45s (và thử tối đa 1 lần để tránh spam pick_tx khu đông).
+        /// </summary>
+        public static bool IsLootOwnerAccessibleForItem(int itemPlayerId, int myCharId, long seenDurationMs, int tid, int itemType)
+        {
+            if (itemPlayerId == -2) return false;
+            if (itemPlayerId == -1 || itemPlayerId == 0 || itemPlayerId == myCharId || itemPlayerId == -myCharId) return true;
+            return IsGoldTemplate(tid, itemType) && seenDurationMs >= 45_000L;
         }
 
         /// <summary>
@@ -535,17 +637,17 @@ namespace Mod.UpSm
 
         public static (int pickY, bool snapFloor) ComputeLootPickY(int itemY, int floorY)
         {
-            if (floorY > 0 && System.Math.Abs(floorY - itemY) <= 36)
+            if (floorY > 0 && System.Math.Abs(floorY - itemY) <= 18)
                 return (floorY, true);
             return (itemY, false);
         }
 
         /// <summary>
-        /// Chuẩn bản Up Vàng (UpSmPro): có TĐLT hoặc Bùa Thu Hút thì đứng yên hút trực tiếp `pickItem(id)` trước (2 lần đầu),
-        /// chỉ tự blink áp sát nếu đồ vẫn chưa vào túi (chống đứng im bị giật tele/RESET_POINT và chống kẹt bậc 48px).
+        /// Chuẩn GameScr.cs:4328 (`dx <= 40 && dy < 40`, đã đáp ngang độ cao món):
+        /// chỉ hút xa khi thực sự có Bùa Thu Hút (219); tuyệt đối không hút xa giả theo TĐLT.
         /// </summary>
         public static bool ShouldTryRemoteLootPickPure(bool tdltActive, bool hasThuHut, int dx, int dy, int itemTries)
-            => (dx <= 60 && dy <= 65) || hasThuHut || (tdltActive && itemTries < 2);
+            => (dx <= 36 && dy <= 16) || hasThuHut;
 
         /// <summary>
         /// Tự bấm OK đóng hộp thoại thông báo 1 nút trong game (vd "Vui lòng đợi X giây để đổi khu vực", "Khu vực đã đầy"...)

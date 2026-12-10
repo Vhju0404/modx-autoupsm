@@ -10,6 +10,7 @@ pub mod daily;
 pub mod daily_db;
 pub mod fsm;
 pub mod group_drop;
+pub mod loot_pick;
 pub mod potential;
 pub mod profile;
 pub mod quest;
@@ -23,9 +24,13 @@ pub mod survival;
 pub mod tuner;
 pub mod watchdog;
 #[cfg(test)]
+mod flying_loot_tests;
+#[cfg(test)]
 mod fsm_tests;
 #[cfg(test)]
 mod fsm_v258_tests;
+#[cfg(test)]
+mod loot_combat_invariants_tests;
 #[cfg(test)]
 mod skill3_tests;
 #[cfg(test)]

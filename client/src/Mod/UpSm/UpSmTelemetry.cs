@@ -55,15 +55,12 @@ namespace Mod.UpSm
                 return IsKarinQuestReached(curTask, needTask, subLow, mainLow) && (needPow <= 0 || power >= needPow);
             if (prof.MilestoneMode == "moc_2_clan")
             {
+                // Mốc 2: gặp NPC nói chuyện xong tới lúc hiện NV #12 Vào Bang là ngưng ngay, KHÔNG tạo/xin bang!
                 if (!IsClanQuestReached(curTask, needTask, subLow, mainLow)) return false;
-                if (needPow > 0 && power < needPow) return false;
-                bool needAutoClan = (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal);
-                if (needAutoClan && !hasClan) return false;
-                return !prof.AutoJoinClan || string.IsNullOrWhiteSpace(prof.TargetClanName) || hasClan;
+                return needPow <= 0 || power >= needPow;
             }
             if (needPow > 0 && power < needPow) return false;
             if (needTask > 0 && !IsMilestoneTaskReached(curTask, needTask, subLow, mainLow)) return false;
-            if (needTask == 12 && ((prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal) || (prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName))) && !hasClan) return false;
             return needPow > 0 || needTask > 0;
         }
 
@@ -77,9 +74,7 @@ namespace Mod.UpSm
             long needPow = powerOverride > 0 ? powerOverride : (taskOverride > 0 ? 0L : prof.GetEffectiveTargetPower());
             bool taskOk = IsMilestoneTaskReached(curTask, needTask, subLow, mainLow);
             bool powOk = needPow <= 0 || power >= needPow;
-            bool needAutoClan = (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal);
-            bool clanOk = !(needTask == 12 && (needAutoClan || (prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName))) && !hasClan);
-            return taskOk && powOk && clanOk && (needTask > 0 || needPow > 0);
+            return taskOk && powOk && (needTask > 0 || needPow > 0);
         }
 
         public static int ComputeProgressPctWithOverrides(UpSmProfile profile, int taskOverride, long powerOverride, Char me, bool milestoneSent)
@@ -175,7 +170,7 @@ namespace Mod.UpSm
         public static void Push(UpSmBridge bridge, UpSmProfile profile, UpSmCombatAndZone combat,
             long nowMs, long powerPerMin, bool milestoneSent, bool blackScreenActive, string fsmState, string statusText,
             Dictionary<string, int> knownSkhCounts = null, bool skhTrackerInit = false, Action<bool> setSkhTrackerInit = null,
-            int targetTaskOverride = 0, long targetPowerOverride = 0, UpSmCharm charm = null, UpSmGroupAndDrop groupDrop = null, UpSmSkillLearn skillLearn = null)
+            int targetTaskOverride = 0, long targetPowerOverride = 0, UpSmCharm charm = null, UpSmGroupAndDrop groupDrop = null, UpSmSkillLearn skillLearn = null, int extraPickTx = 0)
         {
             Char me = GameOps.Me;
             bool inGame = GameOps.InGame && me != null;
@@ -210,6 +205,10 @@ namespace Mod.UpSm
                 w.WriteNumber("last_exp_sec", combat.GetLastExpSec(nowMs));
                 w.WriteNumber("hits_per_min", combat.GetHitsPerMin(nowMs));
                 w.WriteNumber("total_hits", combat.TotalHits);
+                w.WriteNumber("pick_tx", combat.PickTxCount + extraPickTx);
+                w.WriteNumber("pick_ok", ModHost.PickOkCount);
+                w.WriteNumber("reset_point_count", GameOps.ResetPointCountOnMap);
+                w.WriteNumber("mob_blacklist_count", combat.MobBlacklistCount);
                 w.WriteString("target_mob", combat.TargetMobName);
                 w.WriteString("active_skill", combat.ActiveSkillName);
                 w.WriteNumber("hp", inGame ? me.cHP : 0);

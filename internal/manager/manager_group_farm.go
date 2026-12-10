@@ -40,6 +40,9 @@ type groupFarmMember struct {
 	TaskIndex   int
 	TaskTitle   string
 	Power       int64
+	HPGoc       int
+	MPGoc       int
+	SDGoc       int
 	SatBagCount int
 	SatMapCount int
 }
@@ -422,8 +425,8 @@ func pickSafeGroupZoneAvoiding(st *groupFarmState, mapID, preferredZone int, use
 	return pickSafeGroupZone(st, mapID, preferredZone, nowMs)
 }
 
-// handleGroupBossZoneEvent ghi nhận khu có Boss dã ngoại và xoay toàn bộ nhóm Up cùng nhau sang khu an toàn mới
-// CHỈ KHI người chơi để Khu Up tự chọn = -1 (tự động) VÀ khu đó chưa cắm Vệ tinh. Nếu người chơi đã ghim cứng Khu Up (>=0), giữ nguyên khu.
+// handleGroupBossZoneEvent ghi nhận khu có Boss dã ngoại (Broly/Kuku/Fide) và xoay toàn bộ nhóm sang khu an toàn mới 10 phút,
+// kể cả khi Khu Up đang ghim cố định (>=0) hoặc đã cắm Vệ tinh (hết 10p tự quay về khu cũ).
 func (m *Manager) handleGroupBossZoneEvent(accountID string, rawMsg string) {
 	parts := strings.Split(strings.TrimSpace(rawMsg), ":")
 	if len(parts) != 2 {
@@ -439,29 +442,19 @@ func (m *Manager) handleGroupBossZoneEvent(accountID string, rawMsg string) {
 		return
 	}
 	prof, okP := m.store.GetProfileByID(acc.ProfileID)
-	if !okP || !prof.GroupFarmEnabled || prof.FarmZoneID >= 0 {
+	if !okP || !prof.GroupFarmEnabled {
 		return
 	}
 	nowMs := model.NowUnixMs()
 	newZone := -1
 
-	accs := m.store.GetAccounts()
 	m.mu.Lock()
 	rt0 := m.runtimes[accountID]
 	if prof.GroupByClan && (rt0 == nil || !rt0.HasClan) {
 		m.mu.Unlock()
 		return
 	}
-	bucketKey := acc.ServerID + "|" + acc.ProfileID
-	if rt0 != nil {
-		if prof.GroupByClan {
-			if _, _, explicitClanZone := resolveClanFarmSpot(prof.ClanFarmSpots, rt0.ClanName, 0); explicitClanZone {
-				m.mu.Unlock()
-				return
-			}
-		}
-		bucketKey = groupFarmBucketKey(acc.ServerID, acc.ProfileID, prof.GroupByClan, rt0.HasClan, rt0.ClanID, rt0.ClanName)
-	}
+	bucketKey, post16 := resolveGroupBossBucketKey(acc.ServerID, acc.ProfileID, prof, rt0)
 	if m.groupFarms == nil {
 		m.groupFarms = make(map[string]*groupFarmState)
 	}
@@ -473,28 +466,29 @@ func (m *Manager) handleGroupBossZoneEvent(accountID string, rawMsg string) {
 	if st.BossZones == nil {
 		st.BossZones = make(map[string]int64)
 	}
-	// Bỏ qua nếu khu đang ghim cứng (ClanFarmSpots #1/#2 hoặc FarmZoneID) hoặc đến từ khu quá cảnh
-	if st.ZonePinned || (st.SharedZone >= 0 && zoneID != st.SharedZone) {
+	bKey := groupBossKey(mapID, zoneID)
+	alreadyBanned := st.BossZones[bKey] > nowMs+570_000
+	if !post16 && isClanCoopQuestMap(mapID) {
+		st.BossZones[bKey] = nowMs + 600_000
+		newZone = pickSafeGroupZone(st, mapID, zoneID, nowMs)
+		m.mu.Unlock()
+		if !alreadyBanned && newZone >= 0 && newZone != zoneID {
+			m.addLog("INFO", "GROUP", fmt.Sprintf("🛡 Né Boss NV Bang M%d K%d → xoay cả đội [%s] sang K%d", mapID, zoneID, prof.Name, newZone))
+			m.tickGroupFarm()
+		}
+		return
+	}
+	if st.SharedZone >= 0 && zoneID != st.SharedZone {
 		m.mu.Unlock()
 		return
 	}
-	// Nếu trong khu chung đã cắm Vệ tinh thì không bỏ khu chạy tán loạn gây lãng phí Vệ tinh
-	for _, a := range accs {
-		if a.ServerID != acc.ServerID || a.ProfileID != acc.ProfileID {
-			continue
-		}
-		if rt := m.runtimes[a.ID]; rt != nil && rt.Running && rt.Connected && rt.MapID == mapID && rt.ZoneID == zoneID && rt.SatMapCount > 0 {
-			m.mu.Unlock()
-			return
-		}
-	}
-	st.BossZones[groupBossKey(mapID, zoneID)] = nowMs + 300_000
+	st.BossZones[bKey] = nowMs + 600_000
 	newZone = pickSafeGroupZone(st, mapID, zoneID, nowMs)
 	st.SharedZone = newZone
 	m.mu.Unlock()
 
-	if newZone >= 0 && newZone != zoneID {
-		m.addLog("INFO", "GROUP", fmt.Sprintf("🛡 Né Boss map %d K%d → kéo cả nhóm [%s] sang K%d", mapID, zoneID, prof.Name, newZone))
+	if !alreadyBanned && newZone >= 0 && newZone != zoneID {
+		m.addLog("INFO", "GROUP", fmt.Sprintf("🛡 Né Boss map %d K%d (khóa 10p) → kéo cả nhóm [%s] sang K%d", mapID, zoneID, prof.Name, newZone))
 		m.tickGroupFarm()
 	}
 }
@@ -527,6 +521,7 @@ func (m *Manager) tickGroupFarm() {
 		serverID  string
 		profileID string
 		hasClan   bool
+		post16    bool
 		clanName  string
 		prof      model.FarmProfile
 		members   []groupFarmMember
@@ -550,7 +545,11 @@ func (m *Manager) tickGroupFarm() {
 			soloConnected[acc.ID] = prof
 			continue
 		}
+		post16 := isMap12kPipeline(prof) && rt.TaskID >= 17
 		bKey := groupFarmBucketKey(acc.ServerID, acc.ProfileID, prof.GroupByClan, rt.HasClan, rt.ClanID, rt.ClanName)
+		if post16 {
+			bKey += "|p16"
+		}
 		bi, exists := buckets[bKey]
 		if !exists {
 			bi = &bucketInfo{
@@ -558,6 +557,7 @@ func (m *Manager) tickGroupFarm() {
 				serverID:  acc.ServerID,
 				profileID: acc.ProfileID,
 				hasClan:   prof.GroupByClan && rt.HasClan,
+				post16:    post16,
 				clanName:  rt.ClanName,
 				prof:      prof,
 			}
@@ -577,6 +577,9 @@ func (m *Manager) tickGroupFarm() {
 			TaskIndex:   rt.TaskIndex,
 			TaskTitle:   rt.TaskTitle,
 			Power:       rt.Power,
+			HPGoc:       rt.HPGoc,
+			MPGoc:       rt.MPGoc,
+			SDGoc:       rt.SDGoc,
 			SatBagCount: rt.SatBagCount,
 			SatMapCount: rt.SatMapCount,
 		})
@@ -636,8 +639,12 @@ func (m *Manager) tickGroupFarm() {
 		}
 		spotMap, spotZone, explicitSpotZone := resolveClanFarmSpot(bi.prof.ClanFarmSpots, bi.clanName, clanOrd)
 		effConfiguredMap := bi.prof.FarmMapID
-		if spotMap >= 0 {
+		if bi.post16 {
+			effConfiguredMap = effectivePostQuestMapID(bi.prof)
+		} else if spotMap >= 0 {
 			effConfiguredMap = spotMap
+		} else if effConfiguredMap < 0 && isMap12kPipeline(bi.prof) {
+			effConfiguredMap = 37 // Mốc 3 để Map Up = -1: mặc định gom bãi Thung lũng Đen (6K HP, mở NV#14) trước Bulon
 		}
 
 		// Xác định Map chung đã mở khóa theo từng nhóm/Bang
@@ -649,15 +656,19 @@ func (m *Manager) tickGroupFarm() {
 		}
 		usedZones := usedZonesBySvMap[smKey]
 
-		// Xác định Khu chung: ClanFarmSpots khóa cứng; FarmZoneID >= 0 tránh trùng; -1 tự chọn khu trống an toàn
+		// Xác định Khu chung: ClanFarmSpots/FarmZoneID >= 0 tôn trọng khu cố định, nhưng tạm xoay 10p nếu khu đó đang dính Boss Broly!
 		sharedZone := -1
 		if explicitSpotZone {
-			sharedZone = spotZone
+			if isGroupZoneBlacklisted(st, sharedMap, spotZone, nowMs) {
+				sharedZone = pickSafeGroupZoneAvoiding(st, sharedMap, spotZone, usedZones, nowMs)
+			} else {
+				sharedZone = resolveStickySatelliteZone(st, sharedMap, spotZone, bi.members, usedZones, nowMs)
+			}
 		} else if bi.prof.FarmZoneID >= 0 {
-			if bi.hasClan && usedZones[bi.prof.FarmZoneID] {
+			if isGroupZoneBlacklisted(st, sharedMap, bi.prof.FarmZoneID, nowMs) || (bi.hasClan && usedZones[bi.prof.FarmZoneID]) {
 				sharedZone = pickSafeGroupZoneAvoiding(st, sharedMap, bi.prof.FarmZoneID, usedZones, nowMs)
 			} else {
-				sharedZone = bi.prof.FarmZoneID
+				sharedZone = resolveStickySatelliteZone(st, sharedMap, bi.prof.FarmZoneID, bi.members, usedZones, nowMs)
 			}
 		} else {
 			preferredZone := -1
@@ -713,33 +724,43 @@ func (m *Manager) tickGroupFarm() {
 			}
 		}
 
-		holdMap := computeGroupHoldQuest(bi.prof.GroupQuestMode, sharedMap, bi.prof.GroupFarmTargetPowerEnabled, bi.prof.GroupFarmTargetPower, bi.members)
+		var holdMap map[string]bool
+		if isMap12kPipeline(bi.prof) {
+			holdMap = computeMoc3HoldQuest(bi.prof, bi.members)
+		} else {
+			holdMap = computeGroupHoldQuest(bi.prof.GroupQuestMode, sharedMap, bi.prof.GroupFarmTargetPowerEnabled, bi.prof.GroupFarmTargetPower, bi.members)
+		}
 		anyHolding := len(holdMap) > 0
 		if anyHolding && !st.WasHoldingQuest {
 			if bi.prof.GroupFarmTargetPowerEnabled && bi.prof.GroupFarmTargetPower > 0 {
 				handoffLogs = append(handoffLogs, fmt.Sprintf("⏳ [%s] Cùng nhau Up tới mốc %d SM: giữ %d acc ở bãi chờ cả nhóm đạt đủ SM rồi mới đi làm NV",
 					bi.prof.Name, bi.prof.GroupFarmTargetPower, len(holdMap)))
+			} else if isMap12kPipeline(bi.prof) {
+				hp, ki, sd := effectivePreBulonStatGoals(bi.prof)
+				handoffLogs = append(handoffLogs, fmt.Sprintf("⏳ [%s] Mốc 3 trước Bulon: giữ %d acc up chung tới HP %d / KI %d / SĐ %d rồi mới đi làm NV",
+					bi.prof.Name, len(holdMap), hp, ki, sd))
 			} else {
 				handoffLogs = append(handoffLogs, fmt.Sprintf("⏳ [%s] Ưu tiên Up SM trước: giữ %d acc đạt SM ở lại bãi chờ đồng đội đủ SM rồi cùng làm NV",
 					bi.prof.Name, len(holdMap)))
 			}
-		} else if !anyHolding && st.WasHoldingQuest && (bi.prof.GroupQuestMode == "farm_first_sync" || (bi.prof.GroupFarmTargetPowerEnabled && bi.prof.GroupFarmTargetPower > 0)) {
-			handoffLogs = append(handoffLogs, fmt.Sprintf("🏁 [%s] Cả nhóm đã đạt đủ SM -> đồng loạt đi làm nhiệm vụ!", bi.prof.Name))
+		} else if !anyHolding && st.WasHoldingQuest && (isMap12kPipeline(bi.prof) || bi.prof.GroupQuestMode == "farm_first_sync" || (bi.prof.GroupFarmTargetPowerEnabled && bi.prof.GroupFarmTargetPower > 0)) {
+			handoffLogs = append(handoffLogs, fmt.Sprintf("🏁 [%s] Cả nhóm đã đạt đủ mốc chỉ số/SM -> đồng loạt đi làm nhiệm vụ!", bi.prof.Name))
 		}
 		st.WasHoldingQuest = anyHolding
 
 		zonePinned := explicitSpotZone || bi.prof.FarmZoneID >= 0
 		st.ZonePinned = zonePinned
+		coopZones := computeClanCoopQuestZones(bi.hasClan, bi.members, st, nowMs)
 		for _, mem := range bi.members {
 			payload := groupFarmSyncData{
-				Enabled:    true,
-				MapID:      sharedMap,
-				ZoneID:     sharedZone,
-				ZonePinned: zonePinned,
-				SatTurn:    bi.prof.AutoSatellite && activePlanter == mem.AccountID,
-				SatItemID:  satItemID,
-				SatTarget:  satTarget,
-				HoldQuest:  holdMap[mem.AccountID],
+				Enabled: true, MapID: sharedMap, ZoneID: sharedZone, ZonePinned: zonePinned,
+				SatTurn: bi.prof.AutoSatellite && activePlanter == mem.AccountID,
+				SatItemID: satItemID, SatTarget: satTarget, HoldQuest: holdMap[mem.AccountID],
+			}
+			if !payload.HoldQuest {
+				if cz, ok := coopZones[mem.AccountID]; ok {
+					payload.MapID, payload.ZoneID, payload.ZonePinned, payload.SatTurn = cz.MapID, cz.ZoneID, false, false
+				}
 			}
 			sig := payload.sig()
 			if m.groupFarmLastSig[mem.AccountID] != sig {
@@ -751,26 +772,11 @@ func (m *Manager) tickGroupFarm() {
 
 	// 2. Các acc đang tắt Up cùng nhau HOẶC chưa vào Bang (chờ vào Bang mới gom bãi chung, trước đó tự tìm khu vắng né tool phá)
 	for accID, prof := range soloConnected {
-		satItemID := prof.SatelliteItemID
-		if satItemID <= 0 {
-			satItemID = 343
-		}
-		satTarget := prof.SatelliteTargetCount
-		if satTarget <= 0 {
-			satTarget = 3
-		} else if satTarget > 3 {
-			satTarget = 3
-		}
-		// Chỉ cắm vệ tinh solo khi thật sự tắt Up cùng nhau; acc chưa vào Bang không đốt vệ tinh ở bãi sơ sinh
+		satItemID, satTarget := prof.SatelliteItemID, prof.SatelliteTargetCount
+		if satItemID <= 0 { satItemID = 343 }
+		if satTarget <= 0 { satTarget = 3 } else if satTarget > 3 { satTarget = 3 }
 		soloSat := !prof.GroupFarmEnabled && prof.AutoSatellite
-		payload := groupFarmSyncData{
-			Enabled:   false,
-			MapID:     -1,
-			ZoneID:    -1,
-			SatTurn:   soloSat,
-			SatItemID: satItemID,
-			SatTarget: satTarget,
-		}
+		payload := groupFarmSyncData{Enabled: false, MapID: -1, ZoneID: -1, SatTurn: soloSat, SatItemID: satItemID, SatTarget: satTarget}
 		sig := payload.sig()
 		prevSig, hadPrev := m.groupFarmLastSig[accID]
 		if (hadPrev && prevSig != sig) || (!hadPrev && (soloSat || prof.GroupFarmEnabled)) {
@@ -779,16 +785,8 @@ func (m *Manager) tickGroupFarm() {
 		}
 	}
 	m.mu.Unlock()
-
-	for _, line := range handoffLogs {
-		m.addLog("INFO", "GROUP", line)
-	}
+	for _, line := range handoffLogs { m.addLog("INFO", "GROUP", line) }
 	for _, item := range toSend {
-		if m.hub.IsConnected(item.accountID) {
-			_ = m.hub.SendTo(item.accountID, protocol.ServerCmd{
-				Cmd:  "group_farm_sync",
-				Data: item.data,
-			})
-		}
+		if m.hub.IsConnected(item.accountID) { _ = m.hub.SendTo(item.accountID, protocol.ServerCmd{Cmd: "group_farm_sync", Data: item.data}) }
 	}
 }

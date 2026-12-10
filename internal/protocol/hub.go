@@ -37,8 +37,12 @@ type TelemetryPayload struct {
 	TicketRemain  string           `json:"ticket_remain"`
 	LastExpSec    int              `json:"last_exp_sec"`
 	HitsPerMin    int              `json:"hits_per_min"`
-	TotalHits     int              `json:"total_hits"`
-	TargetMob     string           `json:"target_mob"`
+	TotalHits         int              `json:"total_hits"`
+	PickTx            int              `json:"pick_tx,omitempty"`
+	PickOk            int              `json:"pick_ok,omitempty"`
+	ResetPointCount   int              `json:"reset_point_count,omitempty"`
+	MobBlacklistCount int              `json:"mob_blacklist_count,omitempty"`
+	TargetMob         string           `json:"target_mob"`
 	ActiveSkill   string           `json:"active_skill"`
 	HP            int64            `json:"hp"`
 	HPMax         int64            `json:"hp_max"`

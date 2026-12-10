@@ -59,7 +59,7 @@ func TestEphemeralChallengeDummyAcceptedWithoutPollutingStore(t *testing.T) {
 		TargetID:      ephemID,
 		TargetIsEphem: true,
 		Hunters: map[string]*challengeHunterInfo{
-			"acc_h1": {AccountID: "acc_h1", CharName: "q7msnm4", Gender: 2, LastNeedAt: model.NowUnixMs()},
+			"acc_h1": {AccountID: "acc_h1", CharName: "hero01", Gender: 2, LastNeedAt: model.NowUnixMs()},
 		},
 	}
 	m.mu.Unlock()
@@ -203,5 +203,32 @@ func TestReadyChallengeDummyWatchdogClearsOnHeartbeatOrZeroProgressStall(t *test
 	m.mu.RUnlock()
 	if dummyStillThere || sess == nil || sess.TargetID != "" || sess.Ready {
 		t.Fatalf("expected stalled ready dummy to be cleared for respawn, dummyStill=%v sess=%+v", dummyStillThere, sess)
+	}
+}
+
+func TestPass26_DailyKillNeverHijacksMainQuestAccount(t *testing.T) {
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "FARM", StatusText: "Làm NV#15.1: Tiêu diệt Bulon (24/50)", MapID: 30, TaskID: 15, TaskIndex: 1}) {
+		t.Fatal("must protect active NV#15.1 Bulon quest account from Bo Mong PvP hijack")
+	}
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "TRAVEL", StatusText: "Nav->30 (4/11)", MapID: 24, TaskID: 15, TaskIndex: 1}) {
+		t.Fatal("must protect NV#15.1 account even while TRAVELing between planets")
+	}
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "TRAVEL", StatusText: "Đi map 32", MapID: 25, TaskID: 13, TaskIndex: 1}) {
+		t.Fatal("must protect NV#13 account while TRAVELing")
+	}
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "QUEST", StatusText: "Đối thoại NPC", MapID: 13, TaskID: 14, TaskIndex: 1}) {
+		t.Fatal("must protect QUEST state account from Bo Mong PvP hijack")
+	}
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "FARM", StatusText: "NV #16", MapID: 14, TaskID: 16, TaskIndex: 0}) {
+		t.Fatal("must protect NV#16 challenge account from Bo Mong PvP hijack")
+	}
+	if !isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "TRAVEL", StatusText: "Đánh Tàu Pảy Pảy", MapID: 47, TaskID: 10, TaskIndex: 0}) {
+		t.Fatal("must protect TaskID<12 on Rung Karin(47)")
+	}
+	if isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "DAILY", StatusText: "Bò Mộng Đánh người: chờ QLTK...", MapID: 47, TaskID: 14, TaskIndex: 0}) {
+		t.Fatal("TaskID=14.0 waiting at Bo Mong on Map 47 must remain eligible for dailyFallback pairing")
+	}
+	if isBusyMainQuestForPvp(&model.AccountRuntime{FSMState: "FARM", StatusText: "Đánh Heo Xayda mẹ (3000 HP)", MapID: 37, TaskID: 15, TaskIndex: 0}) {
+		t.Fatal("idle SM farmer on Map 37 must remain eligible for Bo Mong PvP sparring")
 	}
 }

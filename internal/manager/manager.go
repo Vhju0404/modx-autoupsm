@@ -1911,7 +1911,7 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 			strings.Contains(titleLow, "bang hội") || strings.Contains(titleLow, "bang hoi") || strings.Contains(titleLow, "vào 1 bang") ||
 			(r.Account.Done && (strings.Contains(doneLow, "moc_2_clan") || strings.Contains(doneLow, "nv#12") ||
 				strings.Contains(doneLow, "bang hội") || strings.Contains(doneLow, "bang hoi") || strings.Contains(doneLow, "vào 1 bang")))
-		if pow >= 1500000 {
+		if tid >= 17 || pow >= 1500000 {
 			moc3++
 		} else if isClanTask {
 			moc2++
@@ -2245,6 +2245,10 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.LastExpSec = t.LastExpSec
 	rt.HitsPerMin = t.HitsPerMin
 	rt.TotalHits = t.TotalHits
+	rt.PickTx = t.PickTx
+	rt.PickOk = t.PickOk
+	rt.ResetPointCount = t.ResetPointCount
+	rt.MobBlacklistCount = t.MobBlacklistCount
 	rt.TargetMob = t.TargetMob
 	rt.ActiveSkill = t.ActiveSkill
 	rt.HP = t.HP

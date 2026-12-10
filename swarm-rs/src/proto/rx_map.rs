@@ -297,7 +297,14 @@ pub fn recount_potions(st: &mut SessionState, world: &Arc<SharedWorld>) {
     st.hp_potion = total;
 }
 
-pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Result<OtherCharState> {
+/// Decode `Controller.cs:6147` `readCharInfo(Char, Message)` ONLY (used by `cmd=-30, sub=7` `PLAYER_LOAD_ALL`).
+/// Does NOT read trailing `cmd=-5` fields (`_tp/_monkey/_mount/cFlag`); preserves `prev_flag`.
+pub fn parse_other_char_core(
+    cid: i32,
+    clan_id: i32,
+    rd: &mut Reader<'_>,
+    prev_flag: i8,
+) -> io::Result<OtherCharState> {
     let _lvl = rd.read_i8()?;
     let _inv = rd.read_bool()?;
     let type_pk = rd.read_i8()?;
@@ -322,28 +329,33 @@ pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Resu
         let _ = rd.read_i32()?;
         let _ = rd.read_i16()?;
     }
-    let mut c_flag = 0i8;
-    if rd.remaining() >= 5 {
-        let _tp = rd.read_i8().ok();
-        let _monkey = rd.read_i8().ok();
-        let _mount = rd.read_i16().ok();
-        if let Ok(fl) = rd.read_i8() {
-            c_flag = fl;
-        }
-    }
     Ok(OtherCharState {
         char_id: cid,
         clan_id,
         name,
         gender,
         type_pk,
-        c_flag,
+        c_flag: prev_flag,
         hp,
         max_hp,
         x,
         y,
         is_die: hp <= 0,
     })
+}
+
+/// Decode `cmd=-5` (`PLAYER_ADD`, `Controller.cs:4015-4095`): `readCharInfo` + `_tp/_monkey/_mount/cFlag`.
+pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Result<OtherCharState> {
+    let mut oc = parse_other_char_core(cid, clan_id, rd, 0)?;
+    if rd.remaining() >= 5 {
+        let _tp = rd.read_i8().ok();
+        let _monkey = rd.read_i8().ok();
+        let _mount = rd.read_i16().ok();
+        if let Ok(fl) = rd.read_i8() {
+            oc.c_flag = fl;
+        }
+    }
+    Ok(oc)
 }
 
 /// Decode `cmd=-12` (`MOB_DIE`): mirrors `Controller.cs:4281-4327` (`b76` is signed `i8`!).
@@ -420,10 +432,14 @@ pub fn handle_mob_change_drop(rd: &mut Reader<'_>, st: &mut SessionState, now_ms
     Ok(())
 }
 
-/// Decode `cmd=-14` (`ITEM_MAP_PLAYER_DROP`): mirrors `Controller.cs:3399-3407`.
+/// Decode `cmd=-14` (`ITEM_MAP_PLAYER_DROP`): mirrors `Controller.cs:3399-3407` (`findCharInMap` checks `myCharz` first!).
 pub fn handle_player_drop(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result<()> {
     let cid = rd.read_i32()?;
-    let Some((cx, cy)) = st.others.iter().find(|c| c.char_id == cid).map(|c| (c.x, c.y)) else {
+    let Some((cx, cy)) = (if cid == st.char_id {
+        Some((st.cx, st.cy))
+    } else {
+        st.others.iter().find(|c| c.char_id == cid).map(|c| (c.x, c.y))
+    }) else {
         return Ok(());
     };
     if rd.remaining() >= 8 {
@@ -450,6 +466,7 @@ pub fn handle_my_pick_item(rd: &mut Reader<'_>, st: &mut SessionState, world: &S
     let picked_tpl = st.items.iter().find(|i| i.item_map_id == imid).map(|i| i.template_id);
     st.items.retain(|i| i.item_map_id != imid);
     if let Some(tid) = picked_tpl {
+        st.pick_ok = st.pick_ok.saturating_add(1);
         let _text = rd.read_utf().ok();
         let first = rd.read_i16().ok();
         let tp = world.item_type(tid);

@@ -18,6 +18,8 @@ const SHOP_POPULATE_WAIT_MS: i64 = 4_000;
 const BUY_MIN_GAP_MS: i64 = 1_800;
 const BUY_ACK_TIMEOUT_MS: i64 = 2_800;
 const SLOT_PRIORITY: [i8; 5] = [2, 0, 1, 3, 4]; // Găng -> Áo -> Quần -> Giày -> Rada
+const SURVIVAL_SLOT_PRIORITY: [i32; 5] = [1, 0, 2, 3, 4]; // Quần (HP) -> Áo (Giáp) -> Găng -> Giày -> Rada
+const SURVIVAL_RESCUE_COOLDOWN_MS: i64 = 600_000;
 
 #[derive(Clone, Debug)]
 pub struct ShopGearCandidate {
@@ -42,6 +44,8 @@ pub struct ShopGearEngine {
     highest_checked_milestone: i64,
     active_milestone: i64,
     pub active_session: bool,
+    survival_rescue_mode: bool,
+    survival_rescue_cooldown_until_ms: i64,
     sell_phase_done: bool,
     travel_started_ms: i64,
     session_started_ms: i64,
@@ -71,6 +75,31 @@ pub fn build_profile_key(prof: &FarmProfile) -> String {
     let ms: Vec<String> = prof.auto_shop_gear_milestones.iter().map(|v| v.to_string()).collect();
     let sl: Vec<String> = prof.auto_shop_gear_slot_order.iter().map(|v| v.to_string()).collect();
     format!("{}|{}|{}|{}", prof.auto_shop_gear_min_power, prof.auto_shop_gear_max_power, sl.join(","), ms.join(","))
+}
+
+/// Emergency survival gear check for naked/400-HP builds (`< 1500 HP`) repeatedly dying on NV#14+ high-HP quests
+/// while holding `>= 5,000` spendable gold (0 gems ever spent, 10m cooldown, never overwrites user milestones).
+pub fn should_trigger_survival_gear_rescue(
+    enabled: bool,
+    task_id: i32,
+    hp_max: i64,
+    spendable_xu: i64,
+    map_tier_penalty: i32,
+    now_ms: i64,
+    cooldown_until_ms: i64,
+) -> bool {
+    enabled
+        && task_id >= 14
+        && hp_max > 0
+        && hp_max < 1_500
+        && spendable_xu >= 5_000
+        && map_tier_penalty > 0
+        && now_ms >= cooldown_until_ms
+}
+
+/// Pass 27: Bỏ chuyến chạy xuyên hành tinh về shop làng nếu ví rỗng (< 3,000 vàng) và hành trang 0 rác bán được.
+pub fn should_skip_empty_shop_trip(rescue: bool, spendable_xu: i64, has_sellable_trash: bool) -> bool {
+    !rescue && spendable_xu < 3_000 && !has_sellable_trash
 }
 
 pub fn pick_pending_milestone(enabled: bool, milestones: &[i64], current_power: i64, highest_checked: i64) -> i64 {
@@ -249,6 +278,18 @@ impl ShopGearEngine {
         self.pending_equip_until_ms = 0;
     }
 
+    pub fn wants_survival_gear_rescue(&self, st: &SessionState, prof: &FarmProfile, map_tier_penalty: i32, now_ms: i64) -> bool {
+        if self.active_session && self.survival_rescue_mode {
+            return true;
+        }
+        let reserve = if !st.has_clan() && prof.profile_clan_mode.starts_with("auto_create_") { 10_000 } else { 0 };
+        let spendable = (st.xu - reserve).max(0);
+        should_trigger_survival_gear_rescue(
+            prof.auto_shop_gear_enabled, st.task.task_id as i32, st.hp_max, spendable,
+            map_tier_penalty, now_ms, self.survival_rescue_cooldown_until_ms,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
@@ -257,6 +298,7 @@ impl ShopGearEngine {
         world: &SharedWorld,
         nav: &mut Navigator,
         hold_armor_off: bool,
+        map_tier_penalty: i32,
         now_ms: i64,
         out: &mut Vec<Packet>,
         events: &mut Vec<BotEvent>,
@@ -264,7 +306,7 @@ impl ShopGearEngine {
         if st.is_die || st.is_loading_map {
             return None;
         }
-        if !prof.auto_shop_gear_enabled || prof.auto_shop_gear_milestones.is_empty() {
+        if !prof.auto_shop_gear_enabled {
             if self.active_session {
                 self.finish_close(st, false);
             }
@@ -278,11 +320,26 @@ impl ShopGearEngine {
             if now_ms < self.backoff_until_ms {
                 return None;
             }
-            let next_m = pick_pending_milestone(true, &prof.auto_shop_gear_milestones, st.power, self.highest_checked_milestone);
+            let rescue = self.wants_survival_gear_rescue(st, prof, map_tier_penalty, now_ms);
+            let next_m = if rescue {
+                st.power.max(1)
+            } else {
+                pick_pending_milestone(true, &prof.auto_shop_gear_milestones, st.power, self.highest_checked_milestone)
+            };
             if next_m <= 0 {
                 return None;
             }
+            let reserve = if !st.has_clan() && prof.profile_clan_mode.starts_with("auto_create_") { 10_000 } else { 0 };
+            let spendable_xu = (st.xu - reserve).max(0);
+            let has_trash = self.find_safe_sellable_trash(st, prof, world).is_some();
+            if should_skip_empty_shop_trip(rescue, spendable_xu, has_trash) {
+                if next_m > self.highest_checked_milestone {
+                    self.highest_checked_milestone = next_m;
+                }
+                return None;
+            }
             self.active_session = true;
+            self.survival_rescue_mode = rescue;
             self.active_milestone = next_m;
             self.sell_phase_done = false;
             self.travel_started_ms = 0;
@@ -466,11 +523,16 @@ impl ShopGearEngine {
         let reserve_gold = if !st.has_clan() && prof.profile_clan_mode.starts_with("auto_create_") { 10_000 } else { 0 };
         let spendable_xu = (st.xu - reserve_gold).max(0);
         let (owned_scores, owned_has) = compute_owned_gear_scores(st, world);
+        let slot_order: &[i32] = if self.survival_rescue_mode {
+            &SURVIVAL_SLOT_PRIORITY
+        } else {
+            &prof.auto_shop_gear_slot_order
+        };
         let Some(pick_idx) = pick_best_affordable_shop_gear(
             &shop_list, st.gender, st.power, spendable_xu,
             prof.auto_shop_gear_min_power, prof.auto_shop_gear_max_power,
             hold_armor_off, &owned_scores, &owned_has, &self.attempted_buy_tpls,
-            &prof.auto_shop_gear_slot_order, &self.attempted_buy_slots,
+            slot_order, &self.attempted_buy_slots,
         ) else {
             self.finish_with_summary(st, now_ms, events);
             return None;
@@ -487,9 +549,13 @@ impl ShopGearEngine {
 
     fn finish_with_summary(&mut self, st: &mut SessionState, now_ms: i64, events: &mut Vec<BotEvent>) {
         let done_m = self.active_milestone;
+        let was_rescue = self.survival_rescue_mode;
         let s_cnt = self.sold_count;
         let b_cnt = self.bought_count;
-        self.finish_close(st, true);
+        if was_rescue {
+            self.survival_rescue_cooldown_until_ms = now_ms + SURVIVAL_RESCUE_COOLDOWN_MS;
+        }
+        self.finish_close(st, !was_rescue);
         if b_cnt > 0 {
             self.pending_equip_until_ms = now_ms + 15_000;
             events.push(BotEvent::QuestInfo(format!(
@@ -515,6 +581,7 @@ impl ShopGearEngine {
             self.highest_checked_milestone = self.active_milestone;
         }
         self.active_session = false;
+        self.survival_rescue_mode = false;
         self.active_milestone = 0;
         self.sell_phase_done = false;
         self.travel_started_ms = 0;

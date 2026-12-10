@@ -8,7 +8,7 @@ use crate::proto::rx_map::{
 };
 use crate::proto::rx_shop::{parse_clan_emblems, parse_shop};
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
-use crate::proto::rx_world::{handle_not_map, handle_sub_command, maybe_send_client_ok};
+use crate::proto::rx_world::{handle_not_map, handle_server_notice_packet, handle_sub_command, maybe_send_client_ok};
 use crate::proto::tx;
 use crate::state::*;
 use crate::world::shared::SharedWorld;
@@ -103,11 +103,7 @@ fn dispatch_inner(
             st.last_dialog = Some(text.clone());
             st.pending_dialog_queue.push(text);
         }
-        -25 | 94 => {
-            let text = rd.read_utf()?;
-            st.last_info = Some(text.clone());
-            st.pending_info_queue.push(text);
-        }
+        -25 | 94 | 35 | 92 | -70 => handle_server_notice_packet(pkt.cmd, &mut rd, st)?,
         65 => {
             let _id = rd.read_i8()?;
             let text = rd.read_utf()?;
@@ -522,7 +518,7 @@ fn dispatch_inner(
             if kind == 1 || kind == 2 {
                 st.potential += delta;
             }
-            if delta > 0 {
+            if delta > 0 && (kind == 0 || kind == 2 || st.power >= 40_000_000_000) {
                 st.last_exp_ms = now_ms;
                 st.last_hit_confirm_ms = now_ms;
                 st.last_power_seen = st.power;
@@ -541,6 +537,11 @@ fn dispatch_inner(
                     m.status = 0;
                 }
             }
+        }
+        45 => {
+            let idx = rd.read_u8()? as usize;
+            let hp = rd.read_i64()?;
+            if let Some(m) = st.mobs.get_mut(idx) { m.hp = hp; }
         }
         -12 => handle_mob_die(&mut rd, st, now_ms)?,
         74 => handle_mob_change_drop(&mut rd, st, now_ms)?,
@@ -564,7 +565,8 @@ fn dispatch_inner(
             let _idx = rd.read_u8()?;
             let dmg_hp = rd.read_i64()?;
             let dmg_mp = rd.read_i64().unwrap_or(0);
-            st.hp = (st.hp - dmg_hp).max(0);
+            // Server-authoritative death: cmd=-11 NEVER kills without cmd=-17 (ME_DIE); clamp to 1 so Bùa Bất tử never false-dies!
+            st.hp = (st.hp - dmg_hp).max(1);
             st.mp = (st.mp - dmg_mp).max(0);
         }
         68 => {
@@ -587,6 +589,33 @@ fn dispatch_inner(
             }
         }
         -20 => handle_my_pick_item(&mut rd, st, world)?,
+        -19 => {
+            // ITEM_MAP_OTHER_PICK (Controller.cs:3328-3355): remove item picked up by another player
+            // so bot never blinks to ghost items!
+            let imid = rd.read_i16()?;
+            let _picker_cid = rd.read_i32().ok();
+            st.items.retain(|i| i.item_map_id != imid);
+        }
+        -18 => {
+            // ITEM_MAP_MY_DROP (Controller.cs:3357-3364): move dropped bag item onto map
+            let bag_idx = rd.read_u8()? as usize;
+            let imid = rd.read_i16()?;
+            let x_end = rd.read_i16()?;
+            let y_end = rd.read_i16()?;
+            if let Some(slot) = st.bag.get_mut(bag_idx) {
+                if let Some(dropped) = slot.take() {
+                    if !st.items.iter().any(|i| i.item_map_id == imid) {
+                        st.items.push(ItemMapState {
+                            item_map_id: imid,
+                            template_id: dropped.template_id,
+                            x: x_end,
+                            y: y_end,
+                            player_id: st.char_id,
+                        });
+                    }
+                }
+            }
+        }
         -21 => {
             let imid = rd.read_i16()?;
             st.items.retain(|i| i.item_map_id != imid);
@@ -636,6 +665,8 @@ fn dispatch_inner(
             st.hp = 0;
         }
         -16 => st.is_die = false,
+        -69 => st.max_stamina = rd.read_i16()?,
+        -68 => st.stamina = rd.read_i16()?,
         6 => {
             st.xu = rd.read_i64()?;
             st.luong = rd.read_i32()?;

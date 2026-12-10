@@ -39,6 +39,7 @@ pub struct FarmProfile {
     pub max_clones_per_clan: i32,
 
     pub farm_map_id: i32,
+    pub post_quest_map_id: i32,
     pub farm_zone_id: i32,
     pub group_farm_enabled: bool,
     pub group_by_clan: bool,
@@ -152,6 +153,7 @@ impl Default for FarmProfile {
             target_clan_name: String::new(),
             max_clones_per_clan: 3,
             farm_map_id: -1,
+            post_quest_map_id: 10,
             farm_zone_id: -1,
             group_farm_enabled: false,
             group_by_clan: true,
@@ -234,16 +236,41 @@ impl FarmProfile {
     pub fn is_tdlt_mode(&self) -> bool {
         self.farm_mode == "sp_tdlt" || self.farm_mode == "private_ticket"
     }
+    pub fn is_map12k_pipeline(&self) -> bool {
+        self.milestone_mode == "moc_3_map12k" || (self.milestone_mode == "custom" && self.target_task_id == 17)
+    }
+    pub fn effective_post_quest_map_id(&self) -> u16 {
+        if self.post_quest_map_id > 0 { self.post_quest_map_id as u16 } else { 10 }
+    }
+    pub fn effective_pre_bulon_stats(&self) -> (i32, i32, i32) {
+        (
+            if self.target_hp > 0 { self.target_hp } else { 10_000 },
+            if self.target_ki > 0 { self.target_ki } else { 1_000 },
+            if self.target_sd > 0 { self.target_sd } else { 300 },
+        )
+    }
+    pub fn is_ready_for_bulon(&self, power: i64, hp_goc: i32, mp_goc: i32, sd_goc: i32) -> bool {
+        if self.group_farm_target_power_enabled && self.group_farm_target_power > 0 {
+            return power >= self.group_farm_target_power;
+        }
+        let (hp, ki, sd) = self.effective_pre_bulon_stats();
+        hp_goc >= hp && mp_goc >= ki && sd_goc >= sd
+    }
     pub fn effective_target_power(&self) -> i64 {
+        if self.is_map12k_pipeline() {
+            return if self.target_power > 0 { self.target_power } else { 20_000_000 };
+        }
         match self.milestone_mode.as_str() {
-            "moc_1_karin" => if self.target_power > 0 { self.target_power } else { 340_000 },
-            "moc_2_clan" | "moc_nappa" => self.target_power.max(0),
+            "moc_1_karin" | "moc_2_clan" | "moc_nappa" => self.target_power.max(0),
             "moc_3_1m5" => if self.target_power > 0 { self.target_power } else { 1_500_000 },
             _ => self.target_power.max(0),
         }
     }
 
     pub fn effective_target_task_id(&self) -> i32 {
+        if self.is_map12k_pipeline() {
+            return 17;
+        }
         match self.milestone_mode.as_str() {
             "moc_1_karin" => if self.target_task_id > 0 { self.target_task_id } else { 10 },
             "moc_2_clan" => if self.target_task_id > 0 { self.target_task_id } else { 12 },
@@ -315,7 +342,7 @@ pub fn evaluate_milestone_reached(
     prof: &FarmProfile,
     power: i64,
     cur_task: i32,
-    has_clan: bool,
+    _has_clan: bool,
     sub_low: &str,
     main_low: &str,
 ) -> bool {
@@ -326,28 +353,16 @@ pub fn evaluate_milestone_reached(
             && (need_pow <= 0 || power >= need_pow);
     }
     if prof.milestone_mode == "moc_2_clan" {
+        // Mốc 2: gặp NPC nói chuyện xong tới lúc hiện NV #12 Vào Bang là ngưng ngay, KHÔNG tạo/xin bang!
         if !is_clan_quest_reached(cur_task, need_task, sub_low, main_low) {
             return false;
         }
-        if need_pow > 0 && power < need_pow {
-            return false;
-        }
-        if prof.profile_clan_mode.starts_with("auto_create_") && !has_clan {
-            return false;
-        }
-        return !prof.auto_join_clan || prof.target_clan_name.trim().is_empty() || has_clan;
+        return need_pow <= 0 || power >= need_pow;
     }
     if need_pow > 0 && power < need_pow {
         return false;
     }
     if need_task > 0 && !is_milestone_task_reached(cur_task, need_task, sub_low, main_low) {
-        return false;
-    }
-    if need_task == 12
-        && (prof.profile_clan_mode.starts_with("auto_create_")
-            || (prof.auto_join_clan && !prof.target_clan_name.trim().is_empty()))
-        && !has_clan
-    {
         return false;
     }
     need_pow > 0 || need_task > 0
@@ -402,11 +417,7 @@ pub fn evaluate_milestone_with_overrides(
     };
     let task_ok = is_milestone_task_reached(cur_task, need_task, sub_low, main_low);
     let pow_ok = need_pow <= 0 || power >= need_pow;
-    let clan_ok = !(need_task == 12
-        && (prof.profile_clan_mode.starts_with("auto_create_")
-            || (prof.auto_join_clan && !prof.target_clan_name.trim().is_empty()))
-        && !has_clan);
-    task_ok && pow_ok && clan_ok && (need_task > 0 || need_pow > 0)
+    task_ok && pow_ok && (need_task > 0 || need_pow > 0)
 }
 
 pub fn compute_progress_pct_with_overrides(
@@ -452,13 +463,32 @@ mod tests {
     #[test]
     fn milestone_evaluation_matches_csharp() {
         let mut p = FarmProfile::default();
-        assert!(!evaluate_milestone_reached(&p, 200_000, 10, false, "", ""));
-        assert!(evaluate_milestone_reached(&p, 350_000, 10, false, "", ""));
+        p.milestone_mode = "moc_1_karin".into();
+        p.target_power = 0;
+        p.target_task_id = 10;
+        assert!(!evaluate_milestone_reached(&p, 200_000, 8, false, "", ""));
+        assert!(evaluate_milestone_reached(&p, 200_000, 10, false, "", ""));
         p.milestone_mode = "moc_2_clan".into();
         p.target_power = 0;
         p.target_task_id = 12;
+        p.profile_clan_mode = "auto_create_daily".into();
+        p.auto_join_clan = true;
+        p.target_clan_name = "HTEAM".into();
         assert!(!evaluate_milestone_reached(&p, 400_000, 11, false, "tim truyen doremon", ""));
-        assert!(evaluate_milestone_reached(&p, 400_000, 11, false, "vào 1 bang hội", ""));
+        assert!(evaluate_milestone_reached(&p, 400_000, 12, false, "vào 1 bang hội", ""));
+        p.milestone_mode = "moc_3_map12k".into();
+        p.target_task_id = 17;
+        p.target_power = 0;
+        assert_eq!(p.effective_post_quest_map_id(), 10);
+        assert!(!evaluate_milestone_reached(&p, 3_000_000, 17, true, "tiêu diệt tambourine", ""));
+        assert!(!evaluate_milestone_reached(&p, 20_000_000, 16, true, "thách đấu thắng 10 người", ""));
+        assert!(evaluate_milestone_reached(&p, 20_000_000, 17, true, "tiêu diệt tambourine", ""));
+        p.target_power = 15_000_000;
+        p.post_quest_map_id = 19;
+        assert_eq!(p.effective_post_quest_map_id(), 19);
+        assert!(evaluate_milestone_reached(&p, 15_000_000, 17, true, "tiêu diệt tambourine", ""));
+        assert!(!p.is_ready_for_bulon(2_500_000, 6_000, 800, 250));
+        assert!(p.is_ready_for_bulon(2_500_000, 10_000, 1_000, 300));
     }
 
     #[test]
@@ -473,19 +503,21 @@ mod tests {
     }
 
     #[test]
-    fn nappa_milestone_and_task12_auto_join_clan_override() {
+    fn nappa_milestone_and_task12_stops_without_creating_clan() {
         let mut p = FarmProfile::default();
         p.milestone_mode = "moc_2_clan".into();
+        p.profile_clan_mode = "auto_create_daily".into();
         p.auto_join_clan = true;
         p.target_clan_name = "BangVip".into();
-        // Override task 12 must still wait for has_clan when auto_join_clan + target_clan_name set
-        assert!(!evaluate_milestone_with_overrides(&p, 12, 0, 200_000, 12, false, "vào 1 bang hội", ""));
-        assert!(evaluate_milestone_with_overrides(&p, 12, 0, 200_000, 12, true, "vào 1 bang hội", ""));
+        // Mốc 2 (NV #12) dừng ngay khi tới NV vào bang, không tạo/xin bang
+        assert!(!evaluate_milestone_with_overrides(&p, 12, 0, 200_000, 11, false, "nói chuyện quy lão", ""));
+        assert!(evaluate_milestone_with_overrides(&p, 12, 0, 200_000, 12, false, "vào 1 bang hội", ""));
 
-        // Nappa boss milestones
+        // Mốc 3 (Map 12K = NV #17) + Nappa boss milestones
+        assert!(!is_milestone_task_reached(16, 17, "thách đấu thắng 10 người", ""));
+        assert!(is_milestone_task_reached(16, 17, "Tiêu diệt Akkuman", ""));
+        assert!(is_milestone_task_reached(17, 17, "", ""));
         assert!(!is_milestone_task_reached(20, 22, "quái nappa", ""));
         assert!(is_milestone_task_reached(21, 22, "Tiêu diệt Kuku", ""));
-        assert!(is_milestone_task_reached(22, 22, "", ""));
-        assert!(is_milestone_task_reached(16, 17, "Tiêu diệt Akkuman", ""));
     }
 }

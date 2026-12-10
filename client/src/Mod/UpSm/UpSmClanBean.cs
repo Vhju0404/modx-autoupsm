@@ -23,6 +23,7 @@ namespace Mod.UpSm
         private int lastSeenBoxBeans;
         private readonly Dictionary<int, long> msgCooldownUntil = new Dictionary<int, long>(32);
         private readonly Dictionary<int, int> msgAttempts = new Dictionary<int, int>(32);
+        private readonly Dictionary<int, int> msgLastRecieve = new Dictionary<int, int>(32);
 
         public static int CountBeansInBag(Char me)
         {
@@ -89,6 +90,9 @@ namespace Mod.UpSm
         {
             boxConfirmedEmpty = false;
             donateBackoffUntilMs = 0;
+            msgCooldownUntil.Clear();
+            msgAttempts.Clear();
+            msgLastRecieve.Clear();
         }
 
         public void OnServerFeedback(string text, long nowMs)
@@ -135,6 +139,9 @@ namespace Mod.UpSm
             {
                 boxConfirmedEmpty = false;
                 donateBackoffUntilMs = 0;
+                msgCooldownUntil.Clear();
+                msgAttempts.Clear();
+                msgLastRecieve.Clear();
             }
             lastSeenBoxBeans = boxBeans;
 
@@ -155,7 +162,7 @@ namespace Mod.UpSm
             if (lastDonateAtMs > 0 && nowMs - lastDonateAtMs < DonateGlobalGapMs) return;
             if (ClanMessage.vMessage == null || ClanMessage.vMessage.size() == 0) return;
 
-            if (msgCooldownUntil.Count > 64) { msgCooldownUntil.Clear(); msgAttempts.Clear(); }
+            if (msgCooldownUntil.Count > 64) { msgCooldownUntil.Clear(); msgAttempts.Clear(); msgLastRecieve.Clear(); }
 
             for (int i = 0; i < ClanMessage.vMessage.size(); i++)
             {
@@ -164,12 +171,18 @@ namespace Mod.UpSm
                 if (cm.maxCap <= 0 || cm.recieve >= cm.maxCap) continue;
                 if (msgCooldownUntil.TryGetValue(cm.id, out long until) && nowMs < until) continue;
                 if (msgAttempts.TryGetValue(cm.id, out int tries) && tries >= cm.maxCap) continue;
+                if (tries >= 1 && msgLastRecieve.TryGetValue(cm.id, out int prevRecv) && cm.recieve <= prevRecv)
+                {
+                    msgCooldownUntil[cm.id] = nowMs + 180_000L;
+                    continue;
+                }
 
                 if (!ActionGate.TryPass(ActionChannel.Item, nowMs)) return;
                 lastDonateAtMs = nowMs;
                 lastDonatedMsgId = cm.id;
                 msgCooldownUntil[cm.id] = nowMs + DonatePerMsgCooldownMs;
                 msgAttempts[cm.id] = tries + 1;
+                msgLastRecieve[cm.id] = cm.recieve;
                 Service.gI().clanDonate(cm.id);
                 logEvent?.Invoke($"Đã cho đậu Bang cho {cm.playerName} ({cm.recieve + 1}/{cm.maxCap})");
                 return;

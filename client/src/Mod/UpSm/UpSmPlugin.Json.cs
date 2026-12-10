@@ -112,6 +112,11 @@ namespace Mod.UpSm
                 int stepped = UpSmDailyDb.StepDownUnlockedGroupMap(groupDrop.GroupMapId, curTask, m => survival.IsMapLocked(m, curTask));
                 if (stepped >= 0) return stepped;
             }
+            if (profile.IsMap12kPipeline && curTask >= 17)
+            {
+                int postMap = profile.GetEffectivePostQuestMapId();
+                if (CanUseGrindMap(postMap, curTask)) return postMap;
+            }
             if (profile.FarmMapID >= 0)
             {
                 if (CanUseGrindMap(profile.FarmMapID, curTask)) return profile.FarmMapID;
@@ -161,7 +166,7 @@ namespace Mod.UpSm
         {
             lastTelemetryAtMs = nowMs;
             UpSmTelemetry.Push(bridge, profile, combat, nowMs, cachedPowerPerMin, milestoneSent, blackScreenActive, fsmState, statusText,
-                knownSkhCounts, skhTrackerInit, init => skhTrackerInit = init, targetTaskOverride, targetPowerOverride, charm, groupDrop, skillLearn);
+                knownSkhCounts, skhTrackerInit, init => skhTrackerInit = init, targetTaskOverride, targetPowerOverride, charm, groupDrop, skillLearn, 0);
         }
 
         private void SetState(string state, string text)

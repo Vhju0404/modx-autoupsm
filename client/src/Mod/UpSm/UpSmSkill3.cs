@@ -27,6 +27,8 @@ namespace Mod.UpSm
         private long lastAttachAtMs;
         private int loggedAttachedSkillId = -1;
         private readonly Dictionary<int, long> bookCooldownUntilMs = new Dictionary<int, long>();
+        private readonly Dictionary<int, int> bookAttempts = new Dictionary<int, int>();
+        private int lastLearnedSkill3Lv;
 
         private bool chargingTtnl;
         private long chargeStartedAtMs;
@@ -34,6 +36,7 @@ namespace Mod.UpSm
         private long chargeStartMp;
         private long lastTtnlStopAtMs;
         private int chargeMapId = -1;
+        private long ttnlKiteStartedAtMs;
 
         public readonly struct HealCandidate
         {
@@ -79,6 +82,8 @@ namespace Mod.UpSm
             lastAttachAtMs = 0;
             loggedAttachedSkillId = -1;
             bookCooldownUntilMs.Clear();
+            bookAttempts.Clear();
+            lastLearnedSkill3Lv = 0;
             allyHealBackoffUntilMs.Clear();
             ResetRuntimeCastState();
             lastSelfHealAtMs = 0;
@@ -89,6 +94,8 @@ namespace Mod.UpSm
         public void OnDisconnected()
         {
             ResetRuntimeCastState();
+            bookCooldownUntilMs.Clear();
+            bookAttempts.Clear();
             loggedAttachedSkillId = -1;
         }
 
@@ -160,13 +167,19 @@ namespace Mod.UpSm
         public static bool IsSkill3ConfirmText(string text, bool autoSkill3, int charGender)
         {
             string f = ModConfig.Fold(text ?? "");
-            if (!f.Contains("cochacmuondung", StringComparison.Ordinal)) return false;
+            bool hasVerb = f.Contains("cochacmuondung", StringComparison.Ordinal)
+                || f.Contains("muonhoc", StringComparison.Ordinal)
+                || f.Contains("sudung", StringComparison.Ordinal);
+            if (!hasVerb) return false;
             if (f.Contains("thaiduonghasan", StringComparison.Ordinal)) return false;
             if (!autoSkill3) return false;
             if (charGender == 1 && f.Contains("trithuong", StringComparison.Ordinal)) return true;
             if (charGender == 2 && f.Contains("taitaonangluong", StringComparison.Ordinal)) return true;
             return false;
         }
+
+        public static long ComputeBookRetryCooldownMs(int attemptNum)
+            => attemptNum <= 1 ? 25000L : (attemptNum == 2 ? 120000L : 300000L);
 
         public static bool IsForbiddenTdSkill3ConfirmText(string text)
         {
@@ -362,6 +375,12 @@ namespace Mod.UpSm
                 {
                     Skill learned = FindLearnedSkill(me, skId);
                     int learnedLv = learned != null ? System.Math.Max(1, learned.point) : 0;
+                    if (learnedLv > lastLearnedSkill3Lv)
+                    {
+                        lastLearnedSkill3Lv = learnedLv;
+                        bookAttempts.Clear();
+                        bookCooldownUntilMs.Clear();
+                    }
                     for (int i = 0; i < bag.Length; i++)
                     {
                         Item book = bag[i];
@@ -373,8 +392,11 @@ namespace Mod.UpSm
                         if (bookCooldownUntilMs.TryGetValue(book.template.id, out long cdUntil) && nowMs < cdUntil) continue;
                         if (!ActionGate.TryPass(ActionChannel.Item, nowMs)) break;
 
-                        bookCooldownUntilMs[book.template.id] = nowMs + 25000L;
-                        logEvent?.Invoke($"Tự học Skill 3: {book.template.name}");
+                        int attemptNum = (bookAttempts.TryGetValue(book.template.id, out int prev) ? prev : 0) + 1;
+                        bookAttempts[book.template.id] = attemptNum;
+                        bookCooldownUntilMs[book.template.id] = nowMs + ComputeBookRetryCooldownMs(attemptNum);
+                        if (attemptNum == 1)
+                            logEvent?.Invoke($"Tự học Skill 3: {book.template.name}");
                         Service.gI().useItem(0, 1, (sbyte)book.indexUI, -1);
                         return;
                     }
@@ -471,7 +493,7 @@ namespace Mod.UpSm
             return -1;
         }
 
-        public bool TickSupportSkill(Char me, UpSmProfile prof, long nowMs, Action<string, string> setStatus, Action<string> logEvent)
+        public bool TickSupportSkill(Char me, UpSmProfile prof, long nowMs, Action<string, string> setStatus, Action<string> logEvent, bool hasBatTu = false)
         {
             if (me == null || prof == null) return false;
             long gameNowMs = mSystem.currentTimeMillis();
@@ -557,9 +579,32 @@ namespace Mod.UpSm
                 bool inSafeVillage = TileMap.mapID == 0 || TileMap.mapID == 7 || TileMap.mapID == 14;
                 if (MapRouter.Instance.IsBusy && !inSafeVillage) return false;
                 if (nowMs < lastTtnlStopAtMs || nowMs - lastTtnlStopAtMs < 1200L) return false;
-                if (!ShouldStartXaydaTtnl(true, me.cgender, me.cHP, me.cHPFull, me.cMP, me.cMPFull, thresholdPct)) return false;
+                int effHpPct = hasBatTu ? 5 : UpSmCombatHelper.EffectiveLowHpThresholdPct(thresholdPct, me.cHPFull);
+                bool lowHp = me.cHP <= 1 || (me.cHPFull > 0 && me.cHP * 100L <= me.cHPFull * effHpPct);
+                bool lowMp = me.cMPFull > 0 && me.cMP * 100L < me.cMPFull * thresholdPct;
+                bool lowStam = me.cMaxStamina > 0 && me.cStamina <= 20;
+                if (!lowHp && !lowMp && !lowStam) return false;
                 Skill s = FindLearnedSkill(me, SkillTtnl);
-                if (!IsSupportSkillReady(me, s, gameNowMs)) return false;
+                if (!IsSupportSkillReady(me, s, gameNowMs)) { ttnlKiteStartedAtMs = 0; return false; }
+                if (!inSafeVillage && GameScr.vMob != null)
+                {
+                    var mobXs = new List<int>(16);
+                    for (int i = 0; i < GameScr.vMob.size(); i++)
+                        if (GameScr.vMob.elementAt(i) is Mob m && UpSmCombatHelper.IsMobAliveForCombat(m))
+                            mobXs.Add(m.xFirst > 0 ? m.xFirst : m.x);
+                    int safeX = UpSmCombatHelper.PickSafeTtnlSpotPure(me.cx, TileMap.pxw > 120 ? TileMap.pxw : 1200, mobXs);
+                    if (safeX >= 0)
+                    {
+                        if (ttnlKiteStartedAtMs == 0) ttnlKiteStartedAtMs = nowMs;
+                        if (nowMs - ttnlKiteStartedAtMs < 2_400L)
+                        {
+                            GameOps.MoveToward(safeX, GameOps.FindFloorY(safeX, me.cy), 120, snapFloor: true);
+                            setStatus?.Invoke("BUFF", "Lùi né quái gồng Tái tạo NL...");
+                            return true;
+                        }
+                    }
+                }
+                ttnlKiteStartedAtMs = 0;
                 if (!ActionGate.TryPass(ActionChannel.Combat, nowMs)) return false;
 
                 if (MapRouter.Instance.IsBusy) MapRouter.Instance.Cancel();

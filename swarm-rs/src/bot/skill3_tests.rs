@@ -87,18 +87,18 @@ fn td_is_skipped_while_xd_and_nm_learn_attach_and_cast() {
     assert!(pkts.iter().any(|p| p.cmd == -113 && p.data.len() == 10 && p.data[2] == 8));
     pkts.clear();
 
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 7_000, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 7_000, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == 34));
     assert!(pkts.iter().any(|p| p.cmd == -45 && p.data == vec![1]));
     pkts.clear();
 
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 8_100, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 8_100, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == -45 && p.data == vec![2]));
     pkts.clear();
 
     xd.hp = 960;
     xd.mp = 960;
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 9_000, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 9_000, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == -45 && p.data == vec![3]));
     assert!(!eng.charging_ttnl);
 
@@ -113,12 +113,12 @@ fn td_is_skipped_while_xd_and_nm_learn_attach_and_cast() {
     nm.skill_ids.push(70);
     let mut eng_nm = Skill3Engine::default();
     pkts.clear();
-    assert!(eng_nm.tick_support(&mut nm, &prof, &world, false, 10_000, &mut pkts).is_some());
+    assert!(eng_nm.tick_support(&mut nm, &prof, &world, false, false, 10_000, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == 34 && p.data == vec![0, 7]));
     assert!(!pkts.iter().any(|p| p.cmd == -60), "must wait 500ms before cmd -60");
     pkts.clear();
 
-    assert!(eng_nm.tick_support(&mut nm, &prof, &world, false, 10_600, &mut pkts).is_some());
+    assert!(eng_nm.tick_support(&mut nm, &prof, &world, false, false, 10_600, &mut pkts).is_some());
     let heal_pkt = pkts.iter().find(|p| p.cmd == -60).expect("must emit cmd -60 self heal");
     assert_eq!(heal_pkt.data.len(), 4);
     assert_eq!(heal_pkt.data, 12345i32.to_be_bytes().to_vec());
@@ -139,20 +139,27 @@ fn ttnl_stops_on_server_cancel_stall_and_runs_in_safe_village() {
     xd.skill_ids.push(80);
 
     let mut pkts = Vec::new();
-    assert!(eng.tick_support(&mut xd, &prof, &world, true, 10_000, &mut pkts).is_some());
+    // Pass 15b: Under Bùa Bất tử, 20% HP (92/460) skips TTNL (keeps fighting!), while <= 5% / 1 HP triggers TTNL so attacks never deal 0 dmg!
+    xd.hp = 92;
+    assert!(eng.tick_support(&mut xd, &prof, &world, true, true, 9_000, &mut pkts).is_none());
+    xd.hp = 1;
+    assert!(eng.tick_support(&mut xd, &prof, &world, true, true, 9_500, &mut pkts).is_some());
+    eng.charging_ttnl = false; xd.is_charge = false; xd.skill_last_use_ms.clear(); pkts.clear();
+    xd.hp = 10;
+    assert!(eng.tick_support(&mut xd, &prof, &world, true, false, 10_000, &mut pkts).is_some());
     assert!(eng.charging_ttnl && xd.is_charge);
     pkts.clear();
 
     xd.is_charge = false;
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 10_500, &mut pkts).is_none());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 10_500, &mut pkts).is_none());
     assert!(!eng.charging_ttnl);
     pkts.clear();
 
     xd.skill_last_use_ms.clear();
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 12_000, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 12_000, &mut pkts).is_some());
     assert!(eng.charging_ttnl);
     pkts.clear();
-    assert!(eng.tick_support(&mut xd, &prof, &world, false, 14_700, &mut pkts).is_none());
+    assert!(eng.tick_support(&mut xd, &prof, &world, false, false, 14_700, &mut pkts).is_none());
     assert!(!eng.charging_ttnl);
     assert!(pkts.iter().any(|p| p.cmd == -45 && p.data == vec![3]));
     assert!(eng.last_ttnl_stop_ms >= 18_700);
@@ -223,15 +230,15 @@ fn namek_team_heal_prioritizes_revive_aoe_cluster_and_pk_flag_safety() {
     let mut eng = Skill3Engine::default();
     let mut pkts = Vec::new();
     // Tick 1: move closer to AllyDead
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, 10_000, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_000, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == -7), "must move within dx/dy before healing ally");
     pkts.clear();
     // Tick 2: arm select_skill(7)
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, 10_200, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_200, &mut pkts).is_some());
     assert!(pkts.iter().any(|p| p.cmd == 34 && p.data == vec![0, 7]));
     pkts.clear();
     // Tick 3: after 500ms arm delay -> fire exact 4-byte cmd -60 targeting AllyDead (208)!
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, 10_800, &mut pkts).is_some());
+    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_800, &mut pkts).is_some());
     let hpkt = pkts.iter().find(|p| p.cmd == -60).expect("must send cmd -60 ally revive");
     assert_eq!(hpkt.data, 208i32.to_be_bytes().to_vec());
 
@@ -251,4 +258,48 @@ fn namek_team_heal_prioritizes_revive_aoe_cluster_and_pk_flag_safety() {
     assert!(!crate::bot::combat::should_run_zone_watchdog(14, 13, 22, false));
     assert!(crate::bot::combat::should_run_zone_watchdog(1, 14, 23, false));
     assert!(crate::bot::combat::should_run_zone_watchdog(14, 37, 23, false));
+}
+
+#[test]
+fn skill3_book_retry_escalates_cooldown_and_logs_once() {
+    assert_eq!(skill3_book_retry_cooldown_ms(1), 25_000);
+    assert_eq!(skill3_book_retry_cooldown_ms(2), 120_000);
+    assert_eq!(skill3_book_retry_cooldown_ms(3), 300_000);
+    assert!(is_skill3_confirm_text("Bạn có muốn học Trị thương lv1 không?", true, 1));
+    assert!(is_skill3_confirm_text("Sử dụng sách Tái tạo năng lượng lv1?", true, 2));
+
+    let world = make_world_with_skill3();
+    let prof = FarmProfile::default();
+    let mut xd = SessionState::default();
+    xd.gender = 2;
+    xd.power = 500_000;
+    xd.bag.push(Some(ItemSlot { template_id: 300, quantity: 1, index_ui: 0, options: vec![] }));
+    let mut eng = Skill3Engine::default();
+    let mut pkts = Vec::new();
+    let mut evs = Vec::new();
+
+    // Attempt 1 at t=5_000 -> emits use_item + logs once; blocked until 30_000
+    eng.tick_learn_and_attach(&mut xd, &prof, &world, 5_000, &mut pkts, &mut evs);
+    assert_eq!(pkts.len(), 1);
+    assert_eq!(evs.len(), 1);
+    pkts.clear();
+    evs.clear();
+
+    // Attempt 2 at t=31_000 -> emits use_item silently (0 log spam), cooldown 120s (until 151_000)
+    eng.tick_learn_and_attach(&mut xd, &prof, &world, 31_000, &mut pkts, &mut evs);
+    assert_eq!(pkts.len(), 1);
+    assert!(evs.is_empty(), "retry must not spam QuestInfo log every attempt");
+    pkts.clear();
+
+    // Still on 120s backoff at t=100_000
+    eng.tick_learn_and_attach(&mut xd, &prof, &world, 100_000, &mut pkts, &mut evs);
+    assert!(pkts.is_empty());
+
+    // Attempt 3 at t=152_000 -> fires silently and escalates to 300s backoff (until 452_000)
+    eng.tick_learn_and_attach(&mut xd, &prof, &world, 152_000, &mut pkts, &mut evs);
+    assert_eq!(pkts.len(), 1);
+    assert!(evs.is_empty());
+    pkts.clear();
+    eng.tick_learn_and_attach(&mut xd, &prof, &world, 400_000, &mut pkts, &mut evs);
+    assert!(pkts.is_empty());
 }

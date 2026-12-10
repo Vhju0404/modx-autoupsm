@@ -60,6 +60,7 @@ pub struct ClanCreateEngine {
     created_event_sent: bool,
 
     // Receiver pump state (2s manual pick loop)
+    rec_loot: crate::bot::loot_pick::LootPickState,
     rec_paired: bool,
     rec_spot_map: i32,
     rec_spot_zone: i8,
@@ -353,7 +354,9 @@ impl ClanCreateEngine {
                 return "Nhả vàng: có người lạ -> đổi khu trống khác...".into();
             }
         } else if self.mule_spot_zone >= 0 && st.zone_id != self.mule_spot_zone {
-            if now_ms - self.mule_zone_ask_ms >= 3_000 {
+            if !crate::bot::challenge::should_wait_challenge_zone_settle(now_ms, st.map_entered_ms)
+                && now_ms - self.mule_zone_ask_ms >= 3_000
+            {
                 self.mule_zone_ask_ms = now_ms;
                 out.push(tx::request_change_zone(self.mule_spot_zone));
             }
@@ -539,7 +542,9 @@ impl ClanCreateEngine {
         }
 
         if self.rec_spot_zone >= 0 && st.zone_id != self.rec_spot_zone {
-            if now_ms - self.rec_zone_switch_ms >= 3_000 {
+            if !crate::bot::challenge::should_wait_challenge_zone_settle(now_ms, st.map_entered_ms)
+                && now_ms - self.rec_zone_switch_ms >= 3_000
+            {
                 self.rec_zone_switch_ms = now_ms;
                 out.push(tx::request_change_zone(self.rec_spot_zone));
             }
@@ -561,21 +566,14 @@ impl ClanCreateEngine {
             .min_by_key(|it| (st.cx - it.x).abs() as i32 + (st.cy - it.y).abs() as i32)
             .cloned();
         if let Some(gold) = nearest_gold {
-            let gy = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, gold.x, gold.y))
-                .unwrap_or(gold.y);
-            if (st.cx - gold.x).abs() > 36 || (st.cy - gy).abs() > 8 {
-                let _ = move_toward(st, gold.x, gy, 180, true, now_ms, &mut self.rec_move_ms, out);
-                return ("CLAN", "Đáp sát bãi vàng để nhặt...".into());
-            }
             if self.rec_gold_before_pick < 0 {
                 self.rec_gold_before_pick = st.xu;
             }
-            if now_ms - self.rec_last_pick_ms >= MANUAL_PICK_INTERVAL_MS {
-                self.rec_last_pick_ms = now_ms;
-                out.push(tx::pick_item(gold.item_map_id));
+            let res = self.rec_loot.step_pick_item(
+                st, &gold, now_ms, false, false, 120, MANUAL_PICK_INTERVAL_MS, 500, 12, 10_000, out,
+            );
+            if res == crate::bot::loot_pick::LootStepResult::Moved {
+                return ("CLAN", "Đáp sát bãi vàng để nhặt...".into());
             }
             return ("CLAN", format!("Đang nhặt vàng thủ công (2s/lần, hiện có {})...", st.xu));
         }
@@ -600,6 +598,7 @@ impl ClanCreateEngine {
 
     fn reset_receiver_pump(&mut self) {
         self.rec_paired = false;
+        self.rec_loot.clear();
         self.rec_spot_map = -1;
         self.rec_spot_zone = -1;
         self.rec_dropped = false;
@@ -620,7 +619,9 @@ impl ClanCreateEngine {
     }
 
     fn try_switch_empty_zone(&mut self, st: &SessionState, now_ms: i64, out: &mut Vec<Packet>) -> bool {
-        if now_ms - self.mule_zone_ask_ms < 3_500 {
+        if crate::bot::challenge::should_wait_challenge_zone_settle(now_ms, st.map_entered_ms)
+            || now_ms - self.mule_zone_ask_ms < 3_500
+        {
             return true;
         }
         self.mule_zone_ask_ms = now_ms;

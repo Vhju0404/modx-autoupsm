@@ -29,6 +29,8 @@ namespace ModKit
         public static int LastLoadedZoneId { get; private set; } = -1;
         public static long LastMapLoadedAt { get; private set; }
         public static long LastZoneListAt { get; private set; }
+        public static int PickOkCount { get; private set; }
+        public static void NotifyPickOk() => PickOkCount++;
         public static Action RelogHandler { get; set; }
         public static Func<string, bool> CaptchaAnswerHandler { get; set; }
 

@@ -50,6 +50,39 @@ namespace Mod.UpSm
         private long stepEnteredAtMs;
         private readonly Dictionary<int, long> friendTriedUntil = new Dictionary<int, long>();
 
+        /// <summary>
+        /// Phân tầng ưu tiên cứng (Luật 14): trả true khi đang ở bước NV chính tuyến cần làm ngay
+        /// (không phải bước chờ cày SM / chờ tạo bang), để tính năng phụ không cướp lái giữa bước NV.
+        /// </summary>
+        public bool IsActiveMainQuestStep(Char me, UpSmProfile prof, UpSmSurvival surv, int taskOverride, bool holdQuestForGroup)
+        {
+            if (me == null || prof == null || holdQuestForGroup) return false;
+            int curTask = GetCurrentTaskId(me);
+            if (TileMap.isTrainingMap() || curTask <= 2 || WasFightingQuestBoss) return true;
+            string subLow = UpSmQuestCatalog.GetCurrentSubNameLower(me);
+            string subFold = ModConfig.Fold(subLow);
+            int curIdx = GetCurrentTaskIndex(me);
+            if (UpSmChallenge.IsChallengeQuestStepPure(curTask, curIdx, subFold)) return true;
+            if (!ShouldRunQuestNow(me, prof, taskOverride)) return false;
+            if (surv != null && surv.BossPowerGate > 0 && me.cPower < surv.BossPowerGate) return false;
+            int taskMapId = GameScr.getTaskMapId();
+            sbyte taskNpcId = GameScr.getTaskNpcId();
+            bool isReport = taskNpcId >= 0
+                || subFold.Contains("xinphep", StringComparison.Ordinal)
+                || subFold.Contains("baocao", StringComparison.Ordinal)
+                || subFold.Contains("noichuyen", StringComparison.Ordinal);
+            bool isClanStep = !isReport && (subFold.Contains("banghoi", StringComparison.Ordinal) || subFold.Contains("gianhapbang", StringComparison.Ordinal));
+            if (isClanStep && me.clan == null && (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal))
+                return false;
+            long reqPow = UpSmQuestCatalog.ExtractPowerRequirement(subLow);
+            if ((reqPow > 0 && me.cPower < reqPow) || (taskMapId == -3 && reqPow <= 0))
+                return false;
+            bool isBossBattle = (taskMapId == 46 || subFold.Contains("thanmeo", StringComparison.Ordinal) || subFold.Contains("karin", StringComparison.Ordinal) || subFold.Contains("pay", StringComparison.Ordinal))
+                && (subFold.Contains("thachdau", StringComparison.Ordinal) || subFold.Contains("tapluyen", StringComparison.Ordinal) || subFold.Contains("danhbai", StringComparison.Ordinal) || subFold.Contains("tieudiet", StringComparison.Ordinal));
+            if (isBossBattle && me.cPower < 95000L && curTask >= 8) return false;
+            return true;
+        }
+
         public static int GetEffectiveClanMembers(Char me)
         {
             if (me?.clan == null) return 0;
@@ -69,7 +102,7 @@ namespace Mod.UpSm
             WasFightingQuestBoss = false; HoldArmorOffForPayPay = false;
             needReequipArmorAtKarin = false; payPayReequipLogged = false; payPayRemovedArmorId = -1;
             payPaySeenAtMs = 0; clanJoinAttempts = 0;
-            unpickableUntil.Clear(); lastStepSig = ""; stepEnteredAtMs = 0;
+            lastStepSig = ""; stepEnteredAtMs = 0;
         }
 
         public void ClearMobFilter() { PreferredMobKeyword = ""; PreferredMobTemplateIds = null; StrictPreferredMob = false; }
@@ -185,11 +218,7 @@ namespace Mod.UpSm
             if (IsAutoCreateClanProfile(prof) && me.clan == null && UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main))
                 return false;
             if (taskOverride == 10) return !UpSmTelemetry.IsKarinQuestReached(curTask, 10, sub, main);
-            if (taskOverride == 12)
-            {
-                if (!UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main)) return true;
-                return prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && me.clan == null;
-            }
+            if (taskOverride == 12) return !UpSmTelemetry.IsClanQuestReached(curTask, 12, sub, main);
             return !UpSmTelemetry.IsMilestoneTaskReached(curTask, taskOverride, sub, main);
         }
 
@@ -207,10 +236,7 @@ namespace Mod.UpSm
             if (prof.MilestoneMode == "moc_1_karin")
                 return !UpSmTelemetry.IsKarinQuestReached(curTask, prof.GetEffectiveTargetTaskId(), sub, main);
             if (prof.MilestoneMode == "moc_2_clan")
-            {
-                if (!UpSmTelemetry.IsClanQuestReached(curTask, prof.GetEffectiveTargetTaskId(), sub, main)) return true;
-                return prof.AutoJoinClan && !string.IsNullOrWhiteSpace(prof.TargetClanName) && me.clan == null;
-            }
+                return !UpSmTelemetry.IsClanQuestReached(curTask, prof.GetEffectiveTargetTaskId(), sub, main);
             if (!prof.DoMainQuest) return false;
             int effTask = prof.GetEffectiveTargetTaskId();
             return effTask > 0 && !UpSmTelemetry.IsMilestoneTaskReached(curTask, effTask, sub, main);
@@ -233,7 +259,7 @@ namespace Mod.UpSm
             return false;
         }
 
-        public bool RunQuestStep(Char me, UpSmProfile prof, UpSmSurvival surv, long nowMs, long mapEnteredAtMs,
+        public bool RunQuestStep(Char me, UpSmProfile prof, UpSmSurvival surv, UpSmLootPick sharedLoot, long nowMs, long mapEnteredAtMs,
             Action<string, string> setStatus, Action<string> logEvent, Action requestSwitchZone, out bool wantQuestCombat)
         {
             wantQuestCombat = false;
@@ -331,7 +357,7 @@ namespace Mod.UpSm
 
             if (TileMap.mapID != dstMap)
             {
-                if (TileMap.mapID == 46 && dstMap == 47 && (subFold.Contains("pay") || (t.taskId >= 8 && t.taskId <= 11 && !subFold.Contains("thanmeo"))))
+                if ((TileMap.mapID == 46 || TileMap.mapID == 1) && dstMap == 47 && (subFold.Contains("pay") || (t.taskId >= 8 && t.taskId <= 11 && !subFold.Contains("thanmeo"))))
                     if (TryUnequipArmorAtKarin(me, nowMs, setStatus, logEvent)) return true;
                 NavigateTo(dstMap, setStatus, $"Đi map {dstMap} làm NV");
                 return true;
@@ -339,23 +365,12 @@ namespace Mod.UpSm
 
             MapRouter.Instance.Cancel();
 
-            ItemMap qItem = FindQuestGroundItem(me, subFold, t.taskId, taskNpcId, nowMs);
+            ItemMap qItem = FindQuestGroundItem(me, sharedLoot, subFold, t.taskId, taskNpcId, nowMs);
             if (qItem != null)
             {
-                int qx = qItem.xEnd != 0 ? qItem.xEnd : qItem.x;
-                int qy = qItem.yEnd != 0 ? qItem.yEnd : qItem.y;
-                int qFloorY = GameOps.FindFloorY(qx, qy);
-                if (System.Math.Abs(me.cx - qx) > 18 || System.Math.Abs(me.cy - qFloorY) > 24)
-                    GameOps.MoveToward(qx, qFloorY, 120, snapFloor: true, exact: true);
-                bool inPickRange = System.Math.Abs(me.cx - qx) <= 44
-                    && (System.Math.Abs(me.cy - qy) <= 64 || System.Math.Abs(me.cy - qFloorY) <= 44);
-                if (inPickRange && nowMs - lastActionMs >= 450L && ActionGate.TryPass(ActionChannel.Item, nowMs))
-                {
-                    if (me.cx != me.cxSend || me.cy != me.cySend) Service.gI().charMove();
-                    lastActionMs = nowMs;
-                    TrackPickAttempt(qItem.itemMapID, nowMs);
-                    Service.gI().pickItem(qItem.itemMapID);
-                }
+                bool tdltActive = UpSmBuffAndFlag.IsTDLTActive();
+                sharedLoot.StepPickItem(me, qItem, nowMs, tdltActive, hasThuHut: false,
+                    hopPx: 96, pickGapMs: 420L, holdMs: 500L, maxTries: 6, blacklistMs: 20_000L);
                 setStatus?.Invoke("QUEST", "Nhặt vật phẩm NV: " + qItem.template.name);
                 return true;
             }
@@ -378,7 +393,7 @@ namespace Mod.UpSm
                     int hintMap = UpSmQuestCatalog.GetHintMapForMob(PreferredMobKeyword, me.cgender);
                     if (onMap >= 3800L && hintMap >= 0 && hintMap != TileMap.mapID && !surv.IsMapLocked(hintMap, t.taskId))
                     { NavigateTo(hintMap, setStatus, $"Chuyển sang map {hintMap} tìm {PreferredMobKeyword}"); return true; }
-                    if (onMap >= 8500L) StrictPreferredMob = false;
+                    // Luật 14: Cấm tự tắt StrictPreferredMob trên NV đánh quái chỉ định; hết quái thì chờ hồi sinh hoặc đổi khu!
                 }
                 wantQuestCombat = true;
                 return true;

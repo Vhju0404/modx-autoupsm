@@ -11,11 +11,42 @@ use crate::world::xmap::{move_toward, Navigator};
 
 pub const TDLT_TRAVEL_TIMEOUT_MS: i64 = 60_000;
 pub const TDLT_SHOP_TIMEOUT_MS: i64 = 22_000;
-pub const FLAG_DEATH_WINDOW_MS: i64 = 60_000;
+pub const FLAG_DEATH_WINDOW_MS: i64 = 180_000;
 pub const FLAG_DEATH_LIMIT: usize = 5;
 pub const FLAG_PAUSE_AFTER_DEATHS_MS: i64 = 600_000;
 
 impl SurvivalEngine {
+    /// Blacklist a zone for 5m after 2 consecutive deaths in the same field `(map_id, zone_id)` within 120s
+    /// (protects against Black-Flag PKers or Super-Mobs camping K0 when wild-boss scan doesn't match).
+    pub fn record_zone_death_and_check_blacklist(
+        &mut self,
+        map_id: u16,
+        zone_id: i8,
+        home_map: u16,
+        now_ms: i64,
+    ) -> Option<String> {
+        if zone_id < 0
+            || map_id == home_map
+            || matches!(map_id, 39..=41 | 45..=47)
+            || crate::bot::combat_helper::is_safe_town_or_npc_map(map_id)
+        {
+            return None;
+        }
+        let key = (map_id, zone_id);
+        if self.last_zone_death_key == key && now_ms - self.last_zone_death_ms <= 120_000 {
+            self.zone_death_streak = self.zone_death_streak.saturating_add(1);
+        } else {
+            self.last_zone_death_key = key;
+            self.zone_death_streak = 1;
+        }
+        self.last_zone_death_ms = now_ms;
+        if self.zone_death_streak >= 2 {
+            self.zone_death_streak = 0;
+            self.mark_boss_zone(map_id, zone_id, now_ms + 300_000);
+            return Some(format!("Bị hạ liên tiếp 2 lần tại M{} K{} -> khóa khu 5p", map_id, zone_id));
+        }
+        None
+    }
     pub fn set_manual_flag(&mut self, flag_type: i8) {
         self.manual_flag_override = Some(flag_type.clamp(0, 8));
         self.last_flag_req_ms = 0;
@@ -432,7 +463,8 @@ impl SurvivalEngine {
     ) -> Option<String> {
         let dead_now = st.is_die || st.hp <= 0;
         let mut msg = None;
-        if dead_now && !self.was_dead_flag_track && !was_fighting_boss && st.c_flag > 0 {
+        let already_paused = self.flag_pause_until_ms > 0 && now_ms < self.flag_pause_until_ms;
+        if dead_now && !self.was_dead_flag_track && !was_fighting_boss && !already_paused && st.c_flag > 0 {
             self.flag_death_times.push_back(now_ms);
             while let Some(&front) = self.flag_death_times.front() {
                 if now_ms - front > FLAG_DEATH_WINDOW_MS {
@@ -487,20 +519,22 @@ impl SurvivalEngine {
         if desired > 0 && (st.task.task_id < 2 || st.map_id == home || st.is_training_map()) {
             return None;
         }
-        if self.last_flag_req_ms > 0 && now_ms - self.last_flag_req_ms < 8000 {
+        let retry_gap = if paused_by_deaths { 12_000 } else { 8_000 };
+        if self.last_flag_req_ms > 0 && now_ms - self.last_flag_req_ms < retry_gap {
             return None;
         }
+        let first_pause_req = paused_by_deaths && self.last_flag_req_ms == 0;
         self.last_flag_req_ms = now_ms;
         out.push(tx::get_flag(1, desired));
-        Some(if desired == 8 {
-            "Tự bật Cờ Đen (+10% TNSM)".into()
+        if desired == 8 {
+            Some("Tự bật Cờ Đen (+10% TNSM)".into())
         } else if desired > 0 {
-            format!("Tự bật Cờ #{} (+5% TNSM)", desired)
+            Some(format!("Tự bật Cờ #{} (+5% TNSM)", desired))
         } else if paused_by_deaths {
-            "Tạm tắt cờ PK 10 phút (chống bị săn)".into()
+            if first_pause_req { Some("Tạm tắt cờ PK 10 phút (chống bị săn)".into()) } else { None }
         } else {
-            "Tắt cờ PK".into()
-        })
+            Some("Tắt cờ PK".into())
+        }
     }
 }
 

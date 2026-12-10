@@ -349,6 +349,7 @@ pub async fn apply_server_cmd(
         }
         "clan_leader_release" => {
             fsm.clan.release_auto_leader();
+            fsm.combat.last_exp_ms = now_ms;
             fsm.milestone_sent = false;
         }
         "gold_pump_assign" => {

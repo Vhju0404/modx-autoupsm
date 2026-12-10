@@ -28,11 +28,24 @@ namespace Mod.UpSm
         private long trackedPower = -1;
         private int whiffHits;
         private int consecutiveSkips;
+        private int blacklistCount;
         private int lastMapId = -1;
         private int lastZoneId = -1;
 
         public int WhiffHits => whiffHits;
         public int ConsecutiveSkips => consecutiveSkips;
+        public int BlacklistCount => blacklistCount;
+
+        public void BlacklistMob(int mobId, long nowMs, long durationMs)
+        {
+            blacklistUntil[mobId] = nowMs + System.Math.Max(2000L, durationMs);
+            blacklistCount++;
+            if (trackedMobId == mobId)
+            {
+                trackedMobId = -1;
+                whiffHits = 0;
+            }
+        }
 
         public void Reset()
         {
@@ -95,6 +108,7 @@ namespace Mod.UpSm
             if (whiffHits >= SkipWhiffThreshold)
             {
                 blacklistUntil[mobId] = nowMs + BlacklistDurationMs;
+                blacklistCount++;
                 trackedMobId = -1;
                 whiffHits = 0;
                 consecutiveSkips++;

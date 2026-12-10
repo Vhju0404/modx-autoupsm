@@ -75,17 +75,25 @@ namespace Mod.UpSm
             check("UpSmSurvival thang bai quai 3 hanh tinh + khoa taskId + ha bac chet",
                 td0 == 0 && tdLowTask == 2 && xdNv12 == 18 && xdNv13 == 18 && tdHigh == 29 && tdPenalty == 4 && nmHigh == 33 && xdHigh == 38);
 
-            // 5. Danh gia 3 Moc hoan thanh (Moc 1 Karin, Moc 2 Bang, Moc 3 1.5M)
-            var m1 = new UpSmProfile { MilestoneMode = "moc_1_karin", TargetPower = 340000, TargetTaskID = 10 };
-            var m2 = new UpSmProfile { MilestoneMode = "moc_2_clan", TargetPower = 0, TargetTaskID = 12, AutoJoinClan = true, TargetClanName = "HTEAM" };
-            var m3 = new UpSmProfile { MilestoneMode = "moc_3_1m5", TargetPower = 1500000, TargetTaskID = 0, DoMainQuest = false };
-            bool m1Ok = !UpSmPlugin.EvaluateMilestoneReached(m1, 200000, 10, false, "", "")
-                && UpSmPlugin.EvaluateMilestoneReached(m1, 340000, 10, false, "", "");
-            bool m2Ok = !UpSmPlugin.EvaluateMilestoneReached(m2, 300000, 12, false, "vào 1 bang hội", "")
-                && UpSmPlugin.EvaluateMilestoneReached(m2, 300000, 12, true, "vào 1 bang hội", "");
-            bool m3Ok = !UpSmPlugin.EvaluateMilestoneReached(m3, 1499999, 5, false, "", "")
-                && UpSmPlugin.EvaluateMilestoneReached(m3, 1500000, 5, false, "", "");
-            check("UpSmPlugin danh gia chuan 3 Moc (Karin / Vao Bang / 1.5M SM)", m1Ok && m2Ok && m3Ok);
+            // 5. Danh gia 3 Moc hoan thanh (Moc 1 Than Meo, Moc 2 Vao Bang khong tao bang, Moc 3 Map 12K -> 20M SM)
+            var m1 = new UpSmProfile { MilestoneMode = "moc_1_karin", TargetPower = 0, TargetTaskID = 10 };
+            var m2 = new UpSmProfile { MilestoneMode = "moc_2_clan", TargetPower = 0, TargetTaskID = 12, AutoJoinClan = true, TargetClanName = "HTEAM", ProfileClanMode = "auto_create_daily" };
+            var m3 = new UpSmProfile { MilestoneMode = "moc_3_map12k", TargetPower = 0, TargetTaskID = 17, DoMainQuest = true };
+            var m3Custom = new UpSmProfile { MilestoneMode = "moc_3_map12k", TargetPower = 15_000_000, TargetTaskID = 17, PostQuestMapID = 19, DoMainQuest = true };
+            bool m1Ok = !UpSmPlugin.EvaluateMilestoneReached(m1, 200000, 8, false, "", "")
+                && UpSmPlugin.EvaluateMilestoneReached(m1, 200000, 10, false, "", "");
+            bool m2Ok = !UpSmPlugin.EvaluateMilestoneReached(m2, 300000, 11, false, "nói chuyện quy lão", "")
+                && UpSmPlugin.EvaluateMilestoneReached(m2, 300000, 12, false, "vào 1 bang hội", "");
+            var gd3 = new UpSmGroupAndDrop();
+            bool m3Ok = m3.GetEffectivePostQuestMapId() == 10 && m3Custom.GetEffectivePostQuestMapId() == 19
+                && !UpSmPlugin.EvaluateMilestoneReached(m3, 3_000_000, 17, true, "tiêu diệt tambourine", "")
+                && !UpSmPlugin.EvaluateMilestoneReached(m3, 20_000_000, 16, true, "thách đấu thắng 10 người", "")
+                && UpSmPlugin.EvaluateMilestoneReached(m3, 20_000_000, 17, true, "tiêu diệt tambourine", "")
+                && UpSmPlugin.EvaluateMilestoneReached(m3Custom, 15_000_000, 17, true, "tiêu diệt tambourine", "")
+                && !gd3.ShouldHoldQuestForGroup(m3, 14, 1_100_000, true, 1, 500, 500, 50)
+                && gd3.ShouldHoldQuestForGroup(m3, 15, 2_100_000, true, 1, 6_000, 800, 250)
+                && !gd3.ShouldHoldQuestForGroup(m3, 15, 2_100_000, true, 1, 10_000, 1_000, 300);
+            check("UpSmPlugin danh gia chuan 3 Moc (Than Meo / Vao Bang khong tao bang / Map 12K -> 20M SM)", m1Ok && m2Ok && m3Ok);
 
             // 6. Tao ten nhan vat sach (<= 10 ky tu [a-z0-9], bat dau bang chu)
             var rnd = new Random(12345);
@@ -390,9 +398,9 @@ namespace Mod.UpSm
             bool pipeDisabled = !cc2.IsClonePipelineActive && cc2.IsClonePipelineDone(null);
             cc2.Configure("clan_leader", 0, "", "");
             cc2.OnReconnect();
-            var mClanOv = new UpSmProfile { MilestoneMode = "moc_2_clan", AutoJoinClan = true, TargetClanName = "BangVip" };
-            bool clanOvGuard = !UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 12, false, "vào 1 bang hội", "")
-                && UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 12, true, "vào 1 bang hội", "");
+            var mClanOv = new UpSmProfile { MilestoneMode = "moc_2_clan", AutoJoinClan = true, TargetClanName = "BangVip", ProfileClanMode = "auto_create_daily" };
+            bool clanOvGuard = !UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 11, false, "nói chuyện quy lão", "")
+                && UpSmTelemetry.EvaluateMilestoneWithOverrides(mClanOv, 12, 0, 200000, 12, false, "vào 1 bang hội", "");
             bool nappaOk = UpSmTelemetry.IsMilestoneTaskReached(21, 22, "Tiêu diệt Kuku", "")
                 && UpSmTelemetry.IsMilestoneTaskReached(16, 17, "Tiêu diệt Akkuman", "")
                 && !UpSmTelemetry.IsMilestoneTaskReached(15, 22, "Bulon", "");
@@ -541,10 +549,10 @@ namespace Mod.UpSm
             bool no1HpDropOk = preReplyPick == 0 && survive1HpPick == 0 && sweep1HpPick == 2 && sweepWoundedPick == 1
                 && UpSmCombatAndZone.EstimateConservativeHitDamage(200, 100) == 110L;
             bool tdltRangeOk = UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 0, 150, 48, 186, 84)
-                && UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 4, 480, 120, 52, 42)
+                && UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 5, 480, 120, 52, 42)
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 6, 480, 120, 52, 42)
                 && !UpSmCombatAndZone.CanTdltStandStill(true, true, 10, 0, 40, 0, 52, 42)
-                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 0, 0, 40, 0, 52, 42)
-                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 10, 8, 40, 0, 52, 42);
+                && !UpSmCombatAndZone.CanTdltStandStill(true, false, 0, 0, 40, 0, 52, 42);
             bool shopUnlockOk = !UpSmBuffAndFlag.IsVillageShopUnlocked(6, 0)
                 && !UpSmBuffAndFlag.IsVillageShopUnlocked(7, 1)
                 && UpSmBuffAndFlag.IsVillageShopUnlocked(7, 2)
@@ -608,6 +616,41 @@ namespace Mod.UpSm
 
             // 37. Hoi quy v259: Combat Core (hover 48px, cluster anchor, TDLT blink, skill picker, crowd zone >=)
             UpSmCombatSelfTest.Run(check);
+
+            // 38. Hoi quy v260: Moc 3 xoa trong HP/KI/SD ve 0 (ke ca mode=custom) tu ap mac dinh 10k/1k/300
+            var m3EmptyCustom = UpSmPotentialAndGear.ResolveEffectivePotentialConfig(new UpSmProfile
+            { MilestoneMode = "moc_3_map12k", PotentialMode = "custom", TargetHP = 0, TargetKI = 0, TargetSD = 0 });
+            var m3Partial = UpSmPotentialAndGear.ResolveEffectivePotentialConfig(new UpSmProfile
+            { MilestoneMode = "moc_3_map12k", PotentialMode = "custom", TargetHP = 15000, TargetKI = 0, TargetSD = 0 });
+            var m3Default = UpSmPotentialAndGear.ResolveEffectivePotentialConfig(new UpSmProfile
+            { MilestoneMode = "moc_3_map12k", PotentialMode = "default_400_sd", TargetHP = 0, TargetKI = 0, TargetSD = 0 });
+            var m1EmptyCustom = UpSmPotentialAndGear.ResolveEffectivePotentialConfig(new UpSmProfile
+            { MilestoneMode = "moc_1_karin", PotentialMode = "custom", TargetHP = 0, TargetKI = 0, TargetSD = 0 });
+            bool m3PotOk = m3EmptyCustom == ("custom", 10_000, 1_000, 300)
+                && m3Partial == ("custom", 15_000, 1_000, 300)
+                && m3Default == ("custom", 10_000, 1_000, 300)
+                && m1EmptyCustom == ("default_400_sd", 0, 0, 0)
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(200, 100, 15, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == 0
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(400, 100, 15, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == 1
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(400, 400, 15, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == 2
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(400, 400, 50, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == 0
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(1500, 600, 120, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == 0
+                && UpSmPotentialAndGear.ChooseNextPotentialStat(10_000, 1_000, 300, m3EmptyCustom.mode, m3EmptyCustom.targetHp, m3EmptyCustom.targetKi, m3EmptyCustom.targetSd) == -1
+                && UpSmCombatHelper.ShouldSwitchZoneForQuestKillStall(false, "empty", true, 1, 75_000L)
+                && !UpSmCombatHelper.ShouldSwitchZoneForQuestKillStall(false, "empty", true, 0, 120_000L)
+                && !UpSmCombatHelper.ShouldSwitchZoneForQuestKillStall(true, "empty", true, 2, 120_000L)
+                && !UpSmCombatHelper.ShouldSwitchZoneForQuestKillStall(false, "empty", false, 2, 120_000L);
+            check("Hoi quy v260: Moc 3 10k/1k/300 chia bac can bang + KS-Escape 75s + fallback non-Moc3", m3PotOk);
+
+            // 39. Hoi quy v261: MapRouter reset clock sau 15s nghi, NV#16 resync flag, thao ao Karin tu M1
+            bool v261Ok = MapRouter.ShouldResetSameMapTravelClock(18, 18, 1000L, 2000L, 17_000L)
+                && !MapRouter.ShouldResetSameMapTravelClock(18, 18, 1000L, 2000L, 16_999L)
+                && UpSmChallenge.ComputeChallengeFlagResyncValue(8) == 8
+                && UpSmChallenge.ComputeChallengeFlagResyncValue(0) == 1
+                && !UpSmQuest.ShouldReequipPayPayArmorNow(1, false, 9000L)
+                && !UpSmQuest.ShouldReequipPayPayArmorNow(46, false, 9000L)
+                && UpSmQuest.ShouldReequipPayPayArmorNow(47, true, 500L);
+            check("Hoi quy v261: MapRouter 15s idle reset + NV#16 flag resync + thao ao M1->M47", v261Ok);
         }
 
         private sealed class DummyScreenProbe : mScreen { }

@@ -140,16 +140,27 @@ func (m *Manager) validateHello(accountID, username string, pid int, sig string)
 	m.mu.RLock()
 	rt, ok := m.runtimes[accountID]
 	var keepPID int
-	if ok && rt != nil && rt.Running && rt.PID > 0 && pid > 0 && rt.PID != pid && launcher.IsProcessAlive(rt.PID) {
+	if ok && rt != nil && rt.Running && rt.PID > 0 && pid > 0 && rt.PID != pid && m.isAccountAliveLocked(accountID, rt) {
 		keepPID = rt.PID
 	}
 	m.mu.RUnlock()
 	if keepPID > 0 {
-		go launcher.KillProcess(pid)
-		m.addLog("WARN", acc.Username, fmt.Sprintf("Đã từ chối tiến trình trùng PID=%d (giữ tab chính PID=%d)", pid, keepPID))
-		return false
+		return m.rejectDuplicateClientHello(accountID, acc.Username, pid, keepPID)
 	}
 	return true
+}
+
+func (m *Manager) rejectDuplicateClientHello(accountID, username string, dupPID, keepPID int) bool {
+	if m.isSwarmPID(dupPID) {
+		if m.swarm != nil {
+			m.swarm.StopAccount(accountID)
+		}
+		m.addLog("WARN", username, fmt.Sprintf("Đã dừng phiên Rust trùng trên daemon PID=%d (giữ tab chính PID=%d)", dupPID, keepPID))
+	} else {
+		go launcher.KillProcess(dupPID)
+		m.addLog("WARN", username, fmt.Sprintf("Đã từ chối tiến trình trùng PID=%d (giữ tab chính PID=%d)", dupPID, keepPID))
+	}
+	return false
 }
 
 func (m *Manager) pushAccountConfigToClient(acc model.Account) {

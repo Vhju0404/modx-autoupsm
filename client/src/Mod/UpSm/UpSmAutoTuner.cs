@@ -13,7 +13,7 @@ namespace Mod.UpSm
     {
         public const long InitialExtraMarginMs = 64L;
         public const long MinExtraMarginMs = 4L;
-        public const long MaxExtraMarginMs = 140L;
+        public const long MaxExtraMarginMs = 220L;
         public const long HardMinAutoCdMs = 304L;
         public static readonly HashSet<int> SlowExtraCdSkillIds = new HashSet<int> { 7, 18, 20, 22, 23 };
 

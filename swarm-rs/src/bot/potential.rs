@@ -1,9 +1,35 @@
+use crate::bot::profile::FarmProfile;
 use crate::bot::skill3::classify_skill3_book_name;
 use crate::proto::codec::Packet;
 use crate::proto::tx;
 use crate::state::{ItemSlot, SessionState};
 use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
+
+/// Mirror `UpSmPotentialAndGear.ResolveEffectivePotentialConfig` (SSOT 1-1 C#/Go):
+/// Mốc 3 để trống HP/KI/SĐ (0/0/0) — kể cả khi `potential_mode == "custom"` — tự áp mặc định `10k / 1k / 300`.
+pub fn resolve_effective_potential_config(prof: &FarmProfile) -> (&str, i32, i32, i32) {
+    let mode = if prof.potential_mode.is_empty() { "default_400_sd" } else { prof.potential_mode.as_str() };
+    let (hp, ki, sd) = (prof.target_hp, prof.target_ki, prof.target_sd);
+    if prof.is_map12k_pipeline() {
+        if hp <= 0 && ki <= 0 && sd <= 0 {
+            return ("custom", 10_000, 1_000, 300);
+        }
+        if mode == "custom" {
+            return (
+                "custom",
+                if hp > 0 { hp } else { 10_000 },
+                if ki > 0 { ki } else { 1_000 },
+                if sd > 0 { sd } else { 300 },
+            );
+        }
+        return (mode, if hp > 0 { hp } else { 10_000 }, if ki > 0 { ki } else { 1_000 }, sd);
+    }
+    if mode == "custom" && hp <= 0 && ki <= 0 && sd <= 0 {
+        return ("default_400_sd", 0, 0, 0);
+    }
+    (mode, hp, ki, sd)
+}
 
 /// Mirror `UpSmPotentialAndGear.ChooseNextPotentialStat`.
 pub fn choose_next_stat(
@@ -19,6 +45,15 @@ pub fn choose_next_stat(
     let goal_hp = if target_hp > 0 { target_hp } else { 400 };
     let goal_ki = if target_ki > 0 { target_ki } else { 400 };
     if m == "custom" {
+        // 3-tier balanced ramp (e.g. Moc 3 10k HP / 1k KI / 300 SD) so early quests don't crawl at 15 SD / 100 KI.
+        let (hp1, ki1, sd1) = (target_hp.min(400), target_ki.min(400), target_sd.min(50));
+        if hp1 > 0 && hp_goc < hp1 { return 0; }
+        if ki1 > 0 && mp_goc < ki1 { return 1; }
+        if sd1 > 0 && dam_goc < sd1 { return 2; }
+        let (hp2, ki2, sd2) = (target_hp.min(1500), target_ki.min(600), target_sd.min(120));
+        if hp2 > 0 && hp_goc < hp2 { return 0; }
+        if ki2 > 0 && mp_goc < ki2 { return 1; }
+        if sd2 > 0 && dam_goc < sd2 { return 2; }
         if target_hp > 0 && hp_goc < target_hp { return 0; }
         if target_ki > 0 && mp_goc < target_ki { return 1; }
         if target_sd > 0 && dam_goc < target_sd { return 2; }
@@ -498,5 +533,34 @@ mod tests {
         assert!(get_gear_score(&ki2k, &world) > get_gear_score(&ki500, &world));
         assert!(get_gear_score(&rada, &world) >= 1200);
         assert_eq!(effective_str_require(&bil.options, 0), 15_000_000_000);
+    }
+
+    #[test]
+    fn moc3_empty_custom_potential_defaults_to_10k_1k_300() {
+        let mut p = FarmProfile::default();
+        p.milestone_mode = "moc_3_map12k".into();
+        p.potential_mode = "custom".into();
+        p.target_hp = 0;
+        p.target_ki = 0;
+        p.target_sd = 0;
+        let (m, hp, ki, sd) = resolve_effective_potential_config(&p);
+        assert_eq!((m, hp, ki, sd), ("custom", 10_000, 1_000, 300));
+        assert_eq!(choose_next_stat(200, 100, 15, m, hp, ki, sd), 0);
+        assert_eq!(choose_next_stat(400, 100, 15, m, hp, ki, sd), 1);
+        assert_eq!(choose_next_stat(400, 400, 15, m, hp, ki, sd), 2);
+        assert_eq!(choose_next_stat(400, 400, 50, m, hp, ki, sd), 0);
+        assert_eq!(choose_next_stat(1_500, 400, 50, m, hp, ki, sd), 1);
+        assert_eq!(choose_next_stat(1_500, 600, 50, m, hp, ki, sd), 2);
+        assert_eq!(choose_next_stat(1_500, 600, 120, m, hp, ki, sd), 0);
+        assert_eq!(choose_next_stat(10_000, 100, 15, m, hp, ki, sd), 1);
+        assert_eq!(choose_next_stat(10_000, 1_000, 15, m, hp, ki, sd), 2);
+        assert_eq!(choose_next_stat(10_000, 1_000, 300, m, hp, ki, sd), -1);
+
+        p.target_hp = 15_000;
+        assert_eq!(resolve_effective_potential_config(&p), ("custom", 15_000, 1_000, 300));
+
+        p.milestone_mode = "moc_1_karin".into();
+        p.target_hp = 0;
+        assert_eq!(resolve_effective_potential_config(&p), ("default_400_sd", 0, 0, 0));
     }
 }

@@ -6,6 +6,7 @@ use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
+use crate::world::xmap::move_toward;
 
 pub const SAT_TRI_TUE: i32 = 343;
 
@@ -33,6 +34,7 @@ pub struct GroupDropEngine {
     last_sat_loc_map: i32,
     last_sat_loc_zone: i8,
     sat_loc_entered_ms: i64,
+    last_sat_step_ms: i64,
 
     last_drop_done_ms: i64,
     pending_drop_slot: Option<i8>,
@@ -99,6 +101,7 @@ impl GroupDropEngine {
         req.max(3)
     }
 
+    #[cfg(test)]
     pub fn should_hold_quest_for_group_full(
         &self,
         prof: &FarmProfile,
@@ -106,20 +109,36 @@ impl GroupDropEngine {
         power: i64,
         has_clan: bool,
     ) -> bool {
-        if self.should_hold_quest_for_group(task_id) {
-            return true;
+        self.should_hold_quest_for_group_stats(prof, task_id, 0, power, has_clan, 0, 0, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn should_hold_quest_for_group_stats(
+        &self,
+        prof: &FarmProfile,
+        task_id: i32,
+        task_index: i32,
+        power: i64,
+        has_clan: bool,
+        hp_goc: i32,
+        mp_goc: i32,
+        sd_goc: i32,
+    ) -> bool {
+        if self.group_enabled {
+            // QLTK da dong bo group_farm_sync (ke ca Clan Co-op Quest Sync map 27/32/36/30/34/38):
+            // co hold_quest tu Go la SSOT duy nhat — cam local fallback dung group_map_id ghi de
+            // HoldQuest=false thanh FARM cuop lai NV#13/NV#15!
+            return self.should_hold_quest_for_group(task_id);
+        }
+        if prof.is_map12k_pipeline() {
+            return task_id == 15 && task_index <= 1 && !prof.is_ready_for_bulon(power, hp_goc, mp_goc, sd_goc);
         }
         if prof.group_farm_target_power_enabled && prof.group_farm_target_power > 0 && power < prof.group_farm_target_power {
             if prof.group_farm_enabled && prof.group_by_clan && !has_clan {
                 return false;
             }
-            let eff_map = if self.group_enabled && self.group_map_id >= 0 {
-                self.group_map_id
-            } else {
-                prof.farm_map_id
-            };
             let allow_sd = prof.group_farm_enabled && !(prof.group_by_clan && !has_clan);
-            let min_task = Self::resolve_power_hold_min_task(eff_map, task_id, allow_sd);
+            let min_task = Self::resolve_power_hold_min_task(prof.farm_map_id, task_id, allow_sd);
             if task_id >= min_task {
                 return true;
             }
@@ -172,8 +191,38 @@ impl GroupDropEngine {
     pub fn count_planted_satellites_in_map(st: &SessionState, world: &SharedWorld) -> i32 {
         st.items
             .iter()
-            .filter(|im| world.item_type(im.template_id) == 22)
+            .filter(|im| matches!(im.template_id, 342..=345) || world.item_type(im.template_id) == 22)
             .count() as i32
+    }
+
+    fn try_step_away_from_nearby_satellite(
+        &mut self,
+        st: &mut SessionState,
+        world: &SharedWorld,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+    ) -> bool {
+        let Some(near_x) = st
+            .items
+            .iter()
+            .find(|im| {
+                (matches!(im.template_id, 342..=345) || world.item_type(im.template_id) == 22)
+                    && (st.cx - im.x).abs() <= 56
+            })
+            .map(|im| im.x)
+        else {
+            return false;
+        };
+        let pxw = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1000);
+        let max_w = (pxw - 100).max(220);
+        let dst_x = if near_x + 84 <= max_w { near_x + 84 } else { (near_x - 84).max(100) };
+        let dst_y = st
+            .map_grid
+            .as_ref()
+            .map(|g| g.find_floor_y(&st.tile_types, dst_x, st.cy))
+            .unwrap_or(st.cy);
+        let _ = move_toward(st, dst_x, dst_y, 96, true, now_ms, &mut self.last_sat_step_ms, out);
+        true
     }
 
     pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
@@ -250,7 +299,12 @@ impl GroupDropEngine {
                 return;
             }
         } else {
-            if prof.farm_map_id >= 0 && cur_map != prof.farm_map_id {
+            let eff_solo_map = if prof.is_map12k_pipeline() && st.task.task_id >= 17 {
+                prof.effective_post_quest_map_id() as i32
+            } else {
+                prof.farm_map_id
+            };
+            if eff_solo_map >= 0 && cur_map != eff_solo_map {
                 return;
             }
             if prof.farm_zone_id >= 0 && cur_zone as i32 != prof.farm_zone_id {
@@ -297,6 +351,9 @@ impl GroupDropEngine {
             }
         }
 
+        if self.try_step_away_from_nearby_satellite(st, world, now_ms, out) {
+            return;
+        }
         if let Some(slot) = st
             .bag
             .iter()
@@ -522,6 +579,18 @@ mod tests {
         assert!(!gd_local.should_hold_quest_for_group_full(&prof, 14, 5_100_000, true));
         assert!(!gd_local.should_hold_quest_for_group_full(&prof, 12, 500_000, false));
         assert!(!gd_local.should_hold_quest_for_group_full(&prof, 13, 800_000, true));
+
+        // Pass 18 regression: Clan Co-op Quest Sync sends group_farm_sync(enabled=true, map=32/36, hold_quest=false)
+        // for NV#13 while GroupFarmTargetPowerEnabled=true -> client MUST honor Go's hold_quest=false (no FARM hijack)!
+        let mut gd_coop = GroupDropEngine::new();
+        gd_coop.apply_group_farm_sync(true, 32, 11, false, 343, 3, false, false);
+        assert!(!gd_coop.should_hold_quest_for_group_full(&prof, 13, 500_000, true));
+        gd_coop.apply_group_farm_sync(true, 36, 11, false, 343, 3, false, false);
+        assert!(!gd_coop.should_hold_quest_for_group_full(&prof, 13, 600_000, true));
+        gd_coop.apply_group_farm_sync(true, 37, 11, false, 343, 3, true, false);
+        assert!(gd_coop.should_hold_quest_for_group_full(&prof, 14, 2_000_000, true));
+        gd_coop.apply_group_farm_sync(true, 37, 11, false, 343, 3, false, false);
+        assert!(!gd_coop.should_hold_quest_for_group_full(&prof, 14, 2_000_000, true));
 
         // Satellite no-decrease streak backoff (prevents 3s spam when server rejects planting)
         let world = SharedWorld::load(std::path::Path::new("nonexistent"));

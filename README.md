@@ -1,64 +1,65 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh &amp; Auto-Reg User + Dây Chuyền Bang v2.5.10" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tới Thẳng Chỉ Số Win Doanh Trại v2.6.0" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · Tự Reg Acc User (-101) · Dây Chuyền Bơm Bang v2.5.10
+# MOD X · H TEAM — Auto Up Sức Mạnh · 1-Click Tới Thẳng Chỉ Số Win Doanh Trại (`20M SM`) · Auto-Reg User (`-101`) · Dây Chuyền Bang `v2.6.0`
 
-Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — tích hợp **Tự Tạo Acc User (`-101`)**, **Xuất User Chuẩn cho tool khác**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
-
----
-
-## 🔥 Nâng Cấp Lớn Ở v2.5.10 (Vá Sạch NV#8.1 Rust + Bò Mộng + Quái Bay · Đã Test Sống 9/9 Acc Super 2)
-- **Vá Dứt Điểm Treo `NV#8.1` (Ngọc Rồng 7 Sao) & Nhặt Đồ Bên Rust IOCP:** Bổ sung gói `cmd 74` (`NPC_CHANGE` quái chết hóa vật phẩm rơi `playerId=0`) & `cmd -14`, sửa `cmd -12` đọc signed `i8` + dedup, cộng vàng/ngọc chuẩn trên `cmd -20`, cho phép nhận vật phẩm `player_id=0` và snap sàn tầm `44px` đồng bộ 1-1 với C# (test sống `Super 2`: `9/9` acc Rust qua sạch `NV#8.1` trong < 3 phút).
-- **Chống Bấm Nhầm `"Hoàn Thành Nhanh (200 Ngọc)"` Tại Bò Mộng (C# & Rust):** Luôn đi vào tầng 1 `"Nhiệm vụ hằng ngày"` trước mọi mục tiêu và chặn tuyệt đối các lựa chọn/hộp thoại có `"hoanthanhnhanh"` / `"200 ngọc xanh"` / `"nhiệm vụ thành tích"`.
-- **Gỡ Xung Đột `TĐLT Đứng Im` vs Ghost-Mob Guard Trên Quái Bay:** Chỉ tính miss & bỏ quái ảo khi đứng sát `<= 48px` (reset `same_mob_miss_count` khi blink áp sát), hết lỗi tự xóa sống quái bay (`Thằn lằn mẹ` / `Phi long mẹ` / `Quỷ bay mẹ`) rồi đổi khu liên tục.
-- **Giữ Trọn Toàn Bộ Tính Năng v2.5.9:**
-- **Tự Lập Bang 10K Vàng + NV Hàng Ngày Bò Mộng + Up Chung Khu Theo Bang & Cắm Vệ Tinh Luân Phiên:** Gom 10 acc vào 1 bang, tự xoay vòng 1 acc làm NV Bò Mộng kiếm 10K vàng lập bang → kéo cả bang vào khu riêng (tách khu từng bang, tự né khu đông trước khi vào bang) → luân phiên từng acc cắm đủ `3/3` Vệ Tinh (né chồng vị trí) + 2 chế độ ưu tiên (`Ưu tiên NV` / `Ưu tiên Up tới mốc SM`).
-- **Auto Học Kỹ Năng Tuần Tự Tại Sư Phụ (0 Tốn Ngọc) + Combo 27 Skill 3 Hành Tinh + Skill 3 Thông Minh:** Tự chạy Sư Phụ gần nhất (Quy Lão / Guru / Vua Vegeta) đặt học bằng Tiềm Năng (chặn tuyệt đối Cấp tốc ngọc), hiện đồng hồ đếm ngược trên màn hình & tự quay lại nhận khi hết giờ; tự học/gắn Skill 3 đúng cấp kế tiếp (XD tự gồng TTNL `<30%`, NM tự buff & hồi sinh đồng đội cùng khu, TĐ bỏ qua TĐHS); tự bật/tắt dùng sách đấm/chưởng.
-- **Auto NV Thách Đấu (`NV#16.0`) 3 Chế Độ:** (1) Tự sinh acc User cờ đen dùng 1 lần ra khu vắng cho dàn acc vào đánh xong tự hủy, (2) Nhập acc phụ mục tiêu cố định, (3) Các acc tự thách đấu nhau; tự tắt ăn đậu nhà trong lúc thách đấu, chuẩn cooldown + áp sát + watchdog tự hồi phục dummy treo.
-- **Auto Mua Đồ Cửa Hàng Nhà Theo Mốc SM + Auto Vứt Rác Theo ID + Hành Trang Dọc/Ngang Hiện ID:** Tự bán rác & ghé Appule / Bunma / Dende mua đồ mặc theo thứ tự ưu tiên món khi chạm mốc SM; tự vứt rác theo danh sách ID & tốc độ tùy chỉnh (ms) có bảo vệ đồ SKH/Sao/Đậu/Vệ tinh/TĐLT; nút chuyển Hành trang Dọc/Ngang hiện sẵn ID vật phẩm; hiện thời gian Bùa Hạt Mít, xóa cây cỏ & tắt chat thế giới siêu gọn.
-- **Giữ Trọn Lõi Combat v2.5.8:** Khóa mục tiêu tới khi server xác nhận chết (`0` sót quái `1 HP`), TĐLT `InstantBlinkTo`, tự mua TĐLT cửa hàng làng (ngọc xanh + hồng ngọc), tự ăn đùi gà / thu & nâng cây đậu / xin & cho đậu bang không spam, chống kẹt Tháp Karin `46→47` & lòng đất Map 47.
+Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — từ **acc trắng 0 SM đến thẳng chỉ số Win Doanh Trại (`20.000.000 SM` · `HP 10K / KI 1K / SĐ 300`) chỉ với 1 Click**, tích hợp **3 Mốc Chuẩn**, **Tự Tạo Acc User (`-101`)**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh `3/3` Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ**, **Auto Mua Đồ Vàng Cửa Hàng Làng** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
 
-## ⚡ Tính Năng Chủ Lực (Auto-Reg User & Bơm Bang)
+## 🔥 Đột Phá Lớn Ở `v2.6.0` — 1-Click "Cụt Tay" Từ Acc Trắng Tới Thẳng Chỉ Số Win Doanh Trại
+- **3 Mốc Chuẩn Gọn Sạch (1 Chọn Chạy Thẳng):**
+  1. **🥇 Mốc 1 (`moc_1_thanmeo`):** Cày từ acc trắng tới hạ **Thần Mèo Karin (`NV #10`)** — Mở Giao Dịch nhanh gọn.
+  2. **🥈 Mốc 2 (`moc_2_vaobang`):** Gặp Sư Phụ nhận **`NV #12` (Vào 1 Bang Hội)** rồi dừng sạch (không ép tự lập bang — dùng hoàn hảo để bơm vào Dây Chuyền Bang có sẵn).
+  3. **🏆 Mốc 3 (`moc_3_map12k` — 1-Click Tới Chỉ Số Win Doanh Trại `20M SM`):** Khép kín 100% từ lúc tạo acc tới khi đạt đủ chỉ số đi Doanh Trại không cần đụng tay:
+     - **Giai đoạn 1 (Khởi động & Bang Hội):** Tự tạo acc User / làm cốt truyện đầu game (`NV #1 → #12`), tự xoay vòng 1 acc làm NV Bò Mộng kiếm 10K vàng (hoặc đánh quái / kẹp acc phụ) để **tự lập Bang** rồi tự động kéo cả dàn vào cùng 1 Bang, tự cho & xin đậu bang.
+     - **Giai đoạn 2 (NV Bang 1 & Up Chỉ Số Tiền Bulon):** Xong Heo Rừng (`NV #13`) → đạt `1M SM` lấy Truyện Đôrêmon (`NV #14`) → trước khi đụng **50 Bulon / Ukulele / Quỷ Mập (`NV #15`)**, cả bang tự gom lại mỗi bang 1 khu riêng (mặc định Thung Lũng Đen `Map 37`), cắm đủ `3/3` Vệ Tinh luân phiên và **tự cộng tiềm năng cân bằng 3 bậc tới thẳng mốc chuẩn Win Doanh Trại `HP 10.000 / KI 1.000 / SĐ 300`** (kể cả khi bỏ trống ô cấu hình, hoặc theo mốc người dùng tự đặt) rồi mới đồng loạt đi đánh Bulon (chống chết oan & KS).
+     - **Giai đoạn 3 (Auto Thách Đấu `NV #16` & Mua Đồ Vàng):** Xong Bulon tự qua **`NV #16` (Thách Đấu Thắng 10 Người)** với 3 chế độ (mặc định tự đẻ acc User cờ đen dùng 1 lần ra khu vắng đánh xong tự hủy trong ~2 phút); đủ `3.2M SM` + có vàng tự ghé **Appule / Bunma / Dende** bán rác & mặc dần đủ 5 món (Găng → Áo → Quần → Giày → Rada) bằng vàng 0 tốn ngọc.
+     - **Giai đoạn 4 (Map `12K` Thung Lũng Namếc → `20M SM` DONE):** Xong `NV #16` cả bang tự dồn qua **Thung Lũng Namếc (`Map 10` — quái 12K HP, hoặc Thành phố Vegeta / Đông Nam Karin tùy chọn)**, vẫn giữ tự cắm `3/3` Vệ Tinh luân phiên, tự mua Bùa Hạt Mít + TĐLT nếu có ngọc, né Boss nhóm riêng biệt (`|p16`) giữ chặt khu đang còn Vệ Tinh, **up 1 mạch tới `20.000.000 SM` tự chốt `DONE`**!
+- **Tối Ưu & Vá Sạch Thực Chiến `10/10` Acc Song Song (`5 C# .NET 10 + 5 Rust IOCP` trên `Super 3`):**
+  - **Vá trạng thái cờ đen `cFlag = 8` sau reconnect C#:** Reset cờ khi rớt mạng + tự đồng bộ lại `getFlag` nếu đánh hụt 2 nhịp, giúp cả C# và Rust ăn trọn `10/10` `NV #16` & giữ nguyên `+10%` TNSM Cờ Đen.
+  - **Né Boss nhóm chuẩn tách cụm `|p16` & khóa khu đang có Vệ Tinh:** Khi hết hạn né Boss 10 phút không bỏ ngang bãi đang còn `3/3` Vệ Tinh; tự chuyển khu mới khi gặp Boss ở Map 12K.
+  - **Mẹo tháo giáp vào Tháp Karin chạy mượt cả cổng đi bộ `M1 → M47`**, tự nhả kẹt XMap sau `15s` khi có lệnh mới, tự thoát khu bị KS solo sau `75s`, khóa bảo vệ acc đang làm cốt truyện `NV <= 12` không bị kéo làm NV Bò Mộng thừa.
+
+---
+
+## ⚡ Trọn Bộ Chức Năng Full-Stack (Cả Ẩn Tab Rust IOCP & Hiện Tab `.NET 10`)
 
 ### 1. ⚡ Tự Đăng Ký Hàng Loạt Acc User (`-101`) & Xuất File Chuẩn
-- **1-Click tạo 1 – 500 acc User trắng (`⚡ Tạo Acc User`):** Tự gửi gói `-101`, nhận tên `User...` thật từ server NRO (không cần mật khẩu, tự đăng nhập `type = 1`), tự tạo nhân vật + tự qua xác nhận 18+ + tự nhập mã tân thủ.
-- **Tùy chọn mục tiêu linh hoạt:** Mặc định **`Theo Profile Mốc đã chọn`** (`NV = 0`), hoặc ghi đè dừng chính xác tại bất kỳ nhiệm vụ nào (`NV #10 Thần Mèo`, `NV #12 Vào Bang`, hoặc nhập số NV + SM riêng).
-- **Chống mất acc tuyệt đối:** Tự lưu atomic vào `data/accounts.json` + tự backup tức thì ra `data/registered_users.txt` và `reg_backup/registered_users.txt` (khóa Mutex đa tiến trình, retry ACK tới khi lưu xong).
-- **Nút `⤓ Xuất User Chuẩn` cho tool khác:** Hỗ trợ đủ 4 định dạng chuẩn công nghiệp (`User||SV`, `User||SV|TenNV|HanhTinh|NV|SM|TrangThai`, `Chỉ tên User`, và `JSON` kèm `login_type: 1, host, port`), lưu thẳng ra `data/exports/`, tải file hoặc Copy Clipboard; nhập ngược lại vào tool bình thường.
+- **1-Click tạo `1 – 500` acc User trắng (`⚡ Tạo Acc User`):** Tự gửi gói `-101`, nhận `User...` thật từ server TeaMobi (đăng nhập `type = 1` không cần mật khẩu), tự tạo nhân vật + tự xác nhận 18+ + tự nhập mã tân thủ.
+- **Chống mất acc tuyệt đối:** Lưu atomic vào `data/accounts.json` + tự backup tức thì ra `data/registered_users.txt` và `reg_backup/registered_users.txt`.
+- **Nút `⤓ Xuất User Chuẩn` cho tool khác:** Đủ 4 định dạng (`User||SV`, `User||SV|TenNV|HanhTinh|NV|SM|TrangThai`, `Chỉ tên User`, `JSON` kèm `login_type: 1, host, port`), tương thích thẳng với **Auto Win Doanh Trại** và các tool khác của H TEAM.
 
-### 2. 🏰 Dây Chuyền Bơm Bang Tự Động — 2 Chế Độ Thực Chiến
-Hoạt động mượt trên **cả Rust IOCP treo ngầm (~50 KB/acc) lẫn `.NET 10` cửa sổ có hình**:
-- **👑 Chế Độ 1 — Nạp Acc Chủ Bang (Tự Dò & Tự Duyệt Toàn Dây Chuyền):**
-  - Dán danh sách acc Chủ Bang → tool tự mở dò đúng `Clan ID`, `Tên Bang`, `Sĩ số (curr/max)` (`-53`) rồi **tự đóng Chủ Bang tiết kiệm RAM**.
-  - Bấm 1 nút **`⚡ Tự Sinh Đủ Acc User`**: tool tự đếm số slot thiếu của toàn bộ Bang theo từng Server, tự sinh đúng bấy nhiêu acc User cày thẳng lên `NV #12` và tự bật Dây Chuyền Bang!
-  - Cứ đủ lô `K` clone (mặc định `3` acc/bang) đạt `NV #12`, tool tự gắn đích Bang, đánh thức đúng acc Chủ Bang duyệt đơn bằng gói `-49` (`action=0`) đúng danh sách tên clone của tool, đủ quota tự đóng Chủ Bang & xoay tiếp dàn mới.
-  - **An toàn tuyệt đối cho acc Chủ Bang:** Chế độ `clan_leader` cách ly 100% — chỉ đọc thông tin Bang và bấm duyệt đơn, **tuyệt đối không farm, không làm NV, không di chuyển, không mua bán, không xuất lẫn vào danh sách Clone**.
-- **📝 Chế Độ 2 — Nạp List Tên Bang Thủ Công:**
-  - Dán danh sách `TenBang` hoặc `TenBang|sv7|3` → clone đạt `NV #12` tự chia đều `K` acc/bang, tìm **khớp tên chính xác 100%** (`-47`), gửi đơn (`-51`), bang đầy hoặc không tồn tại tự động xoay clone sang bang kế tiếp.
+### 2. 🏰 Tự Lập Bang `10K` Vàng + Up Nhóm Cắm Vệ Tinh `3/3` + Dây Chuyền Bơm Bang
+- **Tự lập bang không cần đụng tay:** Tự xoay 1 acc làm NV Bò Mộng kiếm `10K` vàng (chặn tuyệt đối bấm nhầm *Hoàn thành nhanh 200 ngọc*) → lập bang → tự duyệt kéo cả đội vào bang.
+- **Up chung & tách khu theo từng Bang:** Chạy nhiều bang cùng lúc tự tách mỗi bang 1 khu riêng, trước khi vào bang tự chọn khu vắng né đám đông; cắm đủ `3/3` Vệ Tinh luân phiên theo danh sách không cắm chồng.
+- **Dây Chuyền Bơm Bang (2 Chế Độ):**
+  - **👑 Chế Độ 1 (Acc Chủ Bang tự dò & tự duyệt `-49`):** Cách ly `clan_leader` 100% (chỉ đọc sĩ số & duyệt đơn đúng danh sách clone, không farm, không di chuyển), đủ quota tự đóng Chủ Bang xả RAM.
+  - **📝 Chế Độ 2 (List Tên Bang):** Tự chia đều `K` acc/bang, khớp chính xác tên bang (`-47`), đầy tự xoay bang kế tiếp.
 
----
+### 3. 📚 Tự Học Kỹ Năng Tuần Tự `0` Ngọc + Combo `27` Skill + Skill `3` Thông Minh
+- Tự chạy tới Sư Phụ gần nhất (**Quy Lão / Guru / Vua Vegeta**) đặt học từng cấp tuần tự bằng Tiềm Năng (chặn tuyệt đối *Học cấp tốc bằng ngọc*), hiển thị đồng hồ đếm ngược & tự quay về nhận rồi đặt học cấp kế tiếp.
+- Hỗ trợ chọn **Combo 27 Skill 3 hành tinh**, bật/tắt tự dùng sách đấm/chưởng miễn phí, và **Skill 3 thông minh**: Xayda tự gồng **Tái Tạo Năng Lượng (`<30%` HP/KI)**, Namếc tự **Trị Thương / Hồi Sinh đồng đội cùng khu**.
 
-## ⚡ Giữ Trọn 100% Tinh Hoa Bản v2.5.0 Clean-Room
-- **Nhân Rust IOCP Siêu Nhẹ (`game\nro-swarm.exe`):** Thực chiến **`500 / 500` acc đồng thời** chỉ ăn **`~26.2 MB` RAM Swarm (`~50 KB/acc`)** + **`~77 MB` QLTK** + **`~1.3%` CPU**, tổng tốc độ đạt **`+1.40M SM/phút`**.
-- **Bấm Chạy Chọn 2 Chế Độ & Lai Hybrid 1-Click:** Bấm **▶ Bật Auto Xoay Vòng** (hoặc **▶ Chạy**) hiện hộp chọn rõ: **👁 1. Chạy hiện tab** (cửa sổ `NroClient250.exe` .NET 10 sạch, 0 Unity) hoặc **👻 2. Chạy ẩn tab** (Rust IOCP 0 cửa sổ). Đang treo ngầm muốn soi hình acc nào bấm **👁** ngay dòng đó.
-- **3 Mốc Clone Chuẩn 24/7:**
-  1. **🥇 Mốc 1:** `340.000 SM` & hạ **Thần Mèo Karin** (Mở Giao Dịch).
-  2. **🥈 Mốc 2:** Cày thẳng tới **NV #12 Vào 1 Bang Hội** (phối hợp mượt với Dây Chuyền Bang).
-  3. **🥉 Mốc 3:** Leo thang bãi quái tự động 3 hành tinh tới **`1.500.000 SM` (`1tr5 SM`)**.
-- **Sinh tồn 0 tốn ngọc & tự giữ đồ SKH/Sao:** Hết đậu/KI tự về nhà ăn Đùi Gà Nướng (100% HP/KI miễn phí), hái Cây Đậu, cộng tiềm năng `x100/x10/x1` (`HP ≈ 22 × SĐ`), tự cất đồ SKH & `>= 3★`, bán rác khi đầy túi.
-- **Sticky FlashProxy tự xoay từng acc + Auto Giải Captcha:** Dán 1 dòng Sticky Proxy hoặc nhiều dòng Proxy — mỗi acc tự nhận 1 session IP riêng, tự xoay session mới nếu gặp chặn tạo NV `(6)/(9)`; tích hợp sẵn giải Captcha qua `antibug.online`.
+### 4. ⚔️ Auto NV Thách Đấu (`NV #16`) 3 Chế Độ & Mua Đồ Vàng / Vứt Rác ID
+- **3 chế độ Thách Đấu:** (1) Tự sinh acc User cờ đen dùng 1 lần ra khu vắng đánh xong tự hủy, (2) Nhập acc phụ mục tiêu cố định, (3) Các acc tự thách đấu lẫn nhau; tự tắt ăn đậu ở nhà trong lúc thách đấu để đánh dứt khoát.
+- **Auto bán rác & mua đồ vàng theo mốc SM:** Tự ghé **Appule / Bunma / Dende** mua dần theo thứ tự ưu tiên món do người dùng sắp xếp (Găng / Áo / Quần / Giày / Rada — khuyến nghị server VIP & Super).
+- **Auto vứt rác theo ID & Hành trang Dọc/Ngang hiện ID:** Tùy chỉnh danh sách ID rác + tốc độ vứt (ms), khóa cứng bảo vệ đồ SKH, đồ có sao, đậu thần, TĐLT, vệ tinh, ngọc, thỏi vàng; cửa sổ game `.NET 10` có nút **Ngang/Dọc** hiện trực tiếp ID vật phẩm, đồng hồ Bùa Hạt Mít, xóa cây cỏ & tắt chat thế giới siêu nhẹ.
+
+### 5. 🚀 Nhân Lai Rust IOCP Siêu Nhẹ (`~50 KB/acc`) + `.NET 10` Win32 (`0` Unity)
+- **Rust IOCP (`game\nro-swarm.exe`):** Chạy `500/500` acc chỉ tốn `~26 MB` RAM (`~50 KB/acc`, `0%` GPU), chạy thẳng **Windows Server 2012 R2 → Windows 11**.
+- **Chuyển nóng 1 chạm Hiện ⇄ Ẩn:** Treo ngầm cả dàn bằng Rust IOCP, muốn soi trực tiếp hình ảnh acc nào bấm **👁** mở ngay cửa sổ `.NET 10` sạch; thu gọn Web QLTK về khay hệ thống (System Tray) để xả RAM trình duyệt.
+- **Lõi Combat & Nhặt Đồ chuẩn Server-Authoritative:** Khóa mục tiêu tới khi server xác nhận chết (`0` sót quái `1 HP`), TĐLT `InstantBlinkTo`, tự ăn đùi gà & thu/nâng cây đậu 0 ngọc, tự mua Bùa Hạt Mít + TĐLT, Sticky Proxy tự xoay từng acc & tích hợp sẵn giải Captcha qua `antibug.online`.
 
 > 🔓 **100% FULL MÃ NGUỒN MỞ — CLEAN-ROOM — NÓI KHÔNG VỚI KEYLOG:**
-> Toàn bộ source Go (QLTK), Rust (IOCP Swarm) và C# .NET 10 đều công khai, không obfuscate, tự build sạch 1 click qua `build.bat`. Mật khẩu mã hóa AES-256-GCM cục bộ trong `data/`. **Cứ quăng thẳng source cho AI (ChatGPT / Gemini / Claude) soi sạch từng dòng!**
+> Toàn bộ source Go (QLTK), Rust (IOCP Swarm) và C# `.NET 10` đều công khai, không obfuscate, tự build sạch 1 click qua `build.bat`. Mật khẩu mã hóa AES-256-GCM cục bộ trong `data/`. **Cứ quăng thẳng source cho AI (ChatGPT / Gemini / Claude) soi sạch từng dòng!**
 
 > 📖 **Xem hướng dẫn chi tiết:** **[HDSD.md](HDSD.md)** *(hoặc mở `HDSD.txt` trong bản ZIP tải về)*
 
 ## 📌 Khuyến Nghị Dàn Acc & Hỗ Trợ
-- **100 – 150 acc / 1 server** (chia đều 3 hành tinh TĐ / NM / XD) để khu vắng, làm nhiệm vụ nhanh nhất.
-- Dàn **500 – 1.000 acc** nên rải qua **5 – 7 server** (`Vũ trụ 1..7`); **1 gói Proxy xoay (Sticky)** kéo mượt **400 – 500 luồng**.
+- Chạy **Mốc 3 (Win Doanh Trại `20M SM`)**: Gom theo từng cụm **5 – 10 acc cùng Server / cùng Bang** để tự lập bang, cắm đủ `3/3` Vệ Tinh luân phiên và kéo SM nhanh nhất.
+- Dàn lớn **500 – 1.000 acc** nên rải qua **5 – 7 server**; **1 gói Proxy xoay (Sticky)** kéo mượt **400 – 500 luồng**.
 - Hỗ trợ Proxy & setup trực tiếp: **Zalo Admin (H TEAM): `0961.916.167` ([zalo.me/84961916167](https://zalo.me/84961916167))**.
 - Trang tải chính thức & tra cứu 21 Server: **[antibug.online](https://antibug.online)**.
 

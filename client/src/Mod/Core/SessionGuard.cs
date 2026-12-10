@@ -270,11 +270,16 @@ namespace Mod.Core
         }
 
         public override void OnDisconnected(bool isMainSession)
+            => OnDisconnectedAt(isMainSession, Environment.TickCount64);
+
+        public void OnDisconnectedAt(bool isMainSession, long nowMs)
         {
             if (!isMainSession || !IsAutomated) return;
             ModIpc.EmitSignal("DISCONNECTED", phase.ToString());
-            if (phase != SessionPhase.Fatal && phase != SessionPhase.Maintenance)
-                ScheduleBackoff(Environment.TickCount64, "socket-lost");
+            if (phase == SessionPhase.Fatal || phase == SessionPhase.Maintenance) return;
+            // Không ghi đè cooldown đăng nhập còn hiệu lực ("Xin chờ X giây") bằng socket-lost backoff ngắn hơn
+            if (phase == SessionPhase.Cooldown && nowMs < nextActionAtMs) return;
+            ScheduleBackoff(nowMs, "socket-lost");
         }
 
         public void ForceRelog(string reason = "relog")

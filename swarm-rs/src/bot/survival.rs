@@ -33,7 +33,7 @@ pub struct SurvivalEngine {
     pub known_tree_level: i8,
     pub known_tree_updating: bool,
     pub last_box_withdraw_ms: i64,
-    pub last_chicken_pick_ms: i64,
+    pub home_loot: crate::bot::loot_pick::LootPickState,
     pub chicken_pick_pending_until_ms: i64,
     pub chicken_pick_tries: u32,
     pub chicken_giveup_until_ms: i64,
@@ -70,6 +70,9 @@ pub struct SurvivalEngine {
     pub boss_blacklisted_zones: HashMap<(u16, i8), i64>,
     pub locked_maps_until_task: HashMap<u16, i32>,
     pub last_boss_switch_ms: i64,
+    pub last_zone_death_key: (u16, i8),
+    pub last_zone_death_ms: i64,
+    pub zone_death_streak: u8,
 }
 
 impl SurvivalEngine {
@@ -157,13 +160,15 @@ impl SurvivalEngine {
         st: &SessionState,
         now_ms: i64,
         was_fighting_boss: bool,
-    ) -> Option<String> {
+    ) -> (Option<String>, bool) {
         let mut msg = None;
+        let mut killed_by_wild_boss = false;
         let dead_now = st.is_die || st.hp <= 0;
         if dead_now && !self.was_dead_last_tick {
             if let Some(boss) = find_dangerous_wild_boss(st) {
-                self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 300_000);
-                msg = Some(format!("Bị {} hạ tại K{} -> khóa khu 5p", boss.name, st.zone_id));
+                self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 600_000);
+                killed_by_wild_boss = true;
+                msg = Some(format!("Bị {} hạ tại K{} -> khóa khu 10p", boss.name, st.zone_id));
             } else if was_fighting_boss || st.map_id == 46 || st.map_id == 47 {
                 self.boss_fail_count += 1;
                 let floor_gate = if self.boss_fail_count == 1 { 260_000 } else { 320_000 };
@@ -171,17 +176,14 @@ impl SurvivalEngine {
                 self.set_boss_power_gate(bump);
                 msg = Some(format!("Chưa đủ lực hạ Boss NV -> up lên {} SM", bump));
             } else if !self.need_home_recovery {
-                self.recent_field_deaths = if now_ms - self.last_death_at_ms <= 90_000 {
-                    self.recent_field_deaths + 1
-                } else {
-                    1
-                };
+                self.recent_field_deaths = if now_ms - self.last_death_at_ms <= 90_000 { self.recent_field_deaths + 1 } else { 1 };
                 self.last_death_at_ms = now_ms;
                 if self.recent_field_deaths >= 2 {
                     self.recent_field_deaths = 0;
                     self.map_tier_penalty = (self.map_tier_penalty + 1).min(3);
                     self.map_penalty_reset_ms = now_ms + 300_000;
                 }
+                msg = self.record_zone_death_and_check_blacklist(st.map_id, st.zone_id, st.gender as u16 + 21, now_ms);
             }
         }
         self.was_dead_last_tick = dead_now;
@@ -191,7 +193,7 @@ impl SurvivalEngine {
         if self.boss_power_gate > 0 && (st.task.task_id >= 11 || st.power >= self.boss_power_gate) {
             self.boss_power_gate = 0;
         }
-        msg
+        (msg, killed_by_wild_boss)
     }
 
     pub fn try_auto_revive(&mut self, st: &mut SessionState, now_ms: i64, out: &mut Vec<Packet>) -> bool {
@@ -215,15 +217,20 @@ impl SurvivalEngine {
         st: &SessionState,
         prof: &FarmProfile,
         world: &SharedWorld,
+        has_bat_tu: bool,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) {
         if !st.has_bean_in_bag() || now_ms - self.last_bean_use_ms < 4500 {
             return;
         }
-        if st.hp_percent() <= prof.auto_bean_hp.max(15)
+        let eff_bean_hp = if has_bat_tu { 5 } else { crate::bot::combat_helper::effective_low_hp_threshold_pct(prof.auto_bean_hp.max(15), st.hp_max) };
+        let low_stam = st.max_stamina > 0 && st.stamina <= 20;
+        if st.hp <= 1
+            || st.hp_percent() <= eff_bean_hp
             || st.mp_percent() <= prof.auto_bean_mp.max(12)
             || st.mp < 15
+            || low_stam
         {
             if let Some(bean_tpl) = st.find_bean_template_id(world) {
                 self.last_bean_use_ms = now_ms;
@@ -406,12 +413,19 @@ impl SurvivalEngine {
             && !st.magic_tree.is_update
             && (can_accept_bean || tree_menu_open)
             && now_ms >= self.pea_harvest_backoff_until_ms;
-        let want_upgrade = prof.auto_upgrade_pea_lv2
-            && st.magic_tree.present
-            && st.magic_tree.level == 1
-            && !st.magic_tree.is_update
-            && st.xu >= 5000
-            && now_ms >= self.pea_upgrade_backoff_until_ms;
+        let reserve_for_clan = !st.has_clan()
+            && st.task.task_id >= 12
+            && prof.profile_clan_mode.starts_with("auto_create_");
+        let want_upgrade = st.magic_tree.present
+            && should_upgrade_pea_lv2(
+                prof.auto_upgrade_pea_lv2,
+                st.magic_tree.level as i32,
+                st.magic_tree.is_update,
+                st.xu,
+                now_ms,
+                self.pea_upgrade_backoff_until_ms,
+                reserve_for_clan,
+            );
         let box_pea = if !st.has_bean_in_bag() && st.free_bag_slots() > 0 {
             st.box_items
                 .iter()
@@ -468,19 +482,12 @@ impl SurvivalEngine {
                     move_toward(st, st.cx, fy, 240, true, now_ms, &mut self.last_move_ms, out);
                     return Some("Đáp đất ở nhà ăn Đùi gà...");
                 }
-                let fy = st
-                    .map_grid
-                    .as_ref()
-                    .map(|g| g.find_floor_y(&st.tile_types, ch.x, ch.y))
-                    .unwrap_or(ch.y);
-                let (pick_y, snap) = crate::bot::combat_helper::compute_loot_pick_y(ch.y, fy);
-                let arrived = move_toward(st, ch.x, pick_y, 120, snap, now_ms, &mut self.last_move_ms, out);
-                let near = (st.cx - ch.x).abs() <= 40 && (st.cy - ch.y).abs() <= 44;
-                if (arrived || near) && now_ms - self.last_chicken_pick_ms >= 550 {
-                    self.last_chicken_pick_ms = now_ms;
+                let lres = self.home_loot.step_pick_item(
+                    st, &ch, now_ms, false, false, 120, 550, 500, 6, 15_000, out,
+                );
+                if lres == crate::bot::loot_pick::LootStepResult::Picked {
                     self.chicken_pick_pending_until_ms = now_ms + 1_800;
                     self.chicken_pick_tries += 1;
-                    out.push(tx::pick_item(ch.item_map_id));
                     if self.chicken_pick_tries >= 6 {
                         self.chicken_giveup_until_ms = now_ms + 15_000;
                         self.chicken_pick_tries = 0;
@@ -587,29 +594,27 @@ impl SurvivalEngine {
         &mut self,
         st: &mut SessionState,
         nav: &Navigator,
-        hold_pinned_zone: bool,
+        _hold_pinned_zone: bool,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<(String, bool)> {
-        if nav.is_busy() || hold_pinned_zone {
+        if nav.is_busy() {
             return None;
         }
         let boss = find_dangerous_wild_boss(st)?.clone();
-        if st.task.task_id >= 2 {
-            self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 300_000);
-            let want_switch = now_ms - self.last_boss_switch_ms >= 6000;
-            if want_switch {
-                self.last_boss_switch_ms = now_ms;
-            }
-            return Some((format!("Né {} -> đổi khu", boss.name), want_switch));
-        }
-        if (st.cx - boss.x).abs() <= 260 {
+        if (st.cx - boss.x).abs() <= 320 {
             let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1200);
             let safe_x = if boss.x > map_w / 2 { 96 } else { (map_w - 96).max(96) };
             let fy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, safe_x, st.cy)).unwrap_or(st.cy);
             move_toward(st, safe_x, fy, 180, false, now_ms, &mut self.last_move_ms, out);
-            return Some((format!("Tránh {}", boss.name), false));
         }
+        if st.task.task_id >= 2 {
+            self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 600_000);
+            let want_sw = now_ms - self.last_boss_switch_ms >= 6000;
+            if want_sw { self.last_boss_switch_ms = now_ms; }
+            return Some((format!("Né {} -> đổi khu", boss.name), want_sw));
+        }
+        if (st.cx - boss.x).abs() <= 320 { return Some((format!("Tránh {}", boss.name), false)); }
         None
     }
 }
@@ -774,4 +779,17 @@ fn can_cast_ttnl_now(st: &SessionState, world: &SharedWorld) -> bool {
     st.skill_ids.iter().filter_map(|sid| meta.skills.get(sid)).any(|sk| {
         sk.template_id == 8 && has_enough_mp_for_meta(st, sk.mana_use_type, sk.mana_use)
     })
+}
+
+pub fn should_upgrade_pea_lv2(
+    enabled: bool,
+    tree_level: i32,
+    is_update: bool,
+    gold: i64,
+    now_ms: i64,
+    backoff_until_ms: i64,
+    reserve_gold_for_clan: bool,
+) -> bool {
+    let min_gold = if reserve_gold_for_clan { 15_000 } else { 5_000 };
+    enabled && tree_level == 1 && !is_update && gold >= min_gold && now_ms >= backoff_until_ms
 }

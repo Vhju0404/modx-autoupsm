@@ -40,6 +40,7 @@ namespace Mod.UpSm
         public int MaxClonesPerClan = 3;
 
         public int FarmMapID = -1;
+        public int PostQuestMapID = 10; // Mốc 3: Map dồn up SM sau NV #16 (mặc định 10 = Thung lũng Namếc)
         public int FarmZoneID = -1;
         public bool GroupFarmEnabled = false;
         public bool GroupByClan = true;
@@ -133,9 +134,23 @@ namespace Mod.UpSm
 
         public bool IsTDLTMode => FarmMode == "sp_tdlt" || FarmMode == "private_ticket";
         public bool IsPetMode => FarmMode == "up_pet";
+        public bool IsMap12kPipeline => MilestoneMode == "moc_3_map12k" || (MilestoneMode == "custom" && TargetTaskID == 17);
+        public int GetEffectivePostQuestMapId() => PostQuestMapID > 0 ? PostQuestMapID : 10;
+        public (int hp, int ki, int sd) GetEffectivePreBulonStats()
+            => (TargetHP > 0 ? TargetHP : 10_000, TargetKI > 0 ? TargetKI : 1_000, TargetSD > 0 ? TargetSD : 300);
+
+        public bool IsReadyForBulon(long power, int hpGoc, int mpGoc, int sdGoc)
+        {
+            if (GroupFarmTargetPowerEnabled && GroupFarmTargetPower > 0L)
+                return power >= GroupFarmTargetPower;
+            var (hp, ki, sd) = GetEffectivePreBulonStats();
+            return hpGoc >= hp && mpGoc >= ki && sdGoc >= sd;
+        }
 
         public long GetEffectiveTargetPower()
         {
+            if (IsMap12kPipeline)
+                return TargetPower > 0 ? TargetPower : 20_000_000L;
             if (MilestoneMode == "moc_1_karin" || MilestoneMode == "moc_2_clan" || MilestoneMode == "moc_nappa")
                 return TargetPower > 0 ? TargetPower : 0L;
             return TargetPower > 0 ? TargetPower : 1500000L;
@@ -145,6 +160,7 @@ namespace Mod.UpSm
         {
             if (MilestoneMode == "moc_1_karin") return TargetTaskID > 0 ? TargetTaskID : 10;
             if (MilestoneMode == "moc_2_clan") return TargetTaskID > 0 ? TargetTaskID : 12;
+            if (IsMap12kPipeline) return 17;
             if (MilestoneMode == "moc_nappa") return TargetTaskID > 0 ? TargetTaskID : 22;
             return DoMainQuest && TargetTaskID > 0 ? TargetTaskID : 0;
         }
@@ -155,7 +171,9 @@ namespace Mod.UpSm
             if (MilestoneMode == "moc_1_karin")
                 return effPow > 0 ? $"Moc 1: NV Than Meo / {FormatNumber(effPow)}" : "Moc 1: NV Than Meo";
             if (MilestoneMode == "moc_2_clan")
-                return effPow > 0 ? $"Moc 2: Vao 1 Bang / {FormatNumber(effPow)}" : "Moc 2: NV Vao 1 Bang";
+                return effPow > 0 ? $"Moc 2: NV Vao Bang / {FormatNumber(effPow)}" : "Moc 2: NV Vao Bang";
+            if (IsMap12kPipeline)
+                return $"Moc 3: Map 12K -> {FormatNumber(effPow)} SM";
             if (MilestoneMode == "moc_nappa")
                 return effPow > 0 ? $"Moc Nappa: NV#{GetEffectiveTargetTaskId()} / {FormatNumber(effPow)}" : $"Moc Nappa: NV#{GetEffectiveTargetTaskId()}";
             if (MilestoneMode == "moc_3_1m5")
@@ -206,6 +224,8 @@ namespace Mod.UpSm
             p.MaxClonesPerClan = System.Math.Clamp(GetInt(el, "max_clones_per_clan", p.MaxClonesPerClan), 1, 20);
 
             p.FarmMapID = GetInt(el, "farm_map_id", p.FarmMapID);
+            int pm = GetInt(el, "post_quest_map_id", p.PostQuestMapID);
+            p.PostQuestMapID = pm > 0 ? pm : 10;
             p.FarmZoneID = GetInt(el, "farm_zone_id", p.FarmZoneID);
             p.GroupFarmEnabled = GetBool(el, "group_farm_enabled", p.GroupFarmEnabled);
             p.GroupByClan = GetBool(el, "group_by_clan", p.GroupByClan);

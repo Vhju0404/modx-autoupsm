@@ -43,6 +43,8 @@ namespace Mod.UpSm
         private string lastPolledTextSig = "";
         private string lastPolledPopupSig = "";
         private long lastUnknownMenuLogMs;
+        private long npcLoopSinceMs;
+        private string lastMenuDiag = "";
         private string pendingFailedReason = "";
         private readonly MyVector emptyVec = new MyVector();
         private readonly MyVector targetVec = new MyVector();
@@ -57,6 +59,11 @@ namespace Mod.UpSm
         private int pvpWhiffStreak;
         private int lastPvpWhiffCharId = -1;
         private long lastPvpWhiffHp = -1;
+        private int pvpObsMapId = -1;
+        private long pvpMapEnteredMs, pvpEmptySinceMs;
+        private bool pvpGhostResync;
+
+        private void TrackPvpMap(long nowMs) { if (TileMap.mapID != pvpObsMapId) { pvpObsMapId = TileMap.mapID; pvpMapEnteredMs = nowMs; pvpEmptySinceMs = 0; pvpGhostResync = false; } }
 
         public bool IsSparringTarget => PvpRole == "target";
         public bool IsPvpActive => PvpRole == "hunter" || PvpRole == "target";
@@ -70,10 +77,14 @@ namespace Mod.UpSm
             if (targetChars != null)
             {
                 foreach (string c in targetChars)
-                    if (!string.IsNullOrWhiteSpace(c)) pvpTargetChars.Add(c.Trim());
+                {
+                    string cl = UpSmChallenge.CleanCharName(c);
+                    if (!string.IsNullOrEmpty(cl)) pvpTargetChars.Add(cl);
+                }
             }
             pvpDeadAtMs = 0;
             pvpEnteredAtMs = 0;
+            pvpEmptySinceMs = 0; pvpGhostResync = false;
         }
 
         public void ClearPvpSparring()
@@ -84,6 +95,7 @@ namespace Mod.UpSm
             pvpTargetChars.Clear();
             pvpDeadAtMs = 0;
             pvpEnteredAtMs = 0;
+            pvpEmptySinceMs = 0; pvpGhostResync = false;
         }
 
         public void OnServerFeedback(string text, long nowMs, Action<string> logEvent)
@@ -102,6 +114,7 @@ namespace Mod.UpSm
             if (f.Contains("hetnhiemvu", StringComparison.Ordinal) || f.Contains("dahetluot", StringComparison.Ordinal)
                 || f.Contains("sonhiemvuconlai0", StringComparison.Ordinal)
                 || (f.Contains("conlai0", StringComparison.Ordinal) && f.Contains("nhiemvu", StringComparison.Ordinal))
+                || (f.Contains("quaylai", StringComparison.Ordinal) && f.Contains("ngaymai", StringComparison.Ordinal))
                 || (f.Contains("homnay", StringComparison.Ordinal) && f.Contains("het", StringComparison.Ordinal) && f.Contains("nhiemvu", StringComparison.Ordinal)))
             {
                 doneDate = DateTime.Now.ToString("yyyy-MM-dd");
@@ -119,7 +132,10 @@ namespace Mod.UpSm
                 return;
             }
 
-            bool rewardByCongrats = f.Contains("chucmung", StringComparison.Ordinal)
+            bool rewardByCongrats = (questType != UpSmDailyDb.T_NONE || npcGoal == G_REWARD || TileMap.mapID == BoMongMapId)
+                && f.Contains("chucmung", StringComparison.Ordinal)
+                && !f.Contains("trithuong", StringComparison.Ordinal)
+                && !f.Contains("dahoc", StringComparison.Ordinal)
                 && (f.Contains("vang", StringComparison.Ordinal) || f.Contains("thuong", StringComparison.Ordinal)
                     || f.Contains("ngoc", StringComparison.Ordinal) || f.Contains("hoanthanh", StringComparison.Ordinal));
             bool rewardAtBoMong = (TileMap.mapID == BoMongMapId || npcGoal == G_REWARD)
@@ -127,6 +143,7 @@ namespace Mod.UpSm
                 && (f.Contains("vang", StringComparison.Ordinal) || f.Contains("ngoc", StringComparison.Ordinal)
                     || f.Contains("hongngoc", StringComparison.Ordinal) || f.Contains("thuong", StringComparison.Ordinal))
                 && !f.Contains("tudongluyentap", StringComparison.Ordinal)
+                && !f.Contains("ngocrong", StringComparison.Ordinal)
                 && !f.Contains("bua", StringComparison.Ordinal);
             if (rewardByCongrats || rewardAtBoMong)
             {
@@ -290,6 +307,7 @@ namespace Mod.UpSm
         public bool TickSparringTarget(Char me, long nowMs, Action<string, string> setState)
         {
             if (PvpRole != "target" || me == null) return false;
+            TrackPvpMap(nowMs);
             if (GameOps.IsDead)
             {
                 if (pvpDeadAtMs == 0) pvpDeadAtMs = nowMs;
@@ -312,7 +330,7 @@ namespace Mod.UpSm
             }
             if (pvpZoneId >= 0 && TileMap.zoneID != pvpZoneId)
             {
-                if (nowMs - lastZoneSwitchMs >= 3000L)
+                if (!UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, pvpMapEnteredMs) && nowMs - lastZoneSwitchMs >= 3000L)
                 {
                     lastZoneSwitchMs = nowMs;
                     Service.gI().requestChangeZone(pvpZoneId, -1);
@@ -325,6 +343,8 @@ namespace Mod.UpSm
                 lastFlagMs = nowMs;
                 Service.gI().getFlag(1, 8);
             }
+            int standX = UpSmDailyDb.ComputeDailyPvpStandX(TileMap.pxw);
+            if (System.Math.Abs(me.cx - standX) > 24 && nowMs - lastMoveMs >= 180L) { lastMoveMs = nowMs; GameOps.MoveToward(standX, GameOps.FindFloorY(standX, me.cy), 96, snapFloor: true); }
             setState?.Invoke("PVP", $"Bạn đấu cờ đen: đứng im tại K{TileMap.zoneID} cho đồng đội đấm...");
             return true;
         }
@@ -398,12 +418,10 @@ namespace Mod.UpSm
                 return TickBoMongNpc(me, level, nowMs, msg => bridge?.SendEvent("quest_info", msg), setState);
             }
 
-            if (questType == UpSmDailyDb.T_MOB)
-                return TickMobQuest(me, prof, combat, nowMs, setState);
-            if (questType == UpSmDailyDb.T_KILL)
-                return TickKillQuest(me, nowMs, bridge, setState);
-            if (questType == UpSmDailyDb.T_GOLD)
-                return TickGoldQuest(me, prof, combat, nowMs, setState);
+            npcLoopSinceMs = 0;
+            if (questType == UpSmDailyDb.T_MOB) return TickMobQuest(me, prof, survival, combat, nowMs, setState);
+            if (questType == UpSmDailyDb.T_KILL) return TickKillQuest(me, nowMs, bridge, setState);
+            if (questType == UpSmDailyDb.T_GOLD) return TickGoldQuest(me, prof, combat, nowMs, setState);
 
             npcGoal = G_CANCEL;
             return TickBoMongNpc(me, level, nowMs, msg => bridge?.SendEvent("quest_info", msg), setState);
@@ -476,16 +494,10 @@ namespace Mod.UpSm
 
         private bool TickBoMongNpc(Char me, int level, long nowMs, Action<string> logEvent, Action<string, string> setState)
         {
-            if (TileMap.mapID != BoMongMapId)
-            {
-                if (!MapRouter.Instance.IsBusy || MapRouter.Instance.TargetMapId != BoMongMapId)
-                    MapRouter.Instance.GoTo(BoMongMapId);
-                setState?.Invoke("DAILY", "Bay tới Rừng Karin gặp Bò Mộng...");
-                return true;
-            }
-
-            if (GameCanvas.panel != null && GameCanvas.panel.isShow)
-                GameCanvas.panel.hide();
+            if (TileMap.mapID != BoMongMapId) { npcLoopSinceMs = 0; if (!MapRouter.Instance.IsBusy || MapRouter.Instance.TargetMapId != BoMongMapId) MapRouter.Instance.GoTo(BoMongMapId); setState?.Invoke("DAILY", "Bay tới Rừng Karin gặp Bò Mộng..."); return true; }
+            if (npcLoopSinceMs == 0) npcLoopSinceMs = nowMs;
+            if (nowMs - npcLoopSinceMs >= 40_000L) { npcLoopSinceMs = 0; backoffUntilMs = nowMs + 600_000L; questType = UpSmDailyDb.T_NONE; npcGoal = G_TAKE; GameCanvas.menu?.doCloseMenu(); logEvent?.Invoke($"Bò Mộng: treo thoại 40s tại Map 47 ({(string.IsNullOrEmpty(lastMenuDiag) ? "no-menu" : lastMenuDiag)}) -> tạm nghỉ 10p để cày SM"); return false; }
+            if (GameCanvas.panel != null && GameCanvas.panel.isShow) GameCanvas.panel.hide();
 
             // Ground-truth Controller.cs case 32: confirmMenu mở CẢ showMenu LẪN ChatPopup cùng lúc -> PHẢI xử lý showMenu TRƯỚC!
             if (GameCanvas.menu != null && GameCanvas.menu.showMenu && GameCanvas.menu.menuItems != null)
@@ -502,7 +514,11 @@ namespace Mod.UpSm
                 }
 
                 ChatPopup popCtx = ChatPopup.serverChatPopUp ?? ChatPopup.currChatPopup ?? Char.chatPopup;
-                string promptFold = popCtx?.says != null ? ModConfig.Fold(string.Join(" ", popCtx.says)) : "";
+                string promptText = popCtx?.says != null ? string.Join(" ", popCtx.says) : "";
+                lastMenuDiag = $"chat='{promptText.Trim()}' opts=[{string.Join("|", raw)}]";
+                if (!string.IsNullOrWhiteSpace(promptText)) OnServerFeedback(promptText, nowMs, logEvent);
+                if (string.Equals(doneDate, DateTime.Now.ToString("yyyy-MM-dd"), StringComparison.Ordinal) || nowMs < backoffUntilMs) { GameCanvas.menu.doCloseMenu(); npcLoopSinceMs = 0; setState?.Invoke("DAILY", "Bò Mộng: đã hết lượt / tạm nghỉ..."); return true; }
+                string promptFold = ModConfig.Fold(promptText);
                 int idx = SelectBoMongMenuOption(folded, level, ref npcGoal, ref questType, ref cancelBurst, ref pvpZeroProgressStrikes, promptFold);
                 if (idx >= 0) GameOps.SelectMenuIndex(idx);
                 else
@@ -541,7 +557,7 @@ namespace Mod.UpSm
             return true;
         }
 
-        private bool TickMobQuest(Char me, UpSmProfile prof, UpSmCombatAndZone combat, long nowMs, Action<string, string> setState)
+        private bool TickMobQuest(Char me, UpSmProfile prof, UpSmSurvival survival, UpSmCombatAndZone combat, long nowMs, Action<string, string> setState)
         {
             if (TileMap.mapID != questMap)
             {
@@ -571,7 +587,7 @@ namespace Mod.UpSm
                 {
                     lastZoneSwitchMs = nowMs;
                     noMobSinceMs = nowMs;
-                    int nextZ = PickAlternateDailyZone();
+                    int nextZ = PickAlternateDailyZone(survival, nowMs);
                     if (nextZ >= 0) Service.gI().requestChangeZone(nextZ, -1);
                     else Service.gI().openUIZone();
                 }
@@ -585,8 +601,17 @@ namespace Mod.UpSm
 
         private bool TickKillQuest(Char me, long nowMs, UpSmBridge bridge, Action<string, string> setState)
         {
+            TrackPvpMap(nowMs);
             if (PvpRole != "hunter" || pvpMapId < 0)
             {
+                if (pvpEnteredAtMs == 0) pvpEnteredAtMs = nowMs;
+                if (nowMs - pvpEnteredAtMs >= 35_000L)
+                {
+                    pvpEnteredAtMs = 0; npcGoal = G_CANCEL;
+                    bridge?.SendEvent("quest_info", "Bò Mộng Đánh người: 35s không có bạn đấu -> tự hủy nhận NV khác");
+                    setState?.Invoke("DAILY", "Bò Mộng Đánh người: không có bạn đấu -> tự hủy...");
+                    return true;
+                }
                 if (nowMs - killNeedSentMs >= 6000L)
                 {
                     killNeedSentMs = nowMs;
@@ -605,7 +630,7 @@ namespace Mod.UpSm
             }
             if (pvpZoneId >= 0 && TileMap.zoneID != pvpZoneId)
             {
-                if (nowMs - lastZoneSwitchMs >= 3000L)
+                if (!UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, pvpMapEnteredMs) && nowMs - lastZoneSwitchMs >= 3000L)
                 {
                     lastZoneSwitchMs = nowMs;
                     Service.gI().requestChangeZone(pvpZoneId, -1);
@@ -623,28 +648,24 @@ namespace Mod.UpSm
 
             if (pvpEnteredAtMs == 0) pvpEnteredAtMs = nowMs;
             long refMs = System.Math.Max(pvpEnteredAtMs, lastProgressAtMs);
-            if (nowMs - refMs >= 60_000L)
+            if (nowMs - refMs >= 95_000L)
             {
                 bridge?.SendEvent("daily_kill_done", "timeout");
                 ClearPvpSparring();
                 pvpZeroProgressStrikes++;
                 npcGoal = pvpZeroProgressStrikes >= 2 ? G_CANCEL : G_DETAIL;
-                bridge?.SendEvent("quest_info", "Bò Mộng Đánh người: 60s không tăng tiến độ -> về gặp Bò Mộng kiểm tra/hủy");
+                bridge?.SendEvent("quest_info", "Bò Mộng Đánh người: 95s không tăng tiến độ -> về gặp Bò Mộng kiểm tra/hủy");
                 return true;
             }
 
             Char victim = FindSparringVictim(me);
             if (victim != null)
             {
-                int floorY = GameOps.FindFloorY(victim.cx, victim.cy);
-                if (System.Math.Abs(me.cx - victim.cx) > 24 || System.Math.Abs(me.cy - floorY) > 28)
-                {
-                    if (nowMs - lastMoveMs >= 180L)
-                    {
-                        lastMoveMs = nowMs;
-                        GameOps.MoveToward(victim.cx, floorY, 120, snapFloor: true, exact: true);
-                    }
-                }
+                pvpEmptySinceMs = 0; pvpGhostResync = false;
+                int safeX = UpSmDailyDb.ClampDailyPvpAttackX(victim.cx, TileMap.pxw);
+                int floorY = GameOps.FindFloorY(safeX, victim.cy);
+            if (System.Math.Abs(me.cx - safeX) > 24 || System.Math.Abs(me.cy - floorY) > 28)
+                { if (nowMs - lastMoveMs >= 180L) { lastMoveMs = nowMs; GameOps.MoveToward(safeX, floorY, 96, snapFloor: true, exact: true); } }
                 else
                 {
                     Skill sk = PickAttackSkill(me);
@@ -657,6 +678,7 @@ namespace Mod.UpSm
                             {
                                 pvpWhiffStreak = 0;
                                 lastPvpSkillId = -1;
+                                if (nowMs - lastFlagMs >= 2500L) { lastFlagMs = nowMs; Service.gI().getFlag(1, 8); }
                                 GameOps.MoveToward(victim.cx, floorY, 120, snapFloor: true, exact: true);
                             }
                         }
@@ -681,6 +703,16 @@ namespace Mod.UpSm
                 return true;
             }
             pvpWhiffStreak = 0;
+            int waitX = UpSmDailyDb.ComputeDailyPvpStandX(TileMap.pxw);
+            if (System.Math.Abs(me.cx - waitX) > 36 && nowMs - lastMoveMs >= 220L) { lastMoveMs = nowMs; GameOps.MoveToward(waitX, GameOps.FindFloorY(waitX, me.cy), 96, snapFloor: true); }
+            if (GameScr.vCharInMap == null || GameScr.vCharInMap.size() == 0)
+            {
+                if (pvpEmptySinceMs == 0) { pvpEmptySinceMs = nowMs; pvpGhostResync = false; }
+                int gAct = UpSmChallenge.ClassifyChallengeGhostRecovery(pvpEmptySinceMs, pvpGhostResync, nowMs);
+                if (gAct == 1) { pvpGhostResync = true; Service.gI().finishLoadMap(); }
+                else if (gAct == 2) { pvpEmptySinceMs = 0; pvpGhostResync = false; lastZoneSwitchMs = nowMs; Service.gI().requestChangeZone(pvpZoneId == 0 ? 1 : 0, -1); }
+            }
+            else { pvpEmptySinceMs = 0; pvpGhostResync = false; }
 
             setState?.Invoke("DAILY", $"Bò Mộng Đánh người: chờ bạn đấu cờ đen tại K{TileMap.zoneID}...");
             return true;
@@ -703,15 +735,9 @@ namespace Mod.UpSm
                     ItemMap it = GameScr.vItemMap.elementAt(i) as ItemMap;
                     if (it == null || !UpSmClanCreate.IsGoldTemplate(it)) continue;
                     if (it.playerId != -1 && it.playerId != 0 && it.playerId != me.charID && it.playerId != -me.charID) continue;
-                    int gx = it.xEnd > 0 ? it.xEnd : it.x;
-                    int gy = GameOps.FindFloorY(gx, it.yEnd > 0 ? it.yEnd : it.y);
-                    if (System.Math.Abs(me.cx - gx) > 36 || System.Math.Abs(me.cy - gy) > 8)
-                        GameOps.MoveToward(gx, gy, 180, snapFloor: true);
-                    else if (nowMs - lastAttackMs >= 700L)
-                    {
-                        lastAttackMs = nowMs;
-                        Service.gI().pickItem(it.itemMapID);
-                    }
+                    bool tdltActive = UpSmBuffAndFlag.IsTDLTActive();
+                    combat.SharedLoot.StepPickItem(me, it, nowMs, tdltActive, hasThuHut: false,
+                        hopPx: 120, pickGapMs: 450L, holdMs: 450L, maxTries: 4, blacklistMs: 12_000L);
                     setState?.Invoke("DAILY", "Bò Mộng: nhặt vàng...");
                     return true;
                 }
@@ -727,12 +753,8 @@ namespace Mod.UpSm
             {
                 Char c = GameScr.vCharInMap.elementAt(i) as Char;
                 if (c == null || c == me || c.charID <= 0 || c.cHP <= 0 || c.statusMe == 14) continue;
-                if (c.cFlag == 0) continue;
-                string cn = (c.cName ?? "").Trim().TrimStart('$');
-                int sp = cn.IndexOf(' ');
-                string tok = sp > 0 ? cn.Substring(0, sp) : cn;
-                if (pvpTargetChars.Count == 0 || pvpTargetChars.Contains(cn) || pvpTargetChars.Contains(tok))
-                    return c;
+                if (pvpTargetChars.Count == 0) { if (c.cFlag != 0) return c; continue; }
+                if (pvpTargetChars.Contains(UpSmChallenge.CleanCharName(c.cName))) return c;
             }
             return null;
         }
@@ -748,31 +770,15 @@ namespace Mod.UpSm
             return me.myskill;
         }
 
-        private static int PickAlternateDailyZone()
-        {
-            GameScr gs = GameScr.gI();
-            if (gs?.zones != null && gs.numPlayer != null)
-            {
-                int len = System.Math.Min(gs.zones.Length, gs.numPlayer.Length);
-                int bestZ = -1, bestP = int.MaxValue;
-                for (int i = 0; i < len; i++)
-                {
-                    int z = gs.zones[i];
-                    int cap = (gs.maxPlayer != null && i < gs.maxPlayer.Length && gs.maxPlayer[i] > 0) ? gs.maxPlayer[i] : 15;
-                    if (z == TileMap.zoneID || gs.numPlayer[i] >= cap) continue;
-                    if (gs.numPlayer[i] < bestP) { bestP = gs.numPlayer[i]; bestZ = z; }
-                }
-                if (bestZ >= 0) return bestZ;
-            }
-            return (System.Math.Max(0, TileMap.zoneID) + 1) % 15;
-        }
+        private static int PickAlternateDailyZone(UpSmSurvival surv, long nowMs)
+            => UpSmDailyDb.PickAlternateDailyZonePure(TileMap.zoneID, GameScr.gI()?.zones, GameScr.gI()?.numPlayer, GameScr.gI()?.maxPlayer,
+                z => surv != null && surv.IsZoneBlacklisted(TileMap.mapID, z, nowMs));
 
         private static int FindKey(string[] folded, params string[] keys)
         {
             for (int k = 0; k < keys.Length; k++)
                 for (int i = 0; i < folded.Length; i++)
-                    if (!IsUnsafeBoMongOption(folded[i]) && folded[i].Contains(keys[k], StringComparison.Ordinal))
-                        return i;
+                    if (!IsUnsafeBoMongOption(folded[i]) && folded[i].Contains(keys[k], StringComparison.Ordinal)) return i;
             return -1;
         }
 
@@ -780,8 +786,7 @@ namespace Mod.UpSm
         {
             for (int k = 0; k < keys.Length; k++)
                 for (int i = 0; i < folded.Length; i++)
-                    if (folded[i].Contains(keys[k], StringComparison.Ordinal))
-                        return i;
+                    if (folded[i].Contains(keys[k], StringComparison.Ordinal)) return i;
             return -1;
         }
     }

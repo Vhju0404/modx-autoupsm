@@ -158,9 +158,13 @@ fn home_hp1_post_revive_eats_chicken_real_bean_and_clears_is_die() {
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home recovery instead of walking out at HP=1");
     assert!(st.cy > 24, "must descend from pod spawn cy=10");
 
-    // Tick 2: walks to chicken leg and picks it up
+    // Tick 2: walks to chicken leg ONLY (2-tick separation: char_move first, pick_item next tick!)
     let (pkts2, _) = fsm.tick(&mut st, &graph, &world, 5500);
-    assert!(pkts2.iter().any(|p| p.cmd == -20), "must pick home chicken leg (cmd=-20)");
+    assert!(pkts2.iter().any(|p| p.cmd == -7), "Tick 2 must move onto chicken leg");
+    assert!(!pkts2.iter().any(|p| p.cmd == -20), "Tick 2 must NOT combine char_move + pick_item in same tick");
+    // Tick 3: standing on chicken leg -> picks it up (cmd=-20)
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 5650);
+    assert!(pkts3.iter().any(|p| p.cmd == -20), "Tick 3 must pick home chicken leg (cmd=-20)");
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home until HP/MP actually recovers");
 
     // Once chicken heals HP/MP to full, exits home recovery cleanly
@@ -603,13 +607,18 @@ fn combat_server_cooldown_lock_until_dead_aoe_and_parallel_loot() {
 
     let mut fsm = BotFsm::new(prof);
     fsm.quest.giftcode_done = true;
-    // Tick 1: picks loot AND attacks in the same tick, chooses punch (100) since mob#1 hp=100 <= safe 55% punch est 275
+    // Tick 1: picks loot ONLY (Law 14: never mix pick_item + attack_mobs in 1 tick!)
     let (pkts1, _) = fsm.tick(&mut st, &graph, &world, 2000);
-    assert!(pkts1.iter().any(|p| p.cmd == -20), "loot pick must run in parallel");
-    assert!(pkts1.iter().any(|p| p.cmd == 54), "attack must not be blocked by loot pick");
+    assert!(pkts1.iter().any(|p| p.cmd == -20), "loot pick must send pick_item when standing on item");
+    assert!(!pkts1.iter().any(|p| p.cmd == 54), "must not mix attack_mobs in same tick as pick_item");
+
+    // Server confirms loot picked -> item disappears -> Tick 1b attacks mob#1 immediately!
+    st.items.clear();
+    let (pkts1b, _) = fsm.tick(&mut st, &graph, &world, 2050);
+    assert!(pkts1b.iter().any(|p| p.cmd == 54), "attack must resume immediately once loot is confirmed");
 
     // Tick 2 at +33ms (before server reply arrives): MUST stay locked on mob#1, NEVER jump early to mob#2!
-    let (pkts_mid, _) = fsm.tick(&mut st, &graph, &world, 2033);
+    let (pkts_mid, _) = fsm.tick(&mut st, &graph, &world, 2083);
     assert!(!pkts_mid.iter().any(|p| p.cmd == 54), "sub-415ms attack must be gated");
     assert_eq!(fsm.combat.locked_mob_id, Some(1), "must NOT abandon mob#1 before server confirms death");
 
@@ -617,7 +626,7 @@ fn combat_server_cooldown_lock_until_dead_aoe_and_parallel_loot() {
     st.mobs[0].hp = 0;
     st.mobs[0].is_die = true;
     st.mobs[0].status = 0;
-    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 2450);
+    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 2500);
     let atk3 = pkts3.iter().find(|p| p.cmd == 54).expect("must attack mob#2 at >= 415ms after mob#1 dies");
     assert_eq!(atk3.data[0], 2u8, "must switch cleanly to mob#2 only after server confirms mob#1 dead");
 }

@@ -11,10 +11,17 @@ use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
 use crate::world::xmap::{move_toward, Navigator};
 
+const CHALLENGE_ZONE_SETTLE_MS: i64 = 1_800;
+const CHALLENGE_STAND_SETTLE_MS: i64 = 450;
+const CHALLENGE_POS_HEARTBEAT_MS: i64 = 4_000;
+const CHALLENGE_GHOST_RESYNC_MS: i64 = 18_000;
+const CHALLENGE_GHOST_BOUNCE_MS: i64 = 28_000;
+
 /// Mirror `UpSmChallenge.cs` + hỗ trợ chế độ tự trị `account_role == "pvp_dummy"` (Mốc 1 User -101 & Mốc 2 acc phụ):
-/// - Target chạy qua tutorial 0.0..0.5 (nếu acc mới tạo), ra Làng (0/7/14), chọn khu vắng, bật Cờ Đen (8) và báo `challenge_dummy_ready`.
+/// - Target chạy qua tutorial 0.0..0.5 (nếu acc mới tạo), ra Làng (0/7/14), chọn khu vắng (chờ settle 1800ms), bật Cờ Đen (8),
+///   chạy tới đúng `stand_x` (420) rồi mới báo `challenge_dummy_ready` + nhích ±4px mỗi 4s để mọi thợ săn không bao giờ lệch tọa độ.
 /// - Tắt hoàn toàn ăn đậu & đùi gà ở nhà trong lúc làm bia để hồi sinh 1 HP chạy thẳng 1 cổng ra lại Làng.
-/// - Hunter bật cờ != 0 (Cờ Xanh = 1 nếu đang 0, giữ nguyên nếu đã bật cờ) và chỉ đánh đúng tên Target.
+/// - Hunter bật cờ != 0 (Cờ Xanh = 1 nếu đang 0, giữ nguyên nếu đã bật cờ), chờ settle 1800ms trước khi đổi khu, tự hồi nếu ghost-zone zp=0, và chỉ đánh đúng tên Target.
 #[derive(Default)]
 pub struct ChallengeEngine {
     pub role: String, // "" | "hunter" | "target"
@@ -35,6 +42,11 @@ pub struct ChallengeEngine {
     last_zone_req_ms: i64,
     last_flag_req_ms: i64,
     last_move_ms: i64,
+    last_stand_move_ms: i64,
+    last_pos_heartbeat_ms: i64,
+    stand_nudge_bit: bool,
+    empty_zone_since_ms: i64,
+    ghost_resync_sent: bool,
     last_attack_ms: i64,
     last_skill_switch_ms: i64,
     dead_at_ms: i64,
@@ -45,6 +57,7 @@ pub struct ChallengeEngine {
     last_whiff_hp: i64,
     last_whiff_count: i16,
     whiff_streak: u8,
+    whiff_resync_cycles: u8,
     use_alternate_skill: bool,
 }
 
@@ -107,7 +120,12 @@ impl ChallengeEngine {
             self.dead_at_ms = 0;
             self.last_sent_skill_tpl = None;
             self.last_skill_switch_ms = 0;
+            self.last_stand_move_ms = 0;
+            self.last_pos_heartbeat_ms = 0;
+            self.empty_zone_since_ms = 0;
+            self.ghost_resync_sent = false;
             self.whiff_streak = 0;
+            self.whiff_resync_cycles = 0;
             self.use_alternate_skill = false;
             nav.cancel();
         }
@@ -129,12 +147,17 @@ impl ChallengeEngine {
         self.last_ready_zone = -1;
         self.last_sent_skill_tpl = None;
         self.last_skill_switch_ms = 0;
+        self.last_stand_move_ms = 0;
+        self.last_pos_heartbeat_ms = 0;
+        self.empty_zone_since_ms = 0;
+        self.ghost_resync_sent = false;
         self.last_attack_loc = (0, -1);
         self.last_reported_count = -1;
         self.last_whiff_char_id = -1;
         self.last_whiff_hp = -1;
         self.last_whiff_count = -1;
         self.whiff_streak = 0;
+        self.whiff_resync_cycles = 0;
         self.use_alternate_skill = false;
     }
 
@@ -207,6 +230,9 @@ impl ChallengeEngine {
         }
 
         if st.zone_id != eff_zone {
+            if should_wait_challenge_zone_settle(now_ms, st.map_entered_ms) {
+                return Some(format!("Bia Thách Đấu: ổn định map trước khi sang K{}...", eff_zone));
+            }
             if now_ms - self.last_zone_req_ms >= 2500 {
                 self.last_zone_req_ms = now_ms;
                 out.push(tx::request_change_zone(eff_zone));
@@ -224,13 +250,31 @@ impl ChallengeEngine {
 
         let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1000);
         let stand_x = 420i16.clamp(120, (map_w - 160).max(200));
+        let fy = st
+            .map_grid
+            .as_ref()
+            .map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy))
+            .unwrap_or(st.cy);
         if (st.cx - stand_x).abs() > 48 {
-            let fy = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy))
-                .unwrap_or(st.cy);
+            self.last_stand_move_ms = now_ms;
             move_toward(st, stand_x, fy, 120, false, now_ms, &mut self.last_move_ms, out);
+            // Pass 16: KHÔNG báo ready khi đang đi giữa đường (684->588->492->420) để thợ săn không ăn tọa độ cũ!
+            return Some(format!("Bia Thách Đấu: di chuyển vào vị trí K{}...", st.zone_id));
+        }
+        if !is_dummy_settled_at_stand_x(st.cx, stand_x, self.last_stand_move_ms, now_ms) {
+            return Some(format!("Bia Thách Đấu: ổn định tọa độ K{}...", st.zone_id));
+        }
+        if self.last_pos_heartbeat_ms == 0 {
+            self.last_pos_heartbeat_ms = now_ms;
+        } else if now_ms - self.last_pos_heartbeat_ms >= CHALLENGE_POS_HEARTBEAT_MS {
+            self.last_pos_heartbeat_ms = now_ms;
+            self.stand_nudge_bit = !self.stand_nudge_bit;
+            let hb_x = if self.stand_nudge_bit { stand_x + 4 } else { stand_x };
+            st.cx = hb_x;
+            st.cy = fy;
+            st.cx_send = hb_x;
+            st.cy_send = fy;
+            out.push(tx::char_move(false, hb_x, Some(fy)));
         }
 
         if self.last_ready_map != st.map_id as i32
@@ -313,6 +357,9 @@ impl ChallengeEngine {
             return Some(format!("NV #16 ({}/10): tới Làng Map {}...", cnt, dst_map));
         }
         if st.zone_id != self.assigned_zone_id {
+            if should_wait_challenge_zone_settle(now_ms, st.map_entered_ms) {
+                return Some(format!("NV #16 ({}/10): ổn định map trước khi vào K{}...", cnt, self.assigned_zone_id));
+            }
             if now_ms - self.last_zone_req_ms >= 2500 {
                 self.last_zone_req_ms = now_ms;
                 out.push(tx::request_change_zone(self.assigned_zone_id));
@@ -332,9 +379,14 @@ impl ChallengeEngine {
             self.last_attack_loc = (st.map_id, st.zone_id);
             self.last_sent_skill_tpl = None;
             self.whiff_streak = 0;
+            self.whiff_resync_cycles = 0;
+            self.empty_zone_since_ms = 0;
+            self.ghost_resync_sent = false;
         }
 
         if let Some(victim) = self.find_assigned_target(st) {
+            self.empty_zone_since_ms = 0;
+            self.ghost_resync_sent = false;
             let fy = st
                 .map_grid
                 .as_ref()
@@ -352,6 +404,7 @@ impl ChallengeEngine {
                         self.whiff_streak = self.whiff_streak.saturating_add(1);
                         if self.whiff_streak >= 2 {
                             self.whiff_streak = 0;
+                            self.whiff_resync_cycles = self.whiff_resync_cycles.saturating_add(1);
                             self.use_alternate_skill = !self.use_alternate_skill;
                             self.last_sent_skill_tpl = None;
                             if let Some((alt_sk, alt_cd)) = pick_challenge_attack_skill(st, world, self.use_alternate_skill) {
@@ -359,14 +412,30 @@ impl ChallengeEngine {
                                 sk_cd = alt_cd;
                                 let _ = sk_cd;
                             }
-                            move_toward(st, victim.x, fy, 120, true, now_ms, &mut self.last_move_ms, out);
-                            out.push(tx::char_move(false, st.cx, Some(st.cy)));
+                            if self.whiff_resync_cycles >= 2 {
+                                self.whiff_resync_cycles = 0;
+                                let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1000);
+                                let stand_x = 420i16.clamp(120, (map_w - 160).max(200));
+                                if (st.cx - stand_x).abs() > 36 {
+                                    let sfy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy)).unwrap_or(st.cy);
+                                    move_toward(st, stand_x, sfy, 120, true, now_ms, &mut self.last_move_ms, out);
+                                }
+                                if now_ms - self.last_flag_req_ms >= 2500 {
+                                    self.last_flag_req_ms = now_ms;
+                                    out.push(tx::get_flag(1, if st.c_flag != 0 { st.c_flag } else { 1 }));
+                                }
+                                out.push(tx::finish_load_map());
+                            } else {
+                                move_toward(st, victim.x, fy, 120, true, now_ms, &mut self.last_move_ms, out);
+                                out.push(tx::char_move(false, st.cx, Some(st.cy)));
+                            }
                         }
                     } else {
                         self.last_whiff_char_id = victim.char_id;
                         self.last_whiff_hp = victim.hp;
                         self.last_whiff_count = cnt;
                         self.whiff_streak = 0;
+                        self.whiff_resync_cycles = 0;
                     }
                     let cdir = if victim.x >= st.cx { 1 } else { -1 };
                     st.cdir = cdir;
@@ -384,6 +453,33 @@ impl ChallengeEngine {
             return Some(format!("NV #16 ({}/10): đánh bia {} (K{})", cnt, clean_char_name(&victim.name), st.zone_id));
         }
         self.whiff_streak = 0;
+        self.whiff_resync_cycles = 0;
+
+        if st.others.is_empty() {
+            if self.empty_zone_since_ms == 0 {
+                self.empty_zone_since_ms = now_ms;
+                self.ghost_resync_sent = false;
+            }
+            match classify_challenge_ghost_recovery(self.empty_zone_since_ms, self.ghost_resync_sent, now_ms) {
+                1 => {
+                    self.ghost_resync_sent = true;
+                    out.push(tx::finish_load_map());
+                    return Some(format!("NV #16 ({}/10): đồng bộ lại khu K{} (zp=0)...", cnt, st.zone_id));
+                }
+                2 => {
+                    self.empty_zone_since_ms = 0;
+                    self.ghost_resync_sent = false;
+                    self.last_zone_req_ms = now_ms;
+                    let alt_z = if self.assigned_zone_id == 0 { 1 } else { 0 };
+                    out.push(tx::request_change_zone(alt_z));
+                    return Some(format!("NV #16 ({}/10): thoát ghost-zone K{} -> vào lại...", cnt, st.zone_id));
+                }
+                _ => {}
+            }
+        } else {
+            self.empty_zone_since_ms = 0;
+            self.ghost_resync_sent = false;
+        }
 
         Some(format!("NV #16 ({}/10): chờ bia ra K{}...", cnt, st.zone_id))
     }
@@ -399,10 +495,33 @@ impl ChallengeEngine {
                     && c.char_id != st.char_id
                     && !c.is_die
                     && c.hp > 0
-                    && c.c_flag != 0
                     && self.target_chars.contains(&clean_char_name(&c.name).to_lowercase())
             })
             .cloned()
+    }
+}
+
+pub fn should_wait_challenge_zone_settle(now_ms: i64, map_entered_ms: i64) -> bool {
+    map_entered_ms > 0 && now_ms.saturating_sub(map_entered_ms) < CHALLENGE_ZONE_SETTLE_MS
+}
+
+pub fn is_dummy_settled_at_stand_x(cx: i16, stand_x: i16, last_stand_move_ms: i64, now_ms: i64) -> bool {
+    (cx - stand_x).abs() <= 48
+        && (last_stand_move_ms == 0 || now_ms.saturating_sub(last_stand_move_ms) >= CHALLENGE_STAND_SETTLE_MS)
+}
+
+/// 0 = wait, 1 = send finish_load_map (18s empty zone), 2 = bounce zone (28s empty zone).
+pub fn classify_challenge_ghost_recovery(empty_since_ms: i64, resync_sent: bool, now_ms: i64) -> u8 {
+    if empty_since_ms <= 0 {
+        return 0;
+    }
+    let elapsed = now_ms.saturating_sub(empty_since_ms);
+    if elapsed >= CHALLENGE_GHOST_BOUNCE_MS {
+        2
+    } else if !resync_sent && elapsed >= CHALLENGE_GHOST_RESYNC_MS {
+        1
+    } else {
+        0
     }
 }
 
@@ -486,9 +605,9 @@ mod tests {
 
     #[test]
     fn strips_clan_brackets_and_dollar_from_char_name() {
-        assert_eq!(clean_char_name("[rrk] z8jt2age"), "z8jt2age");
-        assert_eq!(clean_char_name("$pvapy5"), "pvapy5");
-        assert_eq!(clean_char_name(" [abc] $q7msnm4 "), "q7msnm4");
+        assert_eq!(clean_char_name("[rrk] hero02"), "hero02");
+        assert_eq!(clean_char_name("$hero03"), "hero03");
+        assert_eq!(clean_char_name(" [abc] $hero01 "), "hero01");
     }
 
     #[test]
@@ -559,5 +678,93 @@ mod tests {
         let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 1000, &mut out, &mut evs);
         assert!((st.cx - 420).abs() <= 24, "expected hunter to move within 24px, cx={}", st.cx);
         assert!(!out.iter().any(|p| p.cmd == -60), "must not attack from 48px away before moving closer");
+    }
+
+    #[test]
+    fn pvp_dummy_waits_zone_settle_and_stand_x_before_ready_and_heartbeats_pos() {
+        let mut eng = ChallengeEngine::default();
+        eng.configure_pvp_dummy(true, 2);
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut quest = QuestEngine::default();
+        let mut nav = Navigator::default();
+        let mut st = SessionState::default();
+        st.task.task_id = 1;
+        st.gender = 2;
+        st.map_id = 14;
+        st.zone_id = 0;
+        st.map_entered_ms = 10_000;
+        st.zones = vec![ZoneEntry { zone_id: 13, num_players: 0, max_players: 15 }];
+        st.zones_updated_ms = 10_500;
+        st.char_name = "biatest".into();
+        st.cx = 684;
+        st.cy = 408;
+        st.hp = 100;
+
+        let mut out = Vec::new();
+        let mut evs = Vec::new();
+        // Before 1800ms settle, MUST NOT request zone switch (prevents ghost zone!)
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 10_900, &mut out, &mut evs);
+        assert!(!out.iter().any(|p| p.cmd == 21), "must wait 1800ms settle before switching zone");
+        // After 1800ms settle, requests zone 13
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 12_000, &mut out, &mut evs);
+        assert!(out.iter().any(|p| p.cmd == 21));
+
+        // Now in K13 with Black Flag at door x=684: MUST walk to stand_x (420) BEFORE emitting challenge_dummy_ready!
+        st.zone_id = 13;
+        st.c_flag = 8;
+        out.clear();
+        evs.clear();
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_000, &mut out, &mut evs);
+        assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready while still walking at cx={}", st.cx);
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_200, &mut out, &mut evs);
+        assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready at mid-hop cx={}", st.cx);
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_400, &mut out, &mut evs);
+        assert!((st.cx - 420).abs() <= 48);
+        assert!(evs.is_empty(), "must wait 450ms settle after reaching stand_x");
+
+        // After 450ms settle at 420, emits challenge_dummy_ready!
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 14_000, &mut out, &mut evs);
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "challenge_dummy_ready")));
+
+        // 4s later, emits a ±4px char_move heartbeat so any hunter with stale position resyncs!
+        out.clear();
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 18_100, &mut out, &mut evs);
+        assert!(out.iter().any(|p| p.cmd == -7), "expected periodic char_move position heartbeat");
+    }
+
+    #[test]
+    fn hunter_waits_zone_settle_and_recovers_from_ghost_zone() {
+        let mut eng = ChallengeEngine::default();
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut nav = Navigator::default();
+        eng.apply_assign("hunter", 14, 14, vec!["biatest".into()], true, &mut nav);
+
+        let mut st = SessionState::default();
+        st.map_id = 14;
+        st.zone_id = 0;
+        st.map_entered_ms = 20_000;
+        st.c_flag = 8;
+        st.task.task_id = 16;
+        st.task.index = 0;
+        let prof = FarmProfile::default();
+        let mut out = Vec::new();
+        let mut evs = Vec::new();
+
+        // Must wait 1800ms after entering Map 14 before switching to K14
+        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 20_800, &mut out, &mut evs);
+        assert!(!out.iter().any(|p| p.cmd == 21));
+        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 22_000, &mut out, &mut evs);
+        assert!(out.iter().any(|p| p.cmd == 21));
+
+        // Now in K14 with zp=0 (ghost zone): 18s -> finish_load_map (-39), 28s -> bounce zone (21)
+        st.zone_id = 14;
+        out.clear();
+        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 25_000, &mut out, &mut evs);
+        assert!(!out.iter().any(|p| p.cmd == -39 || p.cmd == 21));
+        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 43_500, &mut out, &mut evs);
+        assert!(out.iter().any(|p| p.cmd == -39), "expected finish_load_map resync at 18s empty zone");
+        out.clear();
+        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 53_500, &mut out, &mut evs);
+        assert!(out.iter().any(|p| p.cmd == 21), "expected ghost-zone bounce at 28s empty zone");
     }
 }

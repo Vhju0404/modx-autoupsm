@@ -227,6 +227,38 @@ pub fn pick_level_menu_option(folded_opts: &[String], level: i32) -> Option<usiz
     None
 }
 
+pub fn pick_alternate_daily_zone<F>(cur_zone: i8, zones: &[crate::state::ZoneEntry], mut is_blocked: F) -> i8
+where
+    F: FnMut(i8) -> bool,
+{
+    if let Some(z) = zones
+        .iter()
+        .filter(|z| z.zone_id != cur_zone && z.num_players < z.max_players.max(15) && !is_blocked(z.zone_id))
+        .min_by_key(|z| z.num_players)
+    {
+        return z.zone_id;
+    }
+    for step in 1..=15i8 {
+        let cand = (cur_zone.max(0) + step) % 15;
+        if !is_blocked(cand) {
+            return cand;
+        }
+    }
+    (cur_zone.max(0) + 1) % 15
+}
+
+/// Safe rendezvous X for Bò Mộng PvP sparring (well clear of x<=60 left portal & x>=mapW-60 right portal).
+pub fn compute_daily_pvp_stand_x(map_w: i16) -> i16 {
+    let w = if map_w > 300 { map_w } else { 1200 };
+    220i16.clamp(150, (w - 150).max(150))
+}
+
+/// Clamp hunter attack X outside edge portal hitboxes so hunter never gets sucked out of the zone while punching.
+pub fn clamp_daily_pvp_attack_x(victim_x: i16, map_w: i16) -> i16 {
+    let w = if map_w > 300 { map_w } else { 1200 };
+    victim_x.clamp(130, (w - 130).max(130))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +270,9 @@ mod tests {
         assert_eq!(classify_quest_text("Đánh bại 5 người chơi khác. Phần thưởng: 10k vàng"), T_KILL);
         assert_eq!(classify_quest_text("Hạ 5 người chơi. Thời gian nhận nhiệm vụ..."), T_KILL);
         assert_eq!(classify_quest_text("Ngươi muốn làm nhiệm vụ gì?"), T_NONE);
+        assert_eq!(compute_daily_pvp_stand_x(1200), 220);
+        assert_eq!(clamp_daily_pvp_attack_x(60, 1200), 130);
+        assert_eq!(clamp_daily_pvp_attack_x(1180, 1200), 1070);
         assert!(!is_daily_quest_message(&fold_vi("Ngươi muốn làm nhiệm vụ gì?")));
         assert!(is_daily_quest_message(&fold_vi("Hạ 5 người chơi. Thời gian nhận nhiệm vụ")));
         assert_eq!(classify_quest_text("Nhặt 10000 vàng. Phần thưởng: 5k vàng"), T_GOLD);
@@ -256,5 +291,43 @@ mod tests {
         assert_eq!(pick_level_menu_option(&["de".into(), "kho".into(), "sieukho".into()], 1), Some(1));
         assert_eq!(pick_level_menu_option(&["de".into(), "sieukho".into()], 1), None);
         assert_eq!(pick_level_menu_option(&["noichuyende".into(), "nhiemvuhangngay".into(), "nhiemvuthanh".into()], 0), None);
+    }
+
+    #[test]
+    fn daily_fraction_and_pvp_sparring_settle_before_zone_switch() {
+        use crate::bot::daily::{try_extract_fraction, DailyEngine};
+        use crate::state::SessionState;
+        use crate::world::xmap::Navigator;
+        assert_eq!(try_extract_fraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05"), None);
+        assert_eq!(try_extract_fraction("Tiêu diệt Khủng long mẹ 10/10"), Some((10, 10)));
+        assert_eq!(try_extract_fraction("Hạ 3/5 người chơi"), Some((3, 5)));
+
+        let mut eng = DailyEngine::default();
+        eng.apply_pvp_sparring("target", 15, 7, vec![]);
+        let mut nav = Navigator::default();
+        let mut st = SessionState::default();
+        st.map_id = 15;
+        st.zone_id = 0;
+        st.map_entered_ms = 10_000;
+        st.hp = 500;
+        let mut out = Vec::new();
+        // Before 1800ms settle after entering Map 15, MUST NOT send request_change_zone(7) (prevents ghost-zone zp=0!)
+        let _ = eng.tick_sparring_target(&mut st, &mut nav, 10_900, &mut out);
+        assert!(!out.iter().any(|p| p.cmd == 21), "sparring target must wait 1800ms map settle");
+        // After 1800ms settle, sends request_change_zone(7)
+        let _ = eng.tick_sparring_target(&mut st, &mut nav, 12_000, &mut out);
+        assert!(out.iter().any(|p| p.cmd == 21));
+
+        // Preserve Bo Mong menu tier1 reward/cancel regression check
+        use crate::bot::daily::{select_bo_mong_menu_option, select_bo_mong_menu_option_with_prompt};
+        let tier1 = vec!["nhiemvuthanh".into(), "nhiemvuhangngay".into(), "hoanthanhnhanh".into(), "dong".into()];
+        let (mut g, mut qt, mut cb, mut ps) = (1u8, T_MOB, 0u32, 0u8);
+        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
+        assert_eq!(select_bo_mong_menu_option_with_prompt(&["dongy".into(), "tuchoi".into()], "hoanthanhnhanh1buocnhiemvu200ngocxanh", 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
+        assert_eq!(select_bo_mong_menu_option(&["nhanthuong".into(), "dong".into()], 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
+        assert_eq!(select_bo_mong_menu_option(&["de".into(), "kho".into(), "sieukho".into()], 0, &mut g, &mut qt, &mut cb, &mut ps), Some(0));
+        assert_eq!((g, qt), (0u8, T_NONE));
+        g = 2u8;
+        assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
     }
 }

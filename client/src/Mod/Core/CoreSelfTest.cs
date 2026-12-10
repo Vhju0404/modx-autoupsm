@@ -41,12 +41,18 @@ namespace Mod.Core
             bool backoff1 = sg.Phase == SessionPhase.Backoff && sg.ConsecutiveFailures == 1 && sg.NextActionAtMs > 1000;
             sg.HandleNotice("Tài khoản đang online, vui lòng đợi", 5000);
             bool cdOk = sg.Phase == SessionPhase.Cooldown && sg.NextActionAtMs == 5000 + ModConfig.RelogCooldownSec * 1000;
+            // socket-lost den trong luc dang giu Cooldown khong duoc ghi de thanh Backoff ngan hon
+            long savedCdEnd = sg.NextActionAtMs;
+            sg.OnDisconnectedAt(true, 5500);
+            bool cdPreservedOnDisc = sg.Phase == SessionPhase.Cooldown && sg.NextActionAtMs == savedCdEnd;
+            sg.OnDisconnectedAt(true, savedCdEnd + 10);
+            bool backoffAfterCdExpired = sg.Phase == SessionPhase.Backoff;
             sg.HandleNotice("Máy chủ đang bảo trì", 10000);
             bool maintOk = sg.Phase == SessionPhase.Maintenance && sg.NextActionAtMs == 70000;
             sg.HandleNotice("Tài khoản bị khóa vĩnh viễn", 20000);
             bool fatalOk = sg.Phase == SessionPhase.Fatal;
             sg.ResetForTest();
-            check("SessionGuard DST backoff + FSM chuyen trang thai", b1 >= 2000 && b3 > b1 && b6 <= 65000 && backoff1 && cdOk && maintOk && fatalOk);
+            check("SessionGuard DST backoff + FSM chuyen trang thai", b1 >= 2000 && b3 > b1 && b6 <= 65000 && backoff1 && cdOk && cdPreservedOnDisc && backoffAfterCdExpired && maintOk && fatalOk);
 
             // 4. MapGraph Ground-Truth Namek: 9 -> 11 -> 12 -> 13 -> 10 (map 10 sau Dao Guru 13)
             var world = new MapGraph(loadDefaultNroMaps: true);

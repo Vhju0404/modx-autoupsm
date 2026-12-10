@@ -69,17 +69,27 @@ namespace Mod.UpSm
             return System.Math.Max(3, req);
         }
 
-        public bool ShouldHoldQuestForGroup(UpSmProfile prof, int currentTaskId, long currentPower, bool hasClan)
+        public bool ShouldHoldQuestForGroup(UpSmProfile prof, int currentTaskId, long currentPower, bool hasClan,
+            int taskIndex = 0, int hpGoc = 0, int mpGoc = 0, int sdGoc = 0)
         {
-            if (GroupEnabled && HoldQuest && currentTaskId >= 3)
-                return true;
+            if (GroupEnabled)
+            {
+                // QLTK đã đồng bộ group_farm_sync (kể cả Clan Co-op Quest Sync map 27/32/36/30/34/38):
+                // cờ HoldQuest từ Go là SSOT duy nhất — cấm local fallback dùng GroupMapId ghi đè
+                // HoldQuest=false thành FARM cướp lái NV#13/NV#15!
+                return HoldQuest && currentTaskId >= 3;
+            }
+            if (prof != null && prof.IsMap12kPipeline)
+            {
+                // Mốc 3 chạy solo: chạy 1 mạch NV#0..14; tới NV#15 (trước Bulon) giữ up tới mốc SM hoặc HP 10k / KI 1k / SĐ 300.
+                return currentTaskId == 15 && taskIndex <= 1 && !prof.IsReadyForBulon(currentPower, hpGoc, mpGoc, sdGoc);
+            }
             if (prof != null && prof.GroupFarmTargetPowerEnabled && prof.GroupFarmTargetPower > 0L && currentPower < prof.GroupFarmTargetPower)
             {
                 if (prof.GroupFarmEnabled && prof.GroupByClan && !hasClan)
                     return false;
-                int effMap = (GroupEnabled && GroupMapId >= 0) ? GroupMapId : prof.FarmMapID;
                 bool allowStepDown = prof.GroupFarmEnabled && !(prof.GroupByClan && !hasClan);
-                int minTask = ResolvePowerHoldMinTask(effMap, currentTaskId, allowStepDown);
+                int minTask = ResolvePowerHoldMinTask(prof.FarmMapID, currentTaskId, allowStepDown);
                 if (currentTaskId >= minTask)
                     return true;
             }
@@ -232,7 +242,10 @@ namespace Mod.UpSm
             }
             else
             {
-                if (prof.FarmMapID >= 0 && m != prof.FarmMapID) return;
+                int effSoloMap = (prof.IsMap12kPipeline && UpSmQuest.GetCurrentTaskId(me) >= 17)
+                    ? prof.GetEffectivePostQuestMapId()
+                    : prof.FarmMapID;
+                if (effSoloMap >= 0 && m != effSoloMap) return;
                 if (prof.FarmZoneID >= 0 && z != prof.FarmZoneID) return;
             }
             if (nowMs - satLocEnteredAtMs < 3500L) return;

@@ -34,6 +34,8 @@ pub struct Navigator {
     pub drop_nudge_dir: i8,
     pub same_map_travel_id: Option<u16>,
     pub same_map_travel_since_ms: i64,
+    pub was_cancelled: bool,
+    pub last_active_tick_ms: i64,
     pub penalties: HashMap<(u16, u16), i64>,
 }
 
@@ -88,6 +90,7 @@ impl Navigator {
         self.rp_probed = false;
         self.last_progress_ms = 0;
         self.drop_nudge_dir = 0;
+        self.was_cancelled = true;
     }
 
     pub fn on_map_loaded(&mut self, map_id: u16, now_ms: i64) {
@@ -145,7 +148,10 @@ impl Navigator {
             self.cancel();
             return out;
         }
-        if self.same_map_travel_id != Some(st.map_id) || self.same_map_travel_since_ms == 0 {
+        let stale_after_cancel = self.was_cancelled && self.last_active_tick_ms > 0 && now_ms - self.last_active_tick_ms >= 15_000;
+        self.was_cancelled = false;
+        self.last_active_tick_ms = now_ms;
+        if self.same_map_travel_id != Some(st.map_id) || self.same_map_travel_since_ms == 0 || stale_after_cancel {
             self.same_map_travel_id = Some(st.map_id);
             self.same_map_travel_since_ms = now_ms;
         }
@@ -422,8 +428,9 @@ impl Navigator {
                 return;
             }
             self.last_move_ms = now_ms;
-            let drop_hop = if st.reset_point_count >= 1 { 48 } else { 64 };
-            let arrived = teleport_to_capped(st, tx, ty, false, drop_hop, out);
+            let drop_hop = if st.reset_point_count >= 3 { 30 } else if st.reset_point_count >= 1 { 48 } else { 64 };
+            let step_y = if air && (st.cx - tx).abs() > 36 && st.cy < ty - 48 { st.cy } else { ty };
+            let arrived = teleport_to_capped(st, tx, step_y, false, drop_hop, out);
             if !arrived && !is_at_drop_threshold(st.cx, st.cy, tx, ty, map_h, air) {
                 return;
             }
@@ -516,7 +523,7 @@ pub fn teleport_to_capped(
     out: &mut Vec<Packet>,
 ) -> bool {
     let upper = if is_offline_map(st.map_id) { 240 } else { 120 };
-    let max_safe_hop: i16 = max_hop_px.clamp(36, upper);
+    let max_safe_hop: i16 = max_hop_px.clamp(24, upper);
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
     let tx = dst_x.clamp(2, max_w);
@@ -664,13 +671,29 @@ pub fn move_toward(
     if st.last_reset_point_ms > 0 && now_ms - st.last_reset_point_ms < 350 {
         return false;
     }
-    if now_ms - *last_move_ms < 140 {
+    let air = is_air_map(st.map_id);
+    let cur_on_air = !air
+        && st.map_grid.as_ref().map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0).unwrap_or(false);
+    let dst_floor_y = st
+        .map_grid
+        .as_ref()
+        .map(|g| g.find_floor_y(&st.tile_types, dst_x, dst_y))
+        .unwrap_or(dst_y);
+    let climbing_air = !air && ((cur_on_air && dst_y <= st.cy) || (dst_y < st.cy - 18 && dst_y < dst_floor_y - 18));
+    let min_gap = if climbing_air { crate::bot::combat_helper::AIR_GLIDE_GAP_MS } else if st.reset_point_count >= 2 { 210 } else { 140 };
+    if now_ms - *last_move_ms < min_gap {
         return false;
     }
     *last_move_ms = now_ms;
     let upper = if is_offline_map(st.map_id) { 240 } else { 96 };
-    let base_cap = max_step.clamp(36, upper);
-    let cap = if st.reset_point_count >= 2 { base_cap.min(48) } else { base_cap };
+    let base_cap = max_step.clamp(24, upper);
+    let cap = if climbing_air {
+        base_cap.min(30)
+    } else if st.reset_point_count >= 2 {
+        base_cap.min(48)
+    } else {
+        base_cap
+    };
     let arrived = teleport_to_capped(st, dst_x, dst_y, false, cap, out);
     arrived || (!exact && (dst_x - st.cx).abs() + (dst_y - st.cy).abs() <= 36)
 }

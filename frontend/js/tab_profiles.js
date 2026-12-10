@@ -15,10 +15,9 @@ window.MX.ProfilesTab = (function () {
   ];
 
   const MILESTONE_MODES = {
-    moc_1_karin: '🥇 Mốc 1: Đến Nhiệm Vụ Thần Mèo là ngưng',
-    moc_2_clan: '🥈 Mốc 2: Đến Nhiệm Vụ Vào 1 Bang Hội (sau giao truyện) là ngưng',
-    moc_3_1m5: '🥉 Mốc 3: Train Quái Tới 1.500.000 SM là ngưng',
-    moc_nappa: '🔥 Mốc Nappa: Zero → Qua Bang → Săn Boss Nappa (NV #22)',
+    moc_1_karin: '🥇 Mốc 1: Đến NV đánh Thần Mèo là ngưng (NV #10)',
+    moc_2_clan: '🥈 Mốc 2: Đến NV vào Bang là ngưng — không tạo bang (NV #12)',
+    moc_3_map12k: '🔥 Mốc 3: Đến Map 12K → Up 20Tr SM (tự up HP 10k/KI 1k/SĐ 300 trước Bulon)',
     custom: '⚙️ Mốc Tự Chỉnh (Tự đặt Sức Mạnh & Nhiệm vụ dừng)',
   };
 
@@ -216,11 +215,11 @@ window.MX.ProfilesTab = (function () {
             </select>
           </div>
           <div class="field">
-            <label>⚡ Sức Mạnh mục tiêu (0 = không ép SM, vd 1500000 cho Mốc 3)</label>
+            <label>⚡ Sức Mạnh mục tiêu (0 = Mốc 3 mặc định 20Tr SM)</label>
             <input type="number" id="p-tpow" value="${numOr(p.target_power, 0)}" min="0" step="10000" />
           </div>
           <div class="field">
-            <label>🧭 Mốc Nhiệm Vụ chuẩn TeaMobi (Zero → Boss Nappa)</label>
+            <label>🧭 Mốc Nhiệm Vụ dừng (3 Mốc chuẩn)</label>
             <div style="display:flex;gap:6px;">
               <select id="p-ttask-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(numOr(p.target_task_id, 0), '0 — Chỉ train quái (không dừng theo NV)')}</select>
               <input type="number" id="p-ttask" value="${numOr(p.target_task_id, 0)}" min="0" max="50" style="width:68px;" title="Số NV dừng" />
@@ -336,6 +335,16 @@ window.MX.ProfilesTab = (function () {
               <input type="number" id="p-farmmap-id" value="${typeof p.farm_map_id === 'number' ? p.farm_map_id : -1}" min="-1" max="300" style="width:76px;" title="ID Map (-1 = tự động)" />
             </div>
           </div>
+          <div class="field" style="grid-column:span 2;">
+            <label>🔥 Map Up sau NV #16 (Mốc 3 · Map 12K → 20Tr SM — không chọn mặc định Thung lũng Namếc)</label>
+            <select id="p-post16map">
+              <option value="10" ${(numOr(p.post_quest_map_id, 10) || 10) === 10 ? 'selected' : ''}>10 — Thung lũng Namếc (Mặc định · Namec · mở sau NV #16)</option>
+              <option value="19" ${numOr(p.post_quest_map_id, 10) === 19 ? 'selected' : ''}>19 — Thành phố Vegeta (Xayda · mở sau NV #16)</option>
+              <option value="6" ${numOr(p.post_quest_map_id, 10) === 6 ? 'selected' : ''}>6 — Đông Karin (Trái Đất · mở sau NV #16)</option>
+              <option value="111" ${numOr(p.post_quest_map_id, 10) === 111 ? 'selected' : ''}>111 — Đông Nam Karin (Trái Đất)</option>
+              <option value="34" ${numOr(p.post_quest_map_id, 10) === 34 ? 'selected' : ''}>34 — Đông Nam Guru (Namec · 6K HP)</option>
+            </select>
+          </div>
           <div class="field">
             <label>🚪 Khu Up tự chọn (-1 = tự tìm khu / khu chung nhóm)</label>
             <input type="number" id="p-farmzone" value="${typeof p.farm_zone_id === 'number' ? p.farm_zone_id : -1}" min="-1" max="99" />
@@ -370,7 +379,7 @@ window.MX.ProfilesTab = (function () {
             </label>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <input type="number" id="p-gf-holdpow" value="${numOr(p.group_farm_target_power, 0)}" min="0" step="100000" style="width:190px;" placeholder="Vd: 5000000 (5Tr SM)" />
-              <span class="small-sub" style="margin:0;">(0 = theo SM của NV game)</span>
+              <span class="small-sub" style="margin:0;">(0 = Mốc 3 tự giữ trước Bulon tới chỉ số HP 10k / KI 1k / SĐ 300)</span>
             </div>
           </div>
         </div>
@@ -435,9 +444,9 @@ window.MX.ProfilesTab = (function () {
               <option value="custom" ${pMode === 'custom' ? 'selected' : ''}>🎯 Cộng đúng tới mốc HP / KI / SĐ tự đặt rồi dừng</option>
             </select>
           </div>
-          <div class="field"><label>Mốc HP Gốc (0 = mặc định 400)</label><input type="number" id="p-thp" value="${p.target_hp || 0}" min="0" /></div>
-          <div class="field"><label>Mốc KI Gốc (0 = mặc định 400)</label><input type="number" id="p-tki" value="${p.target_ki || 0}" min="0" /></div>
-          <div class="field"><label>Giới hạn SĐ Gốc (0 = dồn SĐ mãi)</label><input type="number" id="p-tsd" value="${p.target_sd || 0}" min="0" /></div>
+          <div class="field"><label>Mốc HP Gốc (0 = Mốc 3: 10k · thường: 400)</label><input type="number" id="p-thp" value="${p.target_hp || 0}" min="0" /></div>
+          <div class="field"><label>Mốc KI Gốc (0 = Mốc 3: 1k · thường: 400)</label><input type="number" id="p-tki" value="${p.target_ki || 0}" min="0" /></div>
+          <div class="field"><label>Giới hạn SĐ Gốc (0 = Mốc 3: 300 · thường: full SĐ)</label><input type="number" id="p-tsd" value="${p.target_sd || 0}" min="0" /></div>
         </div>
       </div>
 
@@ -648,15 +657,9 @@ window.MX.ProfilesTab = (function () {
           taskEl.value = 12;
           if (taskPreEl) taskPreEl.value = '12';
           doQEl.checked = true;
-        } else if (v === 'moc_3_1m5') {
-          powEl.value = 1500000;
-          taskEl.value = 0;
-          if (taskPreEl) taskPreEl.value = '0';
-          doQEl.checked = false;
-        } else if (v === 'moc_nappa') {
-          powEl.value = 0;
-          taskEl.value = 22;
-          if (taskPreEl) taskPreEl.value = '22';
+        } else if (v === 'moc_3_map12k') {
+          taskEl.value = 17;
+          if (taskPreEl) taskPreEl.value = '17';
           doQEl.checked = true;
         }
       };
@@ -704,6 +707,7 @@ window.MX.ProfilesTab = (function () {
           default_map_nm: typeof cur.default_map_nm === 'number' ? cur.default_map_nm : 8,
           default_map_xd: typeof cur.default_map_xd === 'number' ? cur.default_map_xd : 15,
           farm_map_id: intInput('p-farmmap-id', -1),
+          post_quest_map_id: intInput('p-post16map', 10) || 10,
           farm_zone_id: intInput('p-farmzone', -1),
           group_farm_enabled: document.getElementById('p-groupfarm').checked,
           group_by_clan: document.getElementById('p-groupbyclan') ? document.getElementById('p-groupbyclan').checked : true,

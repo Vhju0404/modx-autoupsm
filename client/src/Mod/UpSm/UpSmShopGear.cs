@@ -44,11 +44,15 @@ namespace Mod.UpSm
         private const long BuyMinGapMs = 1_800L;
         private const long BuyAckTimeoutMs = 2_800L;
         private static readonly int[] SlotPriority = { 2, 0, 1, 3, 4 }; // Găng -> Áo -> Quần -> Giày -> Rada
+        private static readonly int[] SurvivalSlotPriority = { 1, 0, 2, 3, 4 }; // Quần (HP) -> Áo (Giáp) -> Găng -> Giày -> Rada
+        private const long SurvivalRescueCooldownMs = 600_000L;
 
         private string lastProfileKey = "";
         private long highestCheckedMilestone;
         private long activeMilestone;
         private bool activeSession;
+        private bool survivalRescueMode;
+        private long survivalRescueCooldownUntilMs;
         private bool sellPhaseDone;
         private long travelStartedAtMs;
         private long sessionStartedAtMs;
@@ -79,6 +83,8 @@ namespace Mod.UpSm
             highestCheckedMilestone = 0;
             activeMilestone = 0;
             activeSession = false;
+            survivalRescueMode = false;
+            survivalRescueCooldownUntilMs = 0;
             sellPhaseDone = false;
             travelStartedAtMs = 0;
             sessionStartedAtMs = 0;
@@ -156,6 +162,22 @@ namespace Mod.UpSm
                 EndSession(closeUi: true, markChecked: false);
                 logEvent?.Invoke("Về làng xem mua đồ quá hạn -> thử lại sau 90s");
             }
+        }
+
+        public static bool ShouldTriggerSurvivalGearRescuePure(bool enabled, int taskId, long hpFull, long spendableXu, int mapTierPenalty, long nowMs, long cooldownUntilMs)
+            => enabled && taskId >= 14 && hpFull > 0L && hpFull < 1_500L && spendableXu >= 5_000L && mapTierPenalty > 0 && nowMs >= cooldownUntilMs;
+
+        /// <summary>Pass 27: Bỏ chuyến chạy xuyên hành tinh về shop làng nếu ví rỗng (&lt; 3,000 vàng) và hành trang 0 rác bán được.</summary>
+        public static bool ShouldSkipEmptyShopTripPure(bool rescue, long spendableXu, bool hasSellableTrash)
+            => !rescue && spendableXu < 3_000L && !hasSellableTrash;
+
+        public bool WantsSurvivalGearRescue(Char me, UpSmProfile prof, int mapTierPenalty, long nowMs)
+        {
+            if (activeSession && survivalRescueMode) return true;
+            if (me == null || prof == null) return false;
+            long reserve = (me.clan == null && UpSmQuest.IsAutoCreateClanProfile(prof)) ? 10_000L : 0L;
+            long spendable = System.Math.Max(0L, me.xu - reserve);
+            return ShouldTriggerSurvivalGearRescuePure(prof.AutoShopGearEnabled, UpSmQuest.GetCurrentTaskId(me), me.cHPFull, spendable, mapTierPenalty, nowMs, survivalRescueCooldownUntilMs);
         }
 
         /// <summary>Tìm mốc SM lớn nhất đã đạt (&lt;= currentPower) mà lớn hơn highestChecked; trả 0 nếu chưa qua mốc mới.</summary>
@@ -282,10 +304,10 @@ namespace Mod.UpSm
             pendingEquipUntilMs = 0;
         }
 
-        public bool Tick(Char me, UpSmProfile prof, bool holdArmorOff, long nowMs, Action<string, string> setStatus, Action<string> logEvent)
+        public bool Tick(Char me, UpSmProfile prof, bool holdArmorOff, long nowMs, Action<string, string> setStatus, Action<string> logEvent, int mapTierPenalty = 0)
         {
             if (me == null || prof == null || GameOps.IsDead || Char.ischangingMap) return false;
-            if (!prof.AutoShopGearEnabled || prof.AutoShopGearMilestones == null || prof.AutoShopGearMilestones.Count == 0)
+            if (!prof.AutoShopGearEnabled)
             {
                 if (activeSession) EndSession(closeUi: true, markChecked: false);
                 return false;
@@ -297,9 +319,20 @@ namespace Mod.UpSm
             if (!activeSession)
             {
                 if (nowMs < backoffUntilMs) return false;
-                long nextMilestone = PickPendingMilestonePure(true, prof.AutoShopGearMilestones, me.cPower, highestCheckedMilestone);
+                bool rescue = WantsSurvivalGearRescue(me, prof, mapTierPenalty, nowMs);
+                long nextMilestone = rescue
+                    ? System.Math.Max(1L, me.cPower)
+                    : PickPendingMilestonePure(true, prof.AutoShopGearMilestones, me.cPower, highestCheckedMilestone);
                 if (nextMilestone <= 0) return false;
+                long preReserve = (me.clan == null && UpSmQuest.IsAutoCreateClanProfile(prof)) ? 10_000L : 0L;
+                long preSpendableXu = System.Math.Max(0L, me.xu - preReserve);
+                if (ShouldSkipEmptyShopTripPure(rescue, preSpendableXu, FindSafeSellableTrashIndex(me, prof) >= 0))
+                {
+                    if (nextMilestone > highestCheckedMilestone) highestCheckedMilestone = nextMilestone;
+                    return false;
+                }
                 activeSession = true;
+                survivalRescueMode = rescue;
                 activeMilestone = nextMilestone;
                 sellPhaseDone = false;
                 travelStartedAtMs = 0;
@@ -499,10 +532,11 @@ namespace Mod.UpSm
             long reserveGold = (me.clan == null && UpSmQuest.IsAutoCreateClanProfile(prof)) ? 10_000L : 0L;
             long spendableXu = System.Math.Max(0L, me.xu - reserveGold);
             ComputeOwnedGearScores(me, out int[] ownedScores, out bool[] ownedHas);
+            IReadOnlyList<int> slotOrder = survivalRescueMode ? (IReadOnlyList<int>)SurvivalSlotPriority : prof.AutoShopGearSlotOrder;
             int pickIdx = PickBestAffordableShopGearPure(
                 shopList, me.cgender, me.cPower, spendableXu,
                 prof.AutoShopGearMinPower, prof.AutoShopGearMaxPower,
-                holdArmorOff, ownedScores, ownedHas, attemptedBuyTpls, prof.AutoShopGearSlotOrder, attemptedBuySlots);
+                holdArmorOff, ownedScores, ownedHas, attemptedBuyTpls, slotOrder, attemptedBuySlots);
 
             if (pickIdx < 0)
             {
@@ -527,9 +561,11 @@ namespace Mod.UpSm
         private void FinishWithSummary(long nowMs, Action<string> logEvent)
         {
             long doneMile = activeMilestone;
+            bool wasRescue = survivalRescueMode;
             int sCnt = soldCount;
             int bCnt = boughtCount;
-            EndSession(closeUi: true, markChecked: true);
+            if (wasRescue) survivalRescueCooldownUntilMs = nowMs + SurvivalRescueCooldownMs;
+            EndSession(closeUi: true, markChecked: !wasRescue);
             if (bCnt > 0)
             {
                 pendingEquipUntilMs = nowMs + 15_000L;
@@ -546,6 +582,7 @@ namespace Mod.UpSm
             if (markChecked && activeMilestone > highestCheckedMilestone)
                 highestCheckedMilestone = activeMilestone;
             activeSession = false;
+            survivalRescueMode = false;
             activeMilestone = 0;
             sellPhaseDone = false;
             travelStartedAtMs = 0;

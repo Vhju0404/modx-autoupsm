@@ -25,6 +25,16 @@ type leaderWakeAction struct {
 	acceptAll   bool
 }
 
+func stopsAtClanQuestWithoutCreating(a model.Account, p model.FarmProfile) bool {
+	if a.TargetTaskOverride > 0 {
+		return a.TargetTaskOverride == 12
+	}
+	if p.MilestoneMode == "moc_2_clan" {
+		return p.TargetTaskID <= 0 || p.TargetTaskID == 12
+	}
+	return p.TargetTaskID == 12
+}
+
 func isClanPipelineEligible(a model.Account, profByID map[string]model.FarmProfile) bool {
 	if a.TargetTaskOverride > 0 {
 		return a.TargetTaskOverride >= 12
@@ -33,7 +43,7 @@ func isClanPipelineEligible(a model.Account, profByID map[string]model.FarmProfi
 	if !ok {
 		return true
 	}
-	if prof.MilestoneMode == "moc_2_clan" {
+	if prof.MilestoneMode == "moc_2_clan" || prof.MilestoneMode == "moc_3_map12k" {
 		return true
 	}
 	if prof.MilestoneMode == "moc_1_karin" {

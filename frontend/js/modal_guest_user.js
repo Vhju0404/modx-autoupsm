@@ -59,7 +59,7 @@ window.MX.GuestUserModals = (function () {
           </select>
         </div>
         <div class="field">
-          <label>🎯 Mốc Nhiệm Vụ dừng (Zero → Boss Nappa)</label>
+          <label>🎯 Mốc Nhiệm Vụ dừng (3 Mốc chuẩn)</label>
           <select id="reg-task-preset">${window.MX.Milestones.renderSelectOptions(0, 'Theo Profile Mốc đã chọn (Mặc định)')}</select>
         </div>
         <div class="field">

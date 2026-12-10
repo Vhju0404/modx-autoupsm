@@ -62,7 +62,7 @@ namespace Mod.Core
             if (tmw <= 0 || tmh <= 0 || types == null || types.Length < tmw * tmh || tmw * tmh > MaxGridCells)
                 return false;
 
-            int hop = System.Math.Clamp(maxHopPx, 36, 144);
+            int hop = System.Math.Clamp(maxHopPx, 24, 144);
             int dx = System.Math.Abs(dstX - curX);
             int dy = System.Math.Abs(dstY - curY);
             if (dx <= 4 && dy <= 4)

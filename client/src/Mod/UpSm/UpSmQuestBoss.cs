@@ -18,9 +18,6 @@ namespace Mod.UpSm
         private long payPayArmorStartMs;
         private long payPayLastActMs;
         private long payPaySeenAtMs;
-        private readonly Dictionary<int, long> unpickableUntil = new Dictionary<int, long>();
-        private int lastPickItemId = -1;
-        private int lastPickTries;
 
         private bool TryAttackQuestBoss(Char me, long nowMs, Action<string, string> setStatus)
         {
@@ -71,7 +68,7 @@ namespace Mod.UpSm
 
         public static bool ShouldReequipPayPayArmorNow(int mapId, bool hasTauPayPay, long elapsedSinceMapEnterMs)
         {
-            if (mapId == 46) return false;
+            if (mapId == 46 || mapId == 1) return false;
             if (mapId == 47) return hasTauPayPay || elapsedSinceMapEnterMs >= 6500L;
             return true;
         }
@@ -104,9 +101,10 @@ namespace Mod.UpSm
 
         private bool HandlePayPayArmorReequip(Char me, long nowMs, long mapEnteredAtMs, Action<string, string> setStatus, Action<string> logEvent)
         {
-            if (TileMap.mapID != 46) { payPayArmorStartMs = 0; payPayUnequipLogged = false; }
-            if (TileMap.mapID != 46 && TileMap.mapID != 47) HoldArmorOffForPayPay = false;
-            if (!needReequipArmorAtKarin || TileMap.mapID == 46 || Char.ischangingMap || Char.isLockKey) return false;
+            bool atKarinPrep = TileMap.mapID == 46 || TileMap.mapID == 1;
+            if (!atKarinPrep) { payPayArmorStartMs = 0; payPayUnequipLogged = false; }
+            if (!atKarinPrep && TileMap.mapID != 47) HoldArmorOffForPayPay = false;
+            if (!needReequipArmorAtKarin || atKarinPrep || Char.ischangingMap || Char.isLockKey) return false;
             if (me.arrItemBody != null && me.arrItemBody.Length > 0 && me.arrItemBody[0]?.template?.type == 0)
             {
                 needReequipArmorAtKarin = false;
@@ -148,13 +146,7 @@ namespace Mod.UpSm
             return false;
         }
 
-        private void TrackPickAttempt(int itemMapId, long nowMs)
-        {
-            if (itemMapId != lastPickItemId) { lastPickItemId = itemMapId; lastPickTries = 1; return; }
-            if (++lastPickTries >= 6) { unpickableUntil[itemMapId] = nowMs + 20000L; lastPickItemId = -1; lastPickTries = 0; }
-        }
-
-        private ItemMap FindQuestGroundItem(Char me, string subFold, int curTaskId, sbyte taskNpcId, long nowMs)
+        private ItemMap FindQuestGroundItem(Char me, UpSmLootPick sharedLoot, string subFold, int curTaskId, sbyte taskNpcId, long nowMs)
         {
             if (GameScr.vItemMap == null) return null;
             bool wantMeat = subFold.Contains("duiga") || subFold.Contains("duiheo");
@@ -164,8 +156,8 @@ namespace Mod.UpSm
             for (int i = 0; i < GameScr.vItemMap.size(); i++)
             {
                 ItemMap im = GameScr.vItemMap.elementAt(i) as ItemMap;
-                if (im?.template == null) continue;
-                if (unpickableUntil.TryGetValue(im.itemMapID, out long until) && nowMs < until) continue;
+                if (im?.template == null || im.status == 2) continue;
+                if (sharedLoot != null && sharedLoot.IsSkipped(UpSmLootPick.MakeKey(im), nowMs)) continue;
                 if (im.playerId != -1 && im.playerId != 0 && im.playerId != me.charID && im.playerId != -me.charID) continue;
                 int id = im.template.id;
                 string itemFold = ModConfig.Fold(im.template.name ?? "");

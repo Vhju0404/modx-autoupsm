@@ -49,12 +49,21 @@ namespace Mod.UpSm
                 && !UpSmCombatHelper.IsMobAliveForCombat(isDie: true, hp: 500, status: 0, isMobMe: false)
                 && !UpSmCombatHelper.IsMobAliveForCombat(isDie: false, hp: 0, status: 5, isMobMe: false);
 
-            // 5. TDLT CanTdltStandStill chuan Mod PC + Up SM Pro: co TDLT && !TeleToMobTDLT -> DUNG 1 CHO danh toan map (KHONG tele!)
+            // 5. TDLT CanTdltStandStill + Unified LootPick invariants (Rule 14):
+            // - Stand-still drops out at whiffHits >= 6 (khớp HitWatchdog.ResyncWhiff, tránh spam RP trên quái bay)
+            // - ComputeLootPickY never snaps elevated drops (>12px, e.g. 7-star y=119 vs floor=360)
+            // - ShouldTryRemoteLootPickPure rejects dx=50 (>36px) and never fake-remotes on TDLT without Bua Thu Hut!
             bool tdltExactOk = UpSmCombatHelper.CanTdltStandStill(true, false, 10, 0, 180, 120, 52, 42)
-                && UpSmCombatHelper.CanTdltStandStill(true, false, 10, 4, 44, 0, 52, 42)
+                && UpSmCombatHelper.CanTdltStandStill(true, false, 10, 5, 44, 0, 52, 42)
+                && !UpSmCombatHelper.CanTdltStandStill(true, false, 10, 6, 44, 0, 52, 42)
                 && !UpSmCombatHelper.CanTdltStandStill(true, true, 10, 0, 44, 0, 52, 42)
                 && !UpSmCombatHelper.CanTdltStandStill(true, false, 0, 0, 44, 0, 52, 42)
-                && !UpSmCombatHelper.CanTdltStandStill(true, false, 10, 8, 40, 0, 52, 42);
+                && UpSmCombatHelper.ComputeLootPickY(119, 360) == (119, false)
+                && UpSmCombatHelper.ComputeLootPickY(356, 360) == (360, true)
+                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 50, 0, 0)
+                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 200, 100, 0)
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, false, 36, 12, 0)
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, true, 500, 200, 0);
             ModKit.EcoRender.Apply(ModKit.EcoMode.Lite);
             bool ecoLiteCleanOk = ModKit.EcoRender.UseWireframeTiles
                 && !ModKit.EcoRender.DrawBgItems
@@ -200,6 +209,11 @@ namespace Mod.UpSm
                 && UpSmSkill3.ShouldLearnSkillBook(false, true, 1, "Trị thương lv1")
                 && UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Tái tạo năng lượng lv1 ?", true, 2)
                 && UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Trị thương lv1 ?", true, 1)
+                && UpSmSkill3.IsSkill3ConfirmText("Bạn có muốn học Trị thương lv1 không?", true, 1)
+                && UpSmSkill3.IsSkill3ConfirmText("Sử dụng sách Tái tạo năng lượng lv1?", true, 2)
+                && UpSmSkill3.ComputeBookRetryCooldownMs(1) == 25000L
+                && UpSmSkill3.ComputeBookRetryCooldownMs(2) == 120000L
+                && UpSmSkill3.ComputeBookRetryCooldownMs(3) == 300000L
                 && !UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Tái tạo năng lượng lv1 ?", false, 2)
                 && !UpSmSkill3.IsSkill3ConfirmText("Bạn có chắc muốn dùng Thái Dương Hạ San lv1 ?", true, 0)
                 && UpSmSkill3.IsForbiddenTdSkill3ConfirmText("Bạn có chắc muốn dùng Thái Dương Hạ San lv1 ?")
@@ -266,6 +280,8 @@ namespace Mod.UpSm
                 && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Có", "Từ chối" }, false, true, isConfirmStep: true) == 0
                 && UpSmSurvival.PickMagicTreeMenuOptionPure(new[] { "Không", "Hủy" }, false, true, isConfirmStep: true) == -1
                 && UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 5000, 1000, 0)
+                && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 9999, 1000, 0, reserveGoldForClan: true)
+                && UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 15000, 1000, 0, reserveGoldForClan: true)
                 && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 2, false, 50000, 1000, 0)
                 && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, true, 50000, 1000, 0)
                 && !UpSmSurvival.ShouldUpgradePeaLv2Pure(true, 1, false, 4999, 1000, 0);
@@ -325,15 +341,15 @@ namespace Mod.UpSm
                 && UpSmCombatHelper.IsLootOwnerAccessiblePure(0, 100, 0)
                 && UpSmCombatHelper.IsLootOwnerAccessiblePure(-1, 100, 0)
                 && !UpSmCombatHelper.IsLootOwnerAccessiblePure(-2, 100, 60_000)
-                && !UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 5_000)
-                && UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 35_000)
-                && UpSmCombatHelper.ComputeLootPickY(340, 360) == (360, true)
-                && UpSmCombatHelper.ComputeLootPickY(240, 360) == (240, false)
-                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 0) // TDLT dung im hut xa lan 1..2
-                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 1)
-                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 2) // lan 3 tu blink fallback
-                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, true, 600, 120, 5) // Bua Thu Hut luon hut xa
-                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, false, 55, 60, 0) // gan <=60x65 nhat ngay
+                && !UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 35_000)
+                && UpSmCombatHelper.IsLootOwnerAccessiblePure(999, 100, 46_000)
+                && UpSmCombatHelper.ComputeLootPickY(352, 360) == (360, true)
+                && UpSmCombatHelper.ComputeLootPickY(340, 360) == (340, false)
+                && UpSmCombatHelper.ComputeLootPickY(119, 360) == (119, false)
+                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 600, 120, 0) // Khong Bua Thu Hut -> cam hut xa gia theo TDLT
+                && !UpSmCombatHelper.ShouldTryRemoteLootPickPure(true, false, 50, 0, 0) // 50px > 36px -> phai ap sat
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, true, 600, 120, 5) // Bua Thu Hut that -> luon hut xa
+                && UpSmCombatHelper.ShouldTryRemoteLootPickPure(false, false, 36, 16, 0) // gan <=36x16 nhat ngay
                 && UpSmCharm.IsCharmShopMatchingDurationPure("1h", "Bùa 1 giờ", 1, 5)
                 && !UpSmCharm.IsCharmShopMatchingDurationPure("1h", "Bùa 8 giờ", 4, 20)
                 && !UpSmCharm.IsCharmShopMatchingDurationPure("1h", "", 4, 20)
@@ -539,12 +555,120 @@ namespace Mod.UpSm
                 && UpSmChallenge.IsChallengeQuestStepPure(16, 0, "thachdauthang10nguoi")
                 && !UpSmChallenge.IsChallengeQuestStepPure(16, 1, "baocaovoi")
                 && !UpSmChallenge.IsChallengeQuestStepPure(10, 0, "thachdauthanmeokarin")
-                && UpSmChallenge.CleanCharName("[rrk] $z8jt2age") == "z8jt2age"
+                && UpSmChallenge.CleanCharName("[rrk] $hero02") == "hero02"
                 && UpSmChallenge.PickEmptyVillageZonePure(new[] { 0, 1, 5, 12 }, new[] { 0, 2, 0, 0 }, new[] { 15, 15, 15, 15 }) == 12
-                && chTargetSet && !chEng.IsActive && !chEng.NoHomeBeanActive;
+                && chTargetSet && !chEng.IsActive && !chEng.NoHomeBeanActive
+                && UpSmPlugin.IsGuestProtectWallNotice("Hãy vào menu chọn đăng ký để bảo vệ tài khoản")
+                && !UpSmPlugin.IsGuestProtectWallNotice("Bạn vừa nhận được 1000 vàng")
+                && UpSmDailyDb.PickAlternateDailyZonePure(1, new[] { 1, 2, 3 }, new[] { 2, 0, 1 }, new[] { 15, 15, 15 }, z => z == 2) == 3
+                && UpSmDailyDb.PickAlternateDailyZonePure(1, null, null, null, z => z == 2) == 3
+                && Mod.Core.GameOps.IsTdltBlinkPausedPure(2, 10_000, 15_000)
+                && !Mod.Core.GameOps.IsTdltBlinkPausedPure(2, 10_000, 20_000)
+                && Mod.Core.GameOps.IsTdltBlinkPausedPure(6, 10_000, 40_000)
+                && !Mod.Core.GameOps.IsTdltBlinkPausedPure(6, 10_000, 60_000);
 
-            check("Hoi quy v263: TDLT + AIMD + Bua + Bo Mong + Tao Bang + Skill 3 + Hoc Skill Su Phu + Namek Buff Team + MapGate + ZeroConflictZone + BagView + ShopGear + AuditFix + ChallengeNV16",
-                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && ecoLiteCleanOk && tunerOk && charmOk && charmStateOk && dailyOk && payPayGateOk && skillPickOk && zoneOk && cdFastOk && skill3Ok && groupDropOk && homePeaOk && clanBeanOk && nv14CombatOk && mapGateOk && skillLearnOk && nmTeamHealOk && zeroConflictZoneOk && bagViewOk && shopGearOk && map44FixOk && auditFixOk && challengeOk);
+            var zSurv = new UpSmSurvival();
+            bool zoneDeathLockOk = !zSurv.RecordZoneDeathAndCheckBlacklist(30, 0, 23, 10_000L)
+                && !zSurv.IsZoneBlacklisted(30, 0, 15_000L)
+                && zSurv.RecordZoneDeathAndCheckBlacklist(30, 0, 23, 45_000L)
+                && zSurv.IsZoneBlacklisted(30, 0, 50_000L)
+                && !zSurv.RecordZoneDeathAndCheckBlacklist(23, 0, 23, 60_000L)
+                && UpSmCombatHelper.ShouldSkipSuperMob(1, 420L)
+                && !UpSmCombatHelper.ShouldSkipSuperMob(0, 420L)
+                && !UpSmCombatHelper.ShouldSkipSuperMob(1, 20_000L)
+                && UpSmCombatHelper.EffectiveLowHpThresholdPct(30, 420L) == 60
+                && UpSmCombatHelper.EffectiveLowHpThresholdPct(30, 5_000L) == 30
+                && UpSmCombatHelper.PickFallbackUnblacklistedZone(2, z => z == 3 || z == 4) == 5
+                && UpSmShopGear.ShouldTriggerSurvivalGearRescuePure(true, 15, 420L, 30_000L, 1, 50_000L, 0L)
+                && !UpSmShopGear.ShouldTriggerSurvivalGearRescuePure(true, 15, 420L, 30_000L, 0, 50_000L, 0L)
+                && !UpSmShopGear.ShouldTriggerSurvivalGearRescuePure(true, 15, 2_500L, 30_000L, 1, 50_000L, 0L)
+                && !UpSmShopGear.ShouldTriggerSurvivalGearRescuePure(true, 13, 420L, 30_000L, 1, 50_000L, 0L)
+                && !UpSmShopGear.ShouldTriggerSurvivalGearRescuePure(true, 15, 420L, 4_999L, 1, 50_000L, 0L)
+                && UpSmCombatHelper.PickSafeTtnlSpotPure(500, 1200, new[] { 520, 650, 800 }) == 84
+                && UpSmCombatHelper.PickSafeTtnlSpotPure(84, 1200, new[] { 520, 650, 800 }) == -1;
+
+            var expCz = new UpSmCombatAndZone();
+            var expMe = new Char { cPower = 2_600_000L, cTiemNang = 1_000L };
+            expCz.TrackExpProgress(expMe, 10_000L);
+            expMe.cTiemNang = 2_500L; // passive TDLT TN must NOT reset NoExp watchdog
+            expCz.TrackExpProgress(expMe, 70_000L);
+            bool pass14Ok = expCz.GetLastExpSec(70_000L) == 60;
+            expMe.cPower = 2_600_500L;
+            expCz.TrackExpProgress(expMe, 72_000L);
+            pass14Ok &= expCz.GetLastExpSec(72_000L) == 0;
+            // Pass 15b: SurvivalGuard under Bùa Bất tử (effBeanHp=5): skips at 20% HP, heals at <=5% (1 HP) or low KI/stamina!
+            pass14Ok &= SurvivalGuard.DecideAction(false, 20, 80, true, 5, 20, true, true) == SurvivalAction.None
+                && SurvivalGuard.DecideAction(false, 0, 80, true, 5, 20, true, true) == SurvivalAction.EatBean
+                && SurvivalGuard.DecideAction(false, 50, 15, true, 5, 20, true, true) == SurvivalAction.EatBean;
+            // Pass 16: NV#16 challenge zone settle (1800ms), dummy stand_x settle before ready, and ghost-zone recovery!
+            pass14Ok &= UpSmChallenge.ShouldWaitChallengeZoneSettle(10_900L, 10_000L)
+                && !UpSmChallenge.ShouldWaitChallengeZoneSettle(11_800L, 10_000L)
+                && !UpSmChallenge.IsDummySettledAtStandX(588, 420, 10_000L, 12_000L)
+                && !UpSmChallenge.IsDummySettledAtStandX(420, 420, 10_000L, 10_300L)
+                && UpSmChallenge.IsDummySettledAtStandX(420, 420, 10_000L, 10_500L)
+                && UpSmChallenge.ClassifyChallengeGhostRecovery(10_000L, false, 20_000L) == 0
+                && UpSmChallenge.ClassifyChallengeGhostRecovery(10_000L, false, 28_000L) == 1
+                && UpSmChallenge.ClassifyChallengeGhostRecovery(10_000L, true, 28_000L) == 0
+                && UpSmChallenge.ClassifyChallengeGhostRecovery(10_000L, true, 38_000L) == 2;
+            // Pass 18: Clan Co-op Quest Sync (GroupEnabled=true, Map=32/36, HoldQuest=false) must NOT hijack NV#13 into FARM!
+            var gdCoop = new UpSmGroupAndDrop();
+            gdCoop.ApplyGroupFarmSync(true, 32, 11, false, 343, 3, holdQuest: false, zonePinned: false);
+            pass14Ok &= !gdCoop.ShouldHoldQuestForGroup(gdProf, 13, 500_000L, hasClan: true);
+            gdCoop.ApplyGroupFarmSync(true, 36, 11, false, 343, 3, holdQuest: false, zonePinned: false);
+            pass14Ok &= !gdCoop.ShouldHoldQuestForGroup(gdProf, 13, 600_000L, hasClan: true);
+            gdCoop.ApplyGroupFarmSync(true, 37, 11, false, 343, 3, holdQuest: true, zonePinned: false);
+            pass14Ok &= gdCoop.ShouldHoldQuestForGroup(gdProf, 14, 2_000_000L, hasClan: true);
+            gdCoop.ApplyGroupFarmSync(true, 37, 11, false, 343, 3, holdQuest: false, zonePinned: false);
+            pass14Ok &= !gdCoop.ShouldHoldQuestForGroup(gdProf, 14, 2_000_000L, hasClan: true);
+            // Pass 20: PostBlinkSettleMs >= 200ms so TeaMobi RESET_POINT RTT lands before pickItem fires!
+            pass14Ok &= UpSmLootPick.PostBlinkSettleMs >= 200L && UpSmLootPick.PostMoveSettleMs == 100L;
+            // Pass 23: Flying mob (Thằn lằn mẹ y=168 vs floor y=360) + hoverKeep ±4px/2.5s + 30px/200ms air-glide + other-player 7-star owner lock!
+            bool pass23Ok = !UpSmCombatHelper.CanTdltStandStillForMob(true, false, 10, true, 0, 0, 192, 52, 40)
+                && UpSmCombatHelper.CanTdltStandStillForMob(true, false, 10, true, 0, 0, 12, 52, 40)
+                && UpSmCombatHelper.CanTdltStandStillForMob(true, false, 3, false, 0, 180, 0, 52, 40)
+                && UpSmCombatHelper.ComputeEffectiveVerticalRange(40, true) == 18
+                && UpSmCombatHelper.ComputeEffectiveVerticalRange(40, false) == 40
+                && !UpSmCombatHelper.ShouldHoverKeepNudge(true, 612, 168, 612, 168, 10_000L, 12_400L)
+                && UpSmCombatHelper.ShouldHoverKeepNudge(true, 612, 168, 612, 168, 10_000L, 12_500L)
+                && !UpSmCombatHelper.ShouldHoverKeepNudge(false, 612, 360, 612, 360, 10_000L, 15_000L)
+                && !UpSmCombatHelper.IsLootOwnerAccessibleForItem(999, 100, 60_000L, 20, 12) // other player's 7-star NEVER unlocks!
+                && !UpSmCombatHelper.IsLootOwnerAccessibleForItem(999, 100, 60_000L, 78, 21) // other player's quest drop NEVER unlocks!
+                && !UpSmCombatHelper.IsLootOwnerAccessibleForItem(999, 100, 35_000L, 190, 9) // Pass 26: 35s still owner-locked
+                && UpSmCombatHelper.IsLootOwnerAccessibleForItem(999, 100, 46_000L, 190, 9) // other player's gold unlocks >= 45s
+                && UpSmCombatHelper.IsLootOwnerAccessibleForItem(100, 100, 0L, 20, 12)
+                && UpSmCombatHelper.ComputeLootPickY(344, 360) == (360, true) // slight ground offset snaps cleanly
+                && UpSmCombatHelper.ComputeLootPickY(340, 360) == (340, false); // 1-tile step preserved!
+            // Pass 23: TryPlanTeleportStep caps mid-air upward climb to AirGlideStepPx (30px)!
+            bool airCapOk = Mod.Core.GameOps.TryPlanTeleportStep(
+                612, 360, 612, 168, 108, 1200, 500, false, false, 0, 0, null, null, false,
+                out int airNx, out int airNy, out bool airArrived)
+                && !airArrived && airNx == 612 && (360 - airNy) <= Mod.Core.GameOps.AirGlideStepPx;
+            pass23Ok &= airCapOk
+                && UpSmDailyDb.ComputeDailyPvpStandX(1200) == 220
+                && UpSmDailyDb.ClampDailyPvpAttackX(60, 1200) == 130
+                && UpSmDailyDb.ClampDailyPvpAttackX(1180, 1200) == 1070;
+            // Pass 25: Flying stand ±20px beside mob (never dx=0), flipSide resync, AutoTuner 220ms cap, and 30px chasm-escape clamp!
+            int[] pitTypes = new int[40 * 24];
+            for (int y = 18; y < 24; y++) for (int x = 0; x < 40; x++) pitTypes[y * 40 + x] = TileMap.T_SOLIDGROUND;
+            bool pitOk = Mod.Core.GameOps.TryPlanTeleportStep(
+                    587, 520, 516, 144, 30, 958, 574, false, false, 40, 24, pitTypes, (_, _) => 432, false,
+                    out int pnx, out int pny, out _)
+                && pnx == 587 && pny < 520 && (520 - pny) <= 30
+                && Mod.Core.TilePathfinder.TryComputeNextHop(40, 24, pitTypes, 587, 360, 516, 144, 30, out int bnx, out int bny, out _)
+                && System.Math.Abs(bnx - 587) <= 30 && System.Math.Abs(bny - 360) <= 30;
+            bool pass25Ok = UpSmCombatHelper.ComputeFlyingStandX(500, 612, 1200) == 592
+                && UpSmCombatHelper.ComputeFlyingStandX(700, 612, 1200) == 632
+                && UpSmCombatHelper.ComputeFlyingStandX(612, 612, 1200) == 592
+                && UpSmCombatHelper.ComputeFlyingStandX(592, 612, 1200, flipSide: true) == 632
+                && UpSmAutoTuner.MaxExtraMarginMs == 220L
+                && pitOk
+                && UpSmShopGear.ShouldSkipEmptyShopTripPure(false, 1_076L, false)
+                && !UpSmShopGear.ShouldSkipEmptyShopTripPure(false, 3_000L, false)
+                && !UpSmShopGear.ShouldSkipEmptyShopTripPure(false, 0L, true)
+                && !UpSmShopGear.ShouldSkipEmptyShopTripPure(true, 1_000L, false);
+
+            check("Hoi quy v263: TDLT + AIMD + Bua + Bo Mong + Tao Bang + Skill 3 + Hoc Skill Su Phu + Namek Buff Team + MapGate + ZeroConflictZone + BagView + ShopGear + AuditFix + ChallengeNV16 + Pass14 + Pass23 + Pass25",
+                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && ecoLiteCleanOk && tunerOk && charmOk && charmStateOk && dailyOk && payPayGateOk && skillPickOk && zoneOk && cdFastOk && skill3Ok && groupDropOk && homePeaOk && clanBeanOk && nv14CombatOk && mapGateOk && skillLearnOk && nmTeamHealOk && zeroConflictZoneOk && bagViewOk && shopGearOk && map44FixOk && auditFixOk && challengeOk && zoneDeathLockOk && pass14Ok && pass23Ok && pass25Ok);
         }
     }
 }

@@ -25,6 +25,7 @@ pub struct ClanCoordinator {
     leader_err_sent: bool,
     leader_last_accept_ms: i64,
     leader_accepted_until_ms: HashMap<i32, i64>,
+    leader_logged_msg_ids: HashSet<i32>,
 
     clone_last_ready_ms: i64,
     clone_req_sent: bool,
@@ -236,12 +237,21 @@ impl ClanCoordinator {
             );
         }
 
+        for req in &st.clan_join_requests {
+            if self.leader_logged_msg_ids.len() < 64 && self.leader_logged_msg_ids.insert(req.id) {
+                events.push(BotEvent::QuestInfo(format!(
+                    "ClanMsg type=2 id={} name='{}' allowed={}",
+                    req.id,
+                    req.player_name,
+                    self.is_char_allowed(&req.player_name)
+                )));
+            }
+        }
         if self.leader_last_accept_ms == 0 || now_ms - self.leader_last_accept_ms >= 5_200 {
-            if let Some(pos) = st.clan_join_requests.iter().position(|r| {
+            if let Some(req) = st.clan_join_requests.iter().find(|r| {
                 let cooling = self.leader_accepted_until_ms.get(&r.id).copied().unwrap_or(0) > now_ms;
                 !cooling && self.is_char_allowed(&r.player_name)
-            }) {
-                let req = st.clan_join_requests.remove(pos);
+            }).cloned() {
                 if self.leader_accepted_until_ms.len() >= 512 {
                     self.leader_accepted_until_ms.clear();
                 }
@@ -271,8 +281,12 @@ impl ClanCoordinator {
             format!("{} clone", self.leader_allowed_chars.len())
         };
         format!(
-            "Chủ bang [{}] ({}/{}) — Trực duyệt ({})",
-            st.clan_name, st.clan_curr_member, st.clan_max_member, scope
+            "Chủ bang [{}] ({}/{}, đơn={}) — Trực duyệt ({})",
+            st.clan_name,
+            st.clan_curr_member,
+            st.clan_max_member,
+            st.clan_join_requests.len(),
+            scope
         )
     }
 
@@ -456,9 +470,14 @@ mod tests {
         assert_eq!(out[0].data, vec![0, 0, 0x23, 0x2a, 0]); // 9002 big-endian + action=0 (ACCEPT)
         assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, v) if k == "clan_leader_info" && v == "777|BangVip|2|10|LeaderX|0")));
         assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, v) if k == "clan_leader_accepted" && v == "clonea (331,7 k)|56|777|BangVip")));
-        // Stranger request remains untouched
-        assert_eq!(st.clan_join_requests.len(), 1);
-        assert_eq!(st.clan_join_requests[0].id, 9001);
+        // Non-destructive queue (1-1 C# UpSmClanCoordinator): request stays under 15s TTL for retry if server cooldown dropped first -49
+        assert_eq!(st.clan_join_requests.len(), 2);
+        out.clear();
+        evs.clear();
+        let wait_st = cc.tick_leader(&mut st, 8_000, &mut out, &mut evs);
+        assert!(out.is_empty() && wait_st.contains("đơn=2"), "must respect 15s TTL before retrying: {wait_st}");
+        let retry_st = cc.tick_leader(&mut st, 18_000, &mut out, &mut evs);
+        assert!(retry_st.contains("clonea") && out.len() == 1 && out[0].cmd == -49, "must retry join_clan after 15s TTL");
     }
 
     #[test]

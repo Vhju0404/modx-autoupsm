@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::bot::loot_pick::LootPickState;
 use crate::bot::profile::{is_clan_quest_reached, is_karin_quest_reached, is_milestone_task_reached, FarmProfile};
 use crate::bot::quest_boss::find_tau_pay_pay;
 use crate::bot::quest_catalog::*;
@@ -66,9 +67,6 @@ pub struct QuestEngine {
     pub sao_bang_flip_ms: i64,
     pub last_step_sig: String,
     pub step_entered_ms: i64,
-    pub unpickable_until: HashMap<i16, i64>,
-    pub last_pick_item_id: i16,
-    pub last_pick_tries: u32,
     pub friend_tried_until: HashMap<i32, i64>,
     pub last_equip_ms: i64,
     pub last_boss_bean_ms: i64,
@@ -180,10 +178,7 @@ impl QuestEngine {
             return !is_karin_quest_reached(cur, 10, &sub, &main);
         }
         if task_ov == 12 {
-            if !is_clan_quest_reached(cur, 12, &sub, &main) {
-                return true;
-            }
-            return prof.auto_join_clan && !prof.target_clan_name.trim().is_empty() && !st.has_clan();
+            return !is_clan_quest_reached(cur, 12, &sub, &main);
         }
         !is_milestone_task_reached(cur, task_ov, &sub, &main)
     }
@@ -205,10 +200,7 @@ impl QuestEngine {
             return !is_karin_quest_reached(cur, prof.effective_target_task_id(), &sub, &main);
         }
         if prof.milestone_mode == "moc_2_clan" {
-            if !is_clan_quest_reached(cur, prof.effective_target_task_id(), &sub, &main) {
-                return true;
-            }
-            return prof.auto_join_clan && !prof.target_clan_name.trim().is_empty() && !st.has_clan();
+            return !is_clan_quest_reached(cur, prof.effective_target_task_id(), &sub, &main);
         }
         if !prof.do_main_quest {
             return false;
@@ -217,7 +209,57 @@ impl QuestEngine {
         eff > 0 && !is_milestone_task_reached(cur, eff, &sub, &main)
     }
 
+    /// Hard Priority Rule (Law 14): returns `true` when an actual non-grind Main Quest step is active
+    /// (tutorial, mob kills, quest drops, NPC turn-ins, Karin/PayPay, NV#16 Challenge),
+    /// so optional side features (shop_gear, skill_learn, daily, charm, tdlt, non-full sell) never hijack the wheel.
+    pub fn is_active_main_quest_step(
+        &self,
+        st: &SessionState,
+        prof: &FarmProfile,
+        surv: &SurvivalEngine,
+        task_ov: i32,
+        hold_quest_for_group: bool,
+    ) -> bool {
+        if hold_quest_for_group {
+            return false;
+        }
+        if st.is_training_map() || st.task.task_id <= 2 || self.was_fighting_quest_boss {
+            return true;
+        }
+        let sub_low = st.task.current_sub_name().to_lowercase();
+        let sub_fold = fold_vi(&sub_low);
+        if crate::bot::challenge::is_challenge_quest_step(st.task.task_id, st.task.index, &sub_fold) {
+            return true;
+        }
+        if !self.should_run_quest_now_with_override(st, prof, task_ov) {
+            return false;
+        }
+        if surv.boss_power_gate > 0 && st.power < surv.boss_power_gate {
+            return false;
+        }
+        let task_map_id = st.task.current_map_id();
+        let task_npc_id = st.task.current_npc_id();
+        let is_report = task_npc_id >= 0
+            || ["xinphep", "baocao", "noichuyen"].iter().any(|k| sub_fold.contains(k));
+        let is_clan_step = !is_report && (sub_fold.contains("banghoi") || sub_fold.contains("gianhapbang"));
+        if is_clan_step && !st.has_clan() && prof.profile_clan_mode.starts_with("auto_create_") {
+            return false;
+        }
+        let req_pow = extract_power_requirement(&sub_low);
+        if (req_pow > 0 && st.power < req_pow) || (task_map_id == -3 && req_pow <= 0) {
+            return false;
+        }
+        let is_boss_battle = (task_map_id == 46
+            || ["thanmeo", "karin", "pay"].iter().any(|k| sub_fold.contains(k)))
+            && ["thachdau", "tapluyen", "danhbai", "tieudiet"].iter().any(|k| sub_fold.contains(k));
+        if is_boss_battle && st.power < 95_000 && st.task.task_id >= 8 {
+            return false;
+        }
+        true
+    }
+
     /// Returns `(handled, want_quest_combat, status_label, want_switch_zone)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn run_quest_step(
         &mut self,
         st: &mut SessionState,
@@ -225,6 +267,7 @@ impl QuestEngine {
         world: &SharedWorld,
         surv: &mut SurvivalEngine,
         nav: &mut Navigator,
+        shared_loot: &mut LootPickState,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> (bool, bool, String, bool) {
@@ -363,7 +406,7 @@ impl QuestEngine {
         };
 
         if st.map_id != dst_map {
-            if st.map_id == 46
+            if matches!(st.map_id, 46 | 1)
                 && dst_map == 47
                 && (sub_fold.contains("pay") || ((8..=11).contains(&st.task.task_id) && !sub_fold.contains("thanmeo")))
             {
@@ -377,22 +420,21 @@ impl QuestEngine {
 
         nav.cancel();
 
-        if let Some(q_item) = self.find_quest_ground_item(st, world, &sub_fold, task_npc_id, now_ms) {
-            let q_floor_y = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, q_item.x, q_item.y))
-                .unwrap_or(q_item.y);
-            if (st.cx - q_item.x).abs() > 18 || (st.cy - q_floor_y).abs() > 24 {
-                let _ = move_toward(st, q_item.x, q_floor_y, 120, true, now_ms, &mut self.last_move_ms, out);
-            }
-            let in_pick_range = (st.cx - q_item.x).abs() <= 44
-                && ((st.cy - q_item.y).abs() <= 64 || (st.cy - q_floor_y).abs() <= 44);
-            if in_pick_range && now_ms - self.last_action_ms >= 450 {
-                self.last_action_ms = now_ms;
-                self.track_pick_attempt(q_item.item_map_id, now_ms);
-                out.push(tx::pick_item(q_item.item_map_id));
-            }
+        if let Some(q_item) = self.find_quest_ground_item(st, world, shared_loot, &sub_fold, task_npc_id, now_ms) {
+            let tdlt_active = SurvivalEngine::is_tdlt_active(st, now_ms);
+            let _ = shared_loot.step_pick_item(
+                st,
+                &q_item,
+                now_ms,
+                tdlt_active,
+                false,
+                96,
+                420,
+                500,
+                6,
+                20_000,
+                out,
+            );
             return (true, false, format!("Nhặt vật phẩm NV #{}", q_item.template_id), false);
         }
 
@@ -416,9 +458,8 @@ impl QuestEngine {
                         return (true, false, format!("Sang map {} tìm {}", hm, self.preferred_mob_keyword), false);
                     }
                 }
-                if on_map >= 8500 {
-                    self.strict_preferred_mob = false;
-                }
+                // Rule 14: NEVER disable strict_preferred_mob on a known mob-specific quest!
+                // Wait for respawn or switch zone; never farm trash mobs.
             }
             return (true, true, format!("Làm {}", task_title(st)), false);
         }

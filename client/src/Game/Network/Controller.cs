@@ -3257,6 +3257,7 @@ public class Controller : IMessageHandler
 					{
 						continue;
 					}
+					ModKit.ModHost.NotifyPickOk();
 					itemMap4.setPoint(Char.myCharz().cx, Char.myCharz().cy - 10);
 					string text7 = msg.reader().readUTF();
 					num = 0;

@@ -50,18 +50,25 @@ namespace Mod.UpSm
         private long lastSkillSwitchAtMs;
         private long lastCombatAttackAtMs;
         private long botOpenedZonePanelUntilMs;
+        private int zoneReqAttempts;
         private readonly List<(int x, int y)> clusterScratch = new List<(int x, int y)>(16);
         private readonly Queue<long> hitTimestamps = new Queue<long>(128);
         private readonly UpSmHitWatchdog hitWatchdog = new UpSmHitWatchdog();
         private readonly UpSmAutoTuner autoTuner = new UpSmAutoTuner();
+        private readonly UpSmLootPick lootPick = new UpSmLootPick();
         private long lastHitConfirmAtMs;
         private int lastAttackedMobId = -1;
         private long lastAttackedMobHp = -1;
         private int sameMobMissCount;
-        private readonly Dictionary<int, long> lagLootSkipUntil = new Dictionary<int, long>(32);
-        private readonly Dictionary<int, long> lootFirstSeenAtMs = new Dictionary<int, long>(64);
-        private readonly Dictionary<int, long> lootLastTryAtMs = new Dictionary<int, long>(64);
-        private readonly Dictionary<int, int> lootTryCount = new Dictionary<int, int>(64);
+        private long mapEnteredAtMs;
+        private long emptyMobSinceMs;
+        private bool emptyMobResyncSent;
+        private long lastAirMoveAtMs;
+        private int lastAirX = int.MinValue;
+        private int lastAirY = int.MinValue;
+        private int hoverDir = UpSmCombatHelper.HoverKeepPx;
+        private long lastQuestProgSig;
+        private long lastQuestProgAtMs;
 
         /// <summary>Ngưỡng an toàn 55% sức đánh để chỉ hạ xuống đấm cơ bản khi chắc chắn kết liễu, tránh đánh hụt để quái còn 1 máu.</summary>
         public static long EstimateConservativeHitDamage(long charDamFull, int skillDamagePct)
@@ -110,6 +117,10 @@ namespace Mod.UpSm
         public string TargetMobName { get; private set; } = "";
         public string ActiveSkillName { get; private set; } = "";
         public int TotalHits => totalHits;
+        public int PickTxCount => lootPick.PickTxCount;
+        public int MobBlacklistCount => hitWatchdog.BlacklistCount;
+        public bool HasPendingForceStoreOrSell => pendingForceStore || pendingForceSell;
+        public UpSmLootPick SharedLoot => lootPick;
         public bool HasPendingZoneSwitch => pendingManualZone != int.MinValue;
         public bool ConsumeBotZonePanelClose(long nowMs)
         {
@@ -148,8 +159,11 @@ namespace Mod.UpSm
         {
             if (me == null) return;
             if (lastExpAtMs == 0) { lastExpAtMs = nowMs; lastPowerObserved = me.cPower; lastTnObserved = me.cTiemNang; return; }
-            if (me.cPower > lastPowerObserved || me.cTiemNang > lastTnObserved)
+            // Chỉ SM thật mới reset watchdog NoExp (chặn TĐLT cộng TN thụ động làm treo khu ma hàng giờ!)
+            bool realGain = me.cPower > lastPowerObserved || (me.cPower >= 40_000_000_000L && me.cTiemNang > lastTnObserved);
+            if (realGain)
             { lastExpAtMs = nowMs; lastHitConfirmAtMs = nowMs; lastPowerObserved = me.cPower; lastTnObserved = me.cTiemNang; }
+            else if (me.cTiemNang < lastTnObserved) lastTnObserved = me.cTiemNang;
         }
 
         /// <summary>
@@ -163,7 +177,12 @@ namespace Mod.UpSm
             return !UpSmCombatHelper.IsSafeTownOrNpcMap(mapId);
         }
 
-        public void ClearStaleAutoZoneOnMapChange() { if (pendingManualZone == -1) pendingManualZone = int.MinValue; }
+        public void ClearStaleAutoZoneOnMapChange(long enteredAtMs = 0)
+        {
+            if (enteredAtMs > 0) mapEnteredAtMs = enteredAtMs;
+            if (pendingManualZone == -1) pendingManualZone = int.MinValue;
+            emptyMobSinceMs = 0; emptyMobResyncSent = false;
+        }
 
         public static bool ShouldRestartHomeStuckPure(int taskId, int mapId, int homeMapId, int noExpSec, int configuredRestartSec)
             => taskId >= 1 && mapId == homeMapId && configuredRestartSec > 30 && noExpSec >= System.Math.Max(120, configuredRestartSec);
@@ -175,7 +194,7 @@ namespace Mod.UpSm
             int tid = UpSmQuest.GetCurrentTaskId(me);
             if (!ShouldRunZoneWatchdog(tid, TileMap.mapID, me.cgender + 21, TileMap.isTrainingMap())) return false;
 
-            bool pinned = zoneMode == "fixed" && fixedZoneId >= 0 && (groupZonePinned || !groupFarmEnabled);
+            bool pinned = groupFarmEnabled && zoneMode == "fixed" && fixedZoneId >= 0 && groupZonePinned;
             bool blacklisted = !pinned && surv != null && surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs);
             if (pendingManualZone == int.MinValue && !blacklisted) return false;
             return ExecuteZoneSwitchStep(me, prof, surv, zoneMode, fixedZoneId, forcedSwitch: true, nowMs, setStatus, groupFarmEnabled, groupZonePinned: groupZonePinned);
@@ -183,18 +202,19 @@ namespace Mod.UpSm
 
         public bool HandleZoneManagement(Char me, UpSmProfile prof, UpSmSurvival surv,
             string zoneMode, int fixedZoneId, long nowMs, Action<string, string> setStatus, Win32Host host, UpSmBridge bridge,
-            bool groupFarmEnabled = false, bool groupZonePinned = false)
+            bool groupFarmEnabled = false, bool groupZonePinned = false, long mapEnteredAtMs = 0L, bool inQuestCombat = false)
         {
             if (me == null || prof == null || GameScr.instance?.mobCapcha != null) return false;
             int tid = UpSmQuest.GetCurrentTaskId(me);
             if (!ShouldRunZoneWatchdog(tid, TileMap.mapID, me.cgender + 21, TileMap.isTrainingMap())) return false;
 
-            // Watchdog không nhảy Tiềm năng -> restart mềm sau NoExpRestartSec (áp dụng cả NV#1.0 Mộc nhân sau KYC 18+)
+            // Watchdog không nhảy Tiềm năng -> restart mềm sau NoExpRestartSec (có grace 45s sau khi vừa chuyển map xuyên hành tinh)
             int noExpSec = GetLastExpSec(nowMs);
+            bool mapGraceReady = mapEnteredAtMs <= 0L || (nowMs - mapEnteredAtMs) >= 45_000L;
             int effectiveRestartSec = tid == 1 && prof.NoExpRestartSec > 30
                 ? System.Math.Min(90, prof.NoExpRestartSec)
                 : prof.NoExpRestartSec;
-            if (effectiveRestartSec > 30 && noExpSec >= effectiveRestartSec)
+            if (effectiveRestartSec > 30 && noExpSec >= effectiveRestartSec && mapGraceReady)
             {
                 bridge?.SendEvent("stuck", $"Không nhảy TN {noExpSec}s tại map {TileMap.mapID} K{TileMap.zoneID} -> thoát tab mở lại");
                 host?.RequestQuit();
@@ -203,30 +223,43 @@ namespace Mod.UpSm
 
             if (tid < 2 && pendingManualZone == int.MinValue) return false;
 
-            bool pinned = zoneMode == "fixed" && fixedZoneId >= 0 && (groupZonePinned || !groupFarmEnabled);
+            int curOthers = CountOtherPlayers(me);
+            bool questStallSwitch = false;
+            if (inQuestCombat)
+            {
+                long qSig = ((long)(TileMap.mapID & 0xFFFF) << 40) | ((long)(TileMap.zoneID & 0xFF) << 32)
+                    | ((long)(tid & 0xFF) << 24) | ((long)(UpSmQuest.GetCurrentTaskIndex(me) & 0xFF) << 16)
+                    | ((long)((me.taskMaint?.count ?? 0) & 0xFFFF));
+                if (qSig != lastQuestProgSig || lastQuestProgAtMs <= 0L) { lastQuestProgSig = qSig; lastQuestProgAtMs = nowMs; }
+                questStallSwitch = UpSmCombatHelper.ShouldSwitchZoneForQuestKillStall(groupFarmEnabled, zoneMode, true, curOthers, nowMs - lastQuestProgAtMs);
+            }
+            else lastQuestProgAtMs = 0L;
+
+            bool pinned = groupFarmEnabled && zoneMode == "fixed" && fixedZoneId >= 0 && groupZonePinned;
             bool noExpSwitch = !groupFarmEnabled && zoneMode != "fixed" && prof.NoExpSwitchSec > 10 && noExpSec >= prof.NoExpSwitchSec;
             bool forcedSwitch = pendingManualZone != int.MinValue
                 || (!pinned && surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs))
-                || (zoneMode == "fixed" && fixedZoneId >= 0 && TileMap.zoneID != fixedZoneId)
-                || noExpSwitch;
-            bool crowded = !groupFarmEnabled && zoneMode != "fixed" && UpSmCombatHelper.ShouldCrowdSwitchZone(prof.MaxPlayersInZone, CountOtherPlayers(me));
+                || (zoneMode == "fixed" && fixedZoneId >= 0 && TileMap.zoneID != fixedZoneId && !surv.IsZoneBlacklisted(TileMap.mapID, fixedZoneId, nowMs))
+                || noExpSwitch || questStallSwitch;
+            bool crowded = !groupFarmEnabled && zoneMode != "fixed" && UpSmCombatHelper.ShouldCrowdSwitchZone(prof.MaxPlayersInZone, curOthers);
 
             if (!forcedSwitch && !crowded) return false;
-            return ExecuteZoneSwitchStep(me, prof, surv, zoneMode, fixedZoneId, forcedSwitch, nowMs, setStatus, groupFarmEnabled, blacklistOnSuccess: noExpSwitch, groupZonePinned: groupZonePinned);
+            return ExecuteZoneSwitchStep(me, prof, surv, zoneMode, fixedZoneId, forcedSwitch, nowMs, setStatus, groupFarmEnabled, blacklistOnSuccess: noExpSwitch || questStallSwitch, groupZonePinned: groupZonePinned);
         }
 
         private bool ExecuteZoneSwitchStep(Char me, UpSmProfile prof, UpSmSurvival surv, string zoneMode, int fixedZoneId, bool forcedSwitch, long nowMs, Action<string, string> setStatus, bool groupFarmEnabled = false, bool blacklistOnSuccess = false, bool groupZonePinned = false)
         {
-            bool pinned = zoneMode == "fixed" && fixedZoneId >= 0 && (groupZonePinned || !groupFarmEnabled);
+            bool pinned = groupFarmEnabled && zoneMode == "fixed" && fixedZoneId >= 0 && groupZonePinned;
+            bool curBlacklisted = !pinned && surv != null && surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs);
             if (pendingManualZone >= 0 && pendingManualZone == TileMap.zoneID)
             {
                 pendingManualZone = int.MinValue;
-                if (pinned || surv == null || !surv.IsZoneBlacklisted(TileMap.mapID, TileMap.zoneID, nowMs)) return false;
+                if (!curBlacklisted) return false;
             }
-            if (nowMs - lastZoneSwitchMs < 4000L) return false;
+            if ((mapEnteredAtMs > 0 && nowMs - mapEnteredAtMs < 1800L) || nowMs - lastZoneSwitchMs < 4000L) return false;
 
-            // Khi đang Up cùng nhau / Khu cố định: LUÔN nhảy thẳng vào đúng fixedZoneId, tuyệt đối không gọi tìm khu vắng (PickSafeBestZone)!
-            if (zoneMode == "fixed" && fixedZoneId >= 0)
+            // Khi đang Up cùng nhau / Khu cố định: nhảy vào đúng fixedZoneId (chỉ trừ khi khu đó đang bị khóa Boss Broly ở chế độ solo)
+            if (zoneMode == "fixed" && fixedZoneId >= 0 && !curBlacklisted && (surv == null || !surv.IsZoneBlacklisted(TileMap.mapID, fixedZoneId, nowMs)))
             {
                 if (TileMap.zoneID == fixedZoneId)
                 {
@@ -258,14 +291,34 @@ namespace Mod.UpSm
 
             if (nowMs - ModHost.LastZoneListAt > 5000L)
             {
+                if (zoneReqAttempts >= 2 && nowMs - lastZoneReqMs >= 2500L)
+                {
+                    zoneReqAttempts = 0;
+                    pendingManualZone = int.MinValue;
+                    if (forcedSwitch)
+                    {
+                        int nextZ = UpSmCombatHelper.PickFallbackUnblacklistedZone(TileMap.zoneID, z => surv != null && surv.IsZoneBlacklisted(TileMap.mapID, z, nowMs));
+                        if (GameOps.ChangeZone(nextZ))
+                        {
+                            lastZoneSwitchMs = nowMs;
+                            ResetNoExpTimer(nowMs);
+                            setStatus?.Invoke("ZONE", $"Chuyển thẳng sang khu K{nextZ}");
+                            return true;
+                        }
+                    }
+                    lastZoneSwitchMs = nowMs + 56_000L;
+                    return false;
+                }
                 if (nowMs - lastZoneReqMs >= 2500L && GameOps.RequestZoneList())
                 {
                     lastZoneReqMs = nowMs;
+                    zoneReqAttempts++;
                     botOpenedZonePanelUntilMs = nowMs + 6000L;
                 }
                 setStatus?.Invoke("ZONE", "Đang tải danh sách khu...");
                 return true;
             }
+            zoneReqAttempts = 0;
 
             int curOthers = CountOtherPlayers(me);
             int bestZone = PickSafeBestZone(prof.MaxPlayersInZone, curOthers, forcedSwitch, surv, nowMs);
@@ -278,10 +331,11 @@ namespace Mod.UpSm
                     surv?.MarkBossZone(TileMap.mapID, TileMap.zoneID, nowMs + 90_000L);
                 lastZoneSwitchMs = nowMs;
                 ResetNoExpTimer(nowMs);
+                lastQuestProgAtMs = nowMs;
                 setStatus?.Invoke("ZONE", $"Đổi sang khu vắng K{bestZone}");
                 return true;
             }
-            if (!forcedSwitch) lastZoneSwitchMs = nowMs + 8000L;
+            if (!forcedSwitch) lastZoneSwitchMs = nowMs + 56_000L;
             return false;
         }
 
@@ -299,10 +353,12 @@ namespace Mod.UpSm
                 lastSelectedSkillId = -1;
                 lastAttackedMobId = -1;
                 sameMobMissCount = 0;
-                lagLootSkipUntil.Clear();
-                lootFirstSeenAtMs.Clear();
-                lootLastTryAtMs.Clear();
-                lootTryCount.Clear();
+                emptyMobSinceMs = 0;
+                emptyMobResyncSent = false;
+                lastAirMoveAtMs = 0;
+                lastAirX = int.MinValue;
+                lastAirY = int.MinValue;
+                lootPick.Clear();
                 autoTuner.OnZoneChange();
             }
             hitWatchdog.SyncLocation(TileMap.mapID, TileMap.zoneID);
@@ -329,10 +385,14 @@ namespace Mod.UpSm
             if (UpSmCombatHelper.TryCastSelectedComboBuff(me, prof, mSystem.currentTimeMillis(), nowMs)) return;
             Mob target = PickTargetMob(me, quest, nowMs, forcedMobTemplateId, tdltActive && prof.TeleToMobTDLT);
 
-            // Nhặt đồ / vàng / ngọc rồng song song (không có Bùa Thu Hút phải blink/áp sát <=42px rồi mới gửi pickItem)
+            // 1 bộ nhặt đồ duy nhất 2-tick: cấm tuyệt đối gộp charMove + pickItem + attack trong 1 tick (kể cả khi có TĐLT!)
             bool hasMobNear = target != null && System.Math.Abs(me.cx - (target.xFirst > 0 ? target.xFirst : target.x)) <= 120;
-            if (TryPickLootItem(me, prof, nowMs, tdltActive, hasThuHut, hasMobNear, out bool movedForLoot) && movedForLoot && !tdltActive)
+            LootStepResult lootRes = lootPick.TickCombatLoot(me, prof, nowMs, tdltActive, hasThuHut, hasMobNear);
+            if (UpSmLootPick.IsBusy(lootRes))
+            {
+                setStatus?.Invoke("FARM", customLabel ?? (lootRes == LootStepResult.Moved ? "Áp sát nhặt vật phẩm..." : "Nhặt vật phẩm..."));
                 return;
+            }
 
             if (target == null)
             {
@@ -340,9 +400,24 @@ namespace Mod.UpSm
                 lockedMobId = -1;
                 sameMobMissCount = 0;
                 TargetMobName = "";
+                bool noFilter = forcedMobTemplateId < 0 && (quest.PreferredMobTemplateIds == null || quest.PreferredMobTemplateIds.Length == 0) && string.IsNullOrEmpty(quest.PreferredMobKeyword);
+                if (noFilter && GameScr.vMob != null && GameScr.vMob.size() > 0)
+                {
+                    if (emptyMobSinceMs == 0) emptyMobSinceMs = nowMs;
+                    long emptyMs = nowMs - emptyMobSinceMs;
+                    if (emptyMs >= 22_000L && !emptyMobResyncSent) { emptyMobResyncSent = true; Service.gI().finishLoadMap(); }
+                    else if (emptyMs >= 38_000L && nowMs - lastZoneSwitchMs >= 10_000L)
+                    {
+                        emptyMobSinceMs = nowMs; emptyMobResyncSent = false;
+                        int bz = (System.Math.Max(0, TileMap.zoneID) + 1) % 15;
+                        if (GameOps.ChangeZone(bz)) { lastZoneSwitchMs = nowMs; setStatus?.Invoke("ZONE", $"Resync khu K{bz} (quái kẹt không hồi sinh)..."); return; }
+                    }
+                }
                 setStatus?.Invoke("FARM", customLabel ?? "Chờ quái hồi sinh...");
                 return;
             }
+            emptyMobSinceMs = 0;
+            emptyMobResyncSent = false;
             lockedMobId = target.mobId;
             me.mobFocus = target;
 
@@ -370,17 +445,33 @@ namespace Mod.UpSm
             int dy = System.Math.Abs(me.cy - anchorY);
 
             bool isFly = UpSmCombatHelper.IsFlyMob(target);
-            bool tdltStandStill = CanTdltStandStill(tdltActive, prof.TeleToMobTDLT,
-                target.templateId, hitWatchdog.WhiffHits, dx, dy, rangeX, rangeY);
+            int effRangeY = UpSmCombatHelper.ComputeEffectiveVerticalRange(rangeY, isFly);
+            bool tdltStandStill = UpSmCombatHelper.CanTdltStandStillForMob(tdltActive, prof.TeleToMobTDLT,
+                target.templateId, isFly, hitWatchdog.WhiffHits, dx, dy, rangeX, rangeY);
 
-            // Chống kẹt quái ma: chỉ bỏ khi thực sự đứng sát <=48px + >=8 đòn liền không ACK + quá 3.5s (không xóa sống quái bay/xa khi TĐLT đứng im!)
+            // Server-Authoritative State (Luật 14): CẤM gán `target.isDie = true / status = 0` ngoài Controller.cs!
+            // Hụt đòn -> resync về tọa độ thật (target.x, target.y), quá 8 đòn -> blacklist tạm trong HitWatchdog + đổi khu.
             bool sameMob = lastAttackedMobId == target.mobId;
             if (!sameMob || (lastCombatAttackAtMs > 0 && lastHitConfirmAtMs >= lastCombatAttackAtMs))
                 sameMobMissCount = 0;
-            if (sameMob && sameMobMissCount >= 8 && nowMs - lastHitConfirmAtMs >= 3500L && dx <= 48 && dy <= 48)
+            if (sameMob && sameMobMissCount == 5 && nowMs - lastHitConfirmAtMs >= 2500L)
             {
-                target.isDie = true;
-                target.status = 0;
+                int rStandX = isFly ? UpSmCombatHelper.ComputeFlyingStandX(me.cx, target.x, TileMap.pxw, flipSide: true) : target.x;
+                int rFloorY = GameOps.FindFloorY(rStandX, target.y);
+                int rStandY = UpSmCombatHelper.ComputeCombatStandY(target.y, rFloorY, isFly);
+                bool rSnap = !isFly && rStandY == rFloorY;
+                if (readySkill != null) { lastSelectedSkillId = -1; GameOps.SelectSkillDirect(readySkill, nowMs, force: true); }
+                if (tdltActive && !GameOps.IsTdltBlinkPaused(nowMs))
+                    GameOps.InstantBlinkTo(rStandX, rStandY, snapFloor: rSnap);
+                else
+                    GameOps.MoveToward(rStandX, rStandY, rSnap ? 96 : GameOps.AirGlideStepPx, snapFloor: rSnap, exact: true);
+                sameMobMissCount = 6;
+                setStatus?.Invoke("FARM", customLabel ?? $"Đồng bộ vị trí {TargetMobName}");
+                return;
+            }
+            if (sameMob && sameMobMissCount >= 8 && nowMs - lastHitConfirmAtMs >= 4000L)
+            {
+                hitWatchdog.BlacklistMob(target.mobId, nowMs, 12_000L);
                 autoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
                 autoTuner.ResetMissStreak();
                 lockedMobId = -1;
@@ -388,10 +479,11 @@ namespace Mod.UpSm
                 sameMobMissCount = 0;
                 if (PickTargetMob(me, quest, nowMs, forcedMobTemplateId, tdltActive && !GameOps.IsTdltBlinkPaused(nowMs)) == null && pendingManualZone == int.MinValue)
                     pendingManualZone = -1;
+                setStatus?.Invoke("FARM", customLabel ?? $"Tạm né {TargetMobName} (đợi resync/đổi khu)");
                 return;
             }
 
-            if (!tdltStandStill && (dx > rangeX || dy > rangeY))
+            if (!tdltStandStill && (dx > rangeX || dy > effRangeY))
             {
                 bool tdltBlink = tdltActive && !GameOps.IsTdltBlinkPaused(nowMs);
                 if (tdltBlink && (readySkill == null || nowMs - lastCombatAttackAtMs < 290L))
@@ -399,16 +491,31 @@ namespace Mod.UpSm
                     setStatus?.Invoke("FARM", customLabel ?? $"Đánh {TargetMobName} ({target.hp} HP)");
                     return;
                 }
-                int standX = ((tdltBlink && hitWatchdog.WhiffHits >= 1) || isFly)
-                    ? anchorX
-                    : ComputeClusterStandXForMob(target, anchorX, anchorY, rangeX, rangeY, quest, nowMs);
+                int standX = isFly
+                    ? UpSmCombatHelper.ComputeFlyingStandX(me.cx, anchorX, TileMap.pxw)
+                    : (tdltBlink && hitWatchdog.WhiffHits >= 1
+                        ? anchorX
+                        : ComputeClusterStandXForMob(target, anchorX, anchorY, rangeX, rangeY, quest, nowMs));
                 int floorY = GameOps.FindFloorY(standX, anchorY);
                 int standY = UpSmCombatHelper.ComputeCombatStandY(anchorY, floorY, isFly);
                 bool snapFloor = !isFly && standY == floorY;
                 if (tdltBlink)
+                {
                     GameOps.InstantBlinkTo(standX, standY, snapFloor: snapFloor);
+                }
+                else if (isFly)
+                {
+                    bool curAir = !TileMap.isInAirMap() && !TileMap.tileTypeAt(me.cx, me.cy, TileMap.T_TOP);
+                    int gfy = GameOps.FindFloorY(standX, me.cy);
+                    if (!curAir && System.Math.Abs(me.cx - standX) > 48 && gfy <= me.cy + 48)
+                        GameOps.MoveToward(standX, gfy, 72, snapFloor: true);
+                    else
+                        GameOps.MoveToward(standX, standY, GameOps.AirGlideStepPx, snapFloor: false, exact: true);
+                }
                 else
-                    GameOps.TeleportTo(standX, standY, snapFloor: snapFloor, maxHopPx: 108);
+                {
+                    GameOps.MoveToward(standX, standY, 96, snapFloor: snapFloor);
+                }
                 sameMobMissCount = 0;
 
                 if (UpSmCombatHelper.ShouldSuspendCombatPhysics(isFly, anchorY, floorY))
@@ -418,7 +525,7 @@ namespace Mod.UpSm
                 }
                 dx = System.Math.Abs(me.cx - anchorX);
                 dy = System.Math.Abs(me.cy - anchorY);
-                if (dx > rangeX || dy > rangeY)
+                if (dx > rangeX || dy > effRangeY)
                 {
                     autoTuner.ClearPendingPreserveConfirmed(lastHitConfirmAtMs);
                     setStatus?.Invoke("FARM", customLabel ?? $"Áp sát {TargetMobName}");
@@ -432,6 +539,27 @@ namespace Mod.UpSm
                 {
                     me.cvx = 0; me.cvy = 0; me.statusMe = 1;
                     GameOps.SuspendPhysicsFor(450L, nowMs);
+                }
+            }
+
+            // Chống TeaMobi RESET_POINT khi treo trên không > 3.5s (khớp ModTrain hoverKeep ±4px / 2.5s)
+            bool isAirborneNow = !TileMap.isInAirMap() && TileMap.pxh > 48
+                && !TileMap.tileTypeAt(me.cx, me.cy, TileMap.T_TOP)
+                && me.cy < GameOps.FindFloorY(me.cx, me.cy) - 12;
+            if (!isAirborneNow || me.cx != lastAirX || me.cy != lastAirY || lastAirMoveAtMs <= 0)
+            {
+                lastAirX = me.cx;
+                lastAirY = me.cy;
+                lastAirMoveAtMs = isAirborneNow ? nowMs : 0;
+            }
+            else if (UpSmCombatHelper.ShouldHoverKeepNudge(true, me.cx, me.cy, lastAirX, lastAirY, lastAirMoveAtMs, nowMs))
+            {
+                if (GameOps.AirHoverNudge(hoverDir, nowMs))
+                {
+                    hoverDir = -hoverDir;
+                    lastAirX = me.cx;
+                    lastAirY = me.cy;
+                    lastAirMoveAtMs = nowMs;
                 }
             }
 
@@ -472,7 +600,7 @@ namespace Mod.UpSm
                 long prevConf = autoTuner.ConfirmedHits;
                 long prevMiss = autoTuner.MissedHits;
                 autoTuner.OnAttackSent(nowMs, lastHitConfirmAtMs, effCd, soloZone, inWarmup);
-                bool inAttackRange = System.Math.Abs(me.cx - anchorX) <= rangeX && System.Math.Abs(me.cy - anchorY) <= rangeY;
+                bool inAttackRange = System.Math.Abs(me.cx - anchorX) <= rangeX && System.Math.Abs(me.cy - anchorY) <= effRangeY;
                 if (sameMob && lastCombatAttackAtMs > 0)
                 {
                     if (autoTuner.ConfirmedHits > prevConf) sameMobMissCount = 0;
@@ -490,19 +618,22 @@ namespace Mod.UpSm
                 {
                     lastSelectedSkillId = -1;
                     GameOps.SelectSkillDirect(readySkill, nowMs, force: true);
-                    int rFloorY = GameOps.FindFloorY(target.x, target.y);
+                    int rStandX = isFly ? UpSmCombatHelper.ComputeFlyingStandX(me.cx, target.x, TileMap.pxw, flipSide: true) : target.x;
+                    int rFloorY = GameOps.FindFloorY(rStandX, target.y);
                     int rStandY = UpSmCombatHelper.ComputeCombatStandY(target.y, rFloorY, isFly);
                     bool rSnap = !isFly && rStandY == rFloorY;
                     if (tdltActive && !GameOps.IsTdltBlinkPaused(nowMs))
-                        GameOps.InstantBlinkTo(target.x, rStandY, snapFloor: rSnap);
+                        GameOps.InstantBlinkTo(rStandX, rStandY, snapFloor: rSnap);
                     else
-                        GameOps.TeleportTo(target.x, rStandY, snapFloor: rSnap, maxHopPx: 96);
+                        GameOps.MoveToward(rStandX, rStandY, rSnap ? 96 : GameOps.AirGlideStepPx, snapFloor: rSnap, exact: true);
                 }
                 else if (wd == HitWatchdogAction.SwitchZone && pendingManualZone == int.MinValue)
                     pendingManualZone = -1;
             }
             string modeSuffix = tdltStandStill ? " · TĐLT Đứng im" : "";
-            setStatus?.Invoke("FARM", customLabel ?? $"Đánh {TargetMobName} ({target.hp} HP{modeSuffix})");
+            setStatus?.Invoke("FARM", customLabel != null
+                ? $"{customLabel} · {TargetMobName} ({target.hp}/{target.maxHp} HP)"
+                : $"Đánh {TargetMobName} ({target.hp} HP{modeSuffix})");
         }
 
         public static int ComputeApproachY(int targetY, int floorY, int rangeY)
@@ -542,8 +673,8 @@ namespace Mod.UpSm
             bool filter = forcedMobTemplateId < 0 && quest != null && (quest.PreferredMobTemplateIds != null || !string.IsNullOrEmpty(quest.PreferredMobKeyword));
             clusterScratch.Clear();
             var candidates = new List<Mob>(16);
-            Mob lockedCand = null, fallback = null;
-            int fbDist = int.MaxValue;
+            Mob lockedCand = null, fallback = null, superFallback = null;
+            int fbDist = int.MaxValue, sfDist = int.MaxValue;
             for (int i = 0; i < GameScr.vMob.size(); i++)
             {
                 Mob m = GameScr.vMob.elementAt(i) as Mob;
@@ -553,6 +684,11 @@ namespace Mod.UpSm
                 int mx = m.xFirst > 0 ? m.xFirst : m.x;
                 int my = m.yFirst > 0 ? m.yFirst : m.y;
                 int d = System.Math.Abs(me.cx - mx) + System.Math.Abs(me.cy - my);
+                if (UpSmCombatHelper.ShouldSkipSuperMob(m.levelBoss, me.cHPFull))
+                {
+                    if (d < sfDist) { sfDist = d; superFallback = m; }
+                    continue;
+                }
                 if (hitWatchdog.IsBlacklisted(m.mobId, nowMs))
                 {
                     if (d < fbDist) { fbDist = d; fallback = m; }
@@ -593,6 +729,7 @@ namespace Mod.UpSm
                 if (best != null) return best;
             }
             if (fallback != null) return fallback;
+            if (superFallback != null) return superFallback;
             if (forcedMobTemplateId < 0 && filter && !quest.StrictPreferredMob) return GameOps.FindNearestAliveMob();
             return null;
         }
@@ -603,63 +740,6 @@ namespace Mod.UpSm
             for (int i = 0; i < GameScr.vMob.size(); i++)
                 if (GameScr.vMob.elementAt(i) is Mob m && m.mobId == mobId) return m;
             return null;
-        }
-
-        private bool TryPickLootItem(Char me, UpSmProfile prof, long nowMs, bool tdltActive, bool hasThuHut, bool hasMobNear, out bool movedForLoot)
-        {
-            movedForLoot = false;
-            if (GameScr.vItemMap == null) return false;
-            if (lagLootSkipUntil.Count > 64) lagLootSkipUntil.Clear();
-            if (lootFirstSeenAtMs.Count > 128) lootFirstSeenAtMs.Clear();
-            if (lootLastTryAtMs.Count > 128) lootLastTryAtMs.Clear();
-            if (lootTryCount.Count > 128) lootTryCount.Clear();
-            bool bagFull = GameOps.IsBagFull();
-            bool canTdltBlink = tdltActive && !GameOps.IsTdltBlinkPaused(nowMs);
-            ItemMap best = null;
-            int bestPrio = 0, bestOwn = -1, bestDist = int.MaxValue, bestX = 0, bestY = 0, bestTries = 0;
-            for (int i = 0; i < GameScr.vItemMap.size(); i++)
-            {
-                if (!(GameScr.vItemMap.elementAt(i) is ItemMap it) || it.template == null || it.status == 2) continue;
-                if (lagLootSkipUntil.TryGetValue(it.itemMapID, out long skipUntil) && nowMs < skipUntil) continue;
-                if (lootLastTryAtMs.TryGetValue(it.itemMapID, out long lastTry) && nowMs - lastTry < 450L) continue;
-                if (!lootFirstSeenAtMs.TryGetValue(it.itemMapID, out long firstSeen))
-                    lootFirstSeenAtMs[it.itemMapID] = firstSeen = nowMs;
-                if (!UpSmCombatHelper.IsLootOwnerAccessiblePure(it.playerId, me.charID, nowMs - firstSeen)) continue;
-                int prio = UpSmCombatHelper.ClassifyLootPriorityPure(
-                    bagFull, prof.PickAll, prof.AutoDropItems, prof.DropItemIDs, prof.PickItemIDs,
-                    it.template.id, it.template.type, it.playerId);
-                if (prio <= 0) continue;
-                int ix = it.xEnd > 0 ? it.xEnd : it.x;
-                int iy = it.yEnd > 0 ? it.yEnd : it.y;
-                int dist = System.Math.Abs(me.cx - ix) + System.Math.Abs(me.cy - iy);
-                int maxDist = tdltActive || !hasMobNear ? 10_000 : (prio >= 3 ? 700 : 180);
-                if (dist > maxDist) continue;
-                int ownRank = (it.playerId == me.charID || it.playerId == -me.charID || it.playerId == -1 || it.playerId == 0) ? 1 : 0;
-                int tries = lootTryCount.TryGetValue(it.itemMapID, out int tc) ? tc : 0;
-                if (prio > bestPrio || (prio == bestPrio && (ownRank > bestOwn || (ownRank == bestOwn && dist < bestDist))))
-                { best = it; bestPrio = prio; bestOwn = ownRank; bestDist = dist; bestX = ix; bestY = iy; bestTries = tries; }
-            }
-            if (best == null) return false;
-            int dxLoot = System.Math.Abs(me.cx - bestX);
-            int dyLoot = System.Math.Abs(me.cy - bestY);
-            bool directPick = UpSmCombatHelper.ShouldTryRemoteLootPickPure(tdltActive, hasThuHut, dxLoot, dyLoot, bestTries);
-            if (!directPick)
-            {
-                if (canTdltBlink && ActionGate.CooldownRemainingMs(ActionChannel.Item, nowMs) > 0) return false;
-                (int pickY, bool snap) = UpSmCombatHelper.ComputeLootPickY(bestY, GameOps.FindFloorY(bestX, bestY));
-                if (canTdltBlink) GameOps.InstantBlinkTo(bestX, pickY, snapFloor: snap);
-                else GameOps.TeleportTo(bestX, pickY, snapFloor: snap, maxHopPx: 108);
-                movedForLoot = true;
-                if (System.Math.Abs(me.cx - bestX) > 60 || System.Math.Abs(me.cy - bestY) > 65) return true;
-            }
-            if (!ActionGate.TryPass(ActionChannel.Item, nowMs)) return movedForLoot;
-            if (me.cx != me.cxSend || me.cy != me.cySend) Service.gI().charMove();
-            lootLastTryAtMs[best.itemMapID] = nowMs;
-            int nextTries = bestTries + 1;
-            lootTryCount[best.itemMapID] = nextTries;
-            if (nextTries >= 6) { lagLootSkipUntil[best.itemMapID] = nowMs + 10_000L; lootTryCount[best.itemMapID] = 0; }
-            Service.gI().pickItem(best.itemMapID);
-            return true;
         }
 
         private static int PickSafeBestZone(int maxPlayers, int curOthers, bool forcedSwitch, UpSmSurvival surv, long nowMs)

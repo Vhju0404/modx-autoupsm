@@ -511,7 +511,7 @@ func (m *Manager) onDailyKillNeed(acc model.Account, msg string) {
 		return
 	}
 	activeFounderID := m.squadActiveFounder[acc.ServerID]
-	var targets []model.Account
+	var targets, dailyFallback []model.Account
 	for _, cand := range accs {
 		if cand.ID == acc.ID || cand.ID == activeFounderID || cand.ServerID != acc.ServerID || isAuxRole(cand.AccountRole) || busyTargets[cand.ID] {
 			continue
@@ -520,13 +520,22 @@ func (m *Manager) onDailyKillNeed(acc model.Account, msg string) {
 		if rt == nil || !rt.Running || !rt.Connected || rt.CharName == "" || rt.TaskID < 8 {
 			continue
 		}
-		if rt.FSMState == "CLAN" || rt.FSMState == "DEAD" || rt.FSMState == "PVP" || rt.FSMState == "DAILY" || rt.FSMState == "BUFF" {
+		if rt.FSMState == "CLAN" || rt.FSMState == "DEAD" || rt.FSMState == "PVP" || rt.FSMState == "BUFF" || isBusyMainQuestForPvp(rt) {
+			continue
+		}
+		if rt.FSMState == "DAILY" {
+			if len(dailyFallback) == 0 {
+				dailyFallback = append(dailyFallback, cand)
+			}
 			continue
 		}
 		targets = append(targets, cand)
 		if len(targets) >= 1 {
 			break
 		}
+	}
+	if len(targets) == 0 && len(dailyFallback) > 0 {
+		targets = dailyFallback
 	}
 	if len(targets) == 0 {
 		m.mu.Unlock()
@@ -762,4 +771,26 @@ func (m *Manager) GetGoldMuleRows() []model.GoldMuleRow {
 		out = append(out, row)
 	}
 	return out
+}
+
+// isBusyMainQuestForPvp chặn Bò Mộng Đánh người cướp acc đang chạy bước NV chính tuyến (Luật 14).
+// Cho phép acc đang cày mốc SM tự do (NV#14.0 / NV#15.0 / NV#17+), kể cả khi đang đứng nhận Bò Mộng tại Rừng Karin(47).
+func isBusyMainQuestForPvp(rt *model.AccountRuntime) bool {
+	if rt == nil {
+		return false
+	}
+	if rt.FSMState == "QUEST" || strings.HasPrefix(rt.StatusText, "Làm NV#") {
+		return true
+	}
+	switch {
+	case rt.TaskID <= 12 || rt.TaskID == 13 || rt.TaskID == 16:
+		return true
+	case rt.TaskID == 14 && rt.TaskIndex >= 1:
+		return true
+	case rt.TaskID == 15 && rt.TaskIndex >= 1:
+		return true
+	case rt.MapID == 46 || (rt.MapID == 47 && rt.TaskID < 12):
+		return true
+	}
+	return false
 }

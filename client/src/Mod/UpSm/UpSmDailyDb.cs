@@ -207,5 +207,40 @@ namespace Mod.UpSm
             }
             return -1;
         }
+
+        public static int PickAlternateDailyZonePure(int curZone, int[] zones, int[] numPlayer, int[] maxPlayer, Func<int, bool> isBlocked)
+        {
+            if (zones != null && numPlayer != null)
+            {
+                int len = System.Math.Min(zones.Length, numPlayer.Length), bestZ = -1, bestP = int.MaxValue;
+                for (int i = 0; i < len; i++)
+                {
+                    int z = zones[i], cap = (maxPlayer != null && i < maxPlayer.Length && maxPlayer[i] > 0) ? maxPlayer[i] : 15;
+                    if (z == curZone || numPlayer[i] >= cap || (isBlocked != null && isBlocked(z))) continue;
+                    if (numPlayer[i] < bestP) { bestP = numPlayer[i]; bestZ = z; }
+                }
+                if (bestZ >= 0) return bestZ;
+            }
+            for (int step = 1; step <= 15; step++)
+            {
+                int cand = (System.Math.Max(0, curZone) + step) % 15;
+                if (isBlocked == null || !isBlocked(cand)) return cand;
+            }
+            return (System.Math.Max(0, curZone) + 1) % 15;
+        }
+
+        /// <summary>Điểm hẹn an toàn cho Bò Mộng Đánh người (cách cổng trái x<=60 & cổng phải >=mapW-60, tránh bị hút lọt cổng K7<->K9).</summary>
+        public static int ComputeDailyPvpStandX(int mapW)
+        {
+            int w = mapW > 300 ? mapW : 1200;
+            return System.Math.Clamp(220, 150, System.Math.Max(150, w - 150));
+        }
+
+        /// <summary>Chặn hunter bước vào hitbox cổng biên (x<=60 hoặc x>=mapW-60) khi lao tới đấm bạn đấu vừa vào map.</summary>
+        public static int ClampDailyPvpAttackX(int victimX, int mapW)
+        {
+            int w = mapW > 300 ? mapW : 1200;
+            return System.Math.Clamp(victimX, 130, System.Math.Max(130, w - 130));
+        }
     }
 }

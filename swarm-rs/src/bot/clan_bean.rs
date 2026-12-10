@@ -26,12 +26,16 @@ pub struct ClanBeanEngine {
     last_seen_box_beans: i32,
     msg_cooldown_until: HashMap<i32, i64>,
     msg_attempts: HashMap<i32, i32>,
+    msg_last_recieve: HashMap<i32, i32>,
 }
 
 impl ClanBeanEngine {
     pub fn notify_home_bean_activity(&mut self) {
         self.box_confirmed_empty = false;
         self.donate_backoff_until_ms = 0;
+        self.msg_cooldown_until.clear();
+        self.msg_attempts.clear();
+        self.msg_last_recieve.clear();
     }
 
     pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
@@ -88,6 +92,9 @@ impl ClanBeanEngine {
         if box_beans > self.last_seen_box_beans {
             self.box_confirmed_empty = false;
             self.donate_backoff_until_ms = 0;
+            self.msg_cooldown_until.clear();
+            self.msg_attempts.clear();
+            self.msg_last_recieve.clear();
         }
         self.last_seen_box_beans = box_beans;
 
@@ -116,6 +123,7 @@ impl ClanBeanEngine {
         if self.msg_cooldown_until.len() > 64 {
             self.msg_cooldown_until.clear();
             self.msg_attempts.clear();
+            self.msg_last_recieve.clear();
         }
 
         for req in &st.clan_bean_requests {
@@ -129,11 +137,20 @@ impl ClanBeanEngine {
             if tries >= req.max_cap as i32 {
                 continue;
             }
+            if tries >= 1 {
+                if let Some(&prev_r) = self.msg_last_recieve.get(&req.id) {
+                    if req.recieve as i32 <= prev_r {
+                        self.msg_cooldown_until.insert(req.id, now_ms + 180_000);
+                        continue;
+                    }
+                }
+            }
             self.last_donate_ms = now_ms;
             self.last_donated_msg_id = req.id;
             self.msg_cooldown_until
                 .insert(req.id, now_ms + DONATE_PER_MSG_COOLDOWN_MS);
             self.msg_attempts.insert(req.id, tries + 1);
+            self.msg_last_recieve.insert(req.id, req.recieve as i32);
             out.push(tx::clan_donate(req.id));
             events.push(BotEvent::QuestInfo(format!(
                 "Đã cho đậu Bang cho {} ({}/{})",
