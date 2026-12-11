@@ -539,10 +539,11 @@ impl BotFsm {
         if active_main_quest && self.daily.pvp_role == "hunter" {
             events.push(BotEvent::Custom("daily_kill_done".into(), "preempt".into())); self.daily.clear_pvp_sparring();
         }
-        if !self.quest.was_fighting_quest_boss && !self.challenge.is_active() && !active_main_quest {
+        let daily_gold_need = self.clan_create.wants_daily_quest_for_gold(st, &self.profile, self.clan.is_clone_pipeline_active());
+        if !self.quest.was_fighting_quest_boss && !self.challenge.is_active() && (!active_main_quest || daily_gold_need) {
             if let Some((fstate, label)) = self.daily.tick_daily(
                 st, &self.profile, &mut self.survival, &self.clan_create, &mut self.combat, &self.quest, world,
-                &mut self.nav, self.clan.is_clone_pipeline_active(), hold_quest_for_group || active_main_quest,
+                &mut self.nav, self.clan.is_clone_pipeline_active(), active_main_quest,
                 now_ms, &mut out, &mut events,
             ) {
                 if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }

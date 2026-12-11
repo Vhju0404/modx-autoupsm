@@ -1,4 +1,4 @@
-# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP SỨC MẠNH · 1-CLICK TỚI CHỈ SỐ WIN DOANH TRẠI (`v2.6.0`)
+# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP SỨC MẠNH · 1-CLICK CÀY CLONE WIN DOANH TRẠI (`v2.6.1`)
 
 1. **Mở phần mềm:** Giải nén ZIP ra thư mục riêng (vd `C:\ModX_AutoUpSM\`) → chạy `ModX_HTeam_AutoUpSM.exe` (tương thích Windows Server 2012 R2 → Windows 11, không cần WebView2). Bảng điều khiển tự mở tại `http://127.0.0.1:20279`.
 2. **Cài Proxy (khi chạy dàn nhiều acc / tự tạo User):**

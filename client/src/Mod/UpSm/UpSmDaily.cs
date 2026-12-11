@@ -274,34 +274,7 @@ namespace Mod.UpSm
         }
 
         public static bool TryExtractFraction(string text, out int done, out int total)
-        {
-            done = 0;
-            total = 0;
-            if (string.IsNullOrEmpty(text)) return false;
-            for (int i = 0; i < text.Length; i++)
-            {
-                if (text[i] != '/') continue;
-                int l = i - 1;
-                while (l >= 0 && char.IsDigit(text[l])) l--;
-                int r = i + 1;
-                while (r < text.Length && char.IsDigit(text[r])) r++;
-                // Chặn ngày tháng YYYY/MM/DD hoặc DD/MM/YYYY và thời gian
-                if ((l >= 0 && (text[l] == '/' || text[l] == ':')) || (r < text.Length && (text[r] == '/' || text[r] == ':')))
-                    continue;
-                int leftLen = i - (l + 1);
-                int rightLen = r - (i + 1);
-                if (leftLen <= 0 || leftLen > 7 || rightLen <= 0 || rightLen > 7) continue;
-                if (int.TryParse(text.Substring(l + 1, leftLen), out int a)
-                    && int.TryParse(text.Substring(i + 1, rightLen), out int b)
-                    && a >= 0 && b > 0 && a <= b && b <= 1_000_000)
-                {
-                    done = a;
-                    total = b;
-                    return true;
-                }
-            }
-            return false;
-        }
+            => UpSmDailyDb.TryExtractFraction(text, out done, out total);
 
         /// <summary>Chạy vai Bạn Đấu Cờ Đen đứng im cho đồng đội làm NV Đánh Người. Trả true nếu đang chiếm tick.</summary>
         public bool TickSparringTarget(Char me, long nowMs, Action<string, string> setState)
@@ -682,7 +655,11 @@ namespace Mod.UpSm
                                 GameOps.MoveToward(victim.cx, floorY, 120, snapFloor: true, exact: true);
                             }
                         }
-                        else { lastPvpWhiffCharId = victim.charID; lastPvpWhiffHp = victim.cHP; pvpWhiffStreak = 0; }
+                        else
+                        {
+                            if (victim.charID == lastPvpWhiffCharId && victim.cHP < lastPvpWhiffHp) lastProgressAtMs = nowMs;
+                            lastPvpWhiffCharId = victim.charID; lastPvpWhiffHp = victim.cHP; pvpWhiffStreak = 0;
+                        }
                         if (me.cx != me.cxSend || me.cy != me.cySend) Service.gI().charMove();
                         me.cdir = victim.cx >= me.cx ? 1 : -1;
                         me.charFocus = victim;

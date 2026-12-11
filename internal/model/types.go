@@ -96,12 +96,12 @@ type FarmProfile struct {
 	MaxClonesPerClan    int    `json:"max_clones_per_clan,omitempty"` // Giới hạn số acc tối đa xin vào 1 bang khi dùng Profile (mặc định 3, chống nổ bang)
 	// Tách riêng: Tạo Bang lúc cày theo chuỗi NV + NV Hằng Ngày Bò Mộng (trong Profile)
 	ProfileClanMode     string `json:"profile_clan_mode,omitempty"`   // "join_list" | "auto_create_gold_mule" | "auto_create_daily" | "auto_create_farm"
-	AutoDailyQuest      bool   `json:"auto_daily_quest,omitempty"`    // Làm NV Hằng Ngày Bò Mộng từ khi tới Rừng Karin (vừa lấy SM vừa lấy vàng)
+	AutoDailyQuest      bool   `json:"auto_daily_quest"`              // Làm NV Hằng Ngày Bò Mộng từ khi tới Rừng Karin (vừa lấy SM vừa lấy vàng)
 	DailyLevel          int    `json:"daily_level,omitempty"`         // 0=Dễ, 1=Khó, 2=Siêu khó
-	DailyDoMob          bool   `json:"daily_do_mob,omitempty"`        // Đánh quái (map chưa mở tự hủy)
-	DailyDoGold         bool   `json:"daily_do_gold,omitempty"`       // Nhặt vàng
-	DailyDoKill         bool   `json:"daily_do_kill,omitempty"`       // Đánh người (gom dàn acc cờ đen)
-	DailyDoThief        bool   `json:"daily_do_thief,omitempty"`      // Săn ăn trộm
+	DailyDoMob          bool   `json:"daily_do_mob"`                  // Đánh quái (map chưa mở tự hủy)
+	DailyDoGold         bool   `json:"daily_do_gold"`                 // Nhặt vàng
+	DailyDoKill         bool   `json:"daily_do_kill"`                 // Đánh người (gom dàn acc cờ đen)
+	DailyDoThief        bool   `json:"daily_do_thief"`                // Săn ăn trộm
 	DailyGoldTarget         int64    `json:"daily_gold_target,omitempty"`          // 0 = làm hết lượt ngày; >0 = làm tới khi đủ N vàng
 	ChallengeQuestMode      string   `json:"challenge_quest_mode,omitempty"`       // "auto_guest_user" (mặc định) | "custom_helper" | "self_spar" | "off"
 	ChallengeHelperAccounts []string `json:"challenge_helper_accounts,omitempty"`  // Danh sách acc phụ làm bia NV #16 (mỗi dòng "tk|mk" hoặc "User...")

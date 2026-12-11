@@ -242,7 +242,7 @@ impl QuestEngine {
         let is_report = task_npc_id >= 0
             || ["xinphep", "baocao", "noichuyen"].iter().any(|k| sub_fold.contains(k));
         let is_clan_step = !is_report && (sub_fold.contains("banghoi") || sub_fold.contains("gianhapbang"));
-        if is_clan_step && !st.has_clan() && prof.profile_clan_mode.starts_with("auto_create_") {
+        if is_clan_step && !st.has_clan() {
             return false;
         }
         let req_pow = extract_power_requirement(&sub_low);

@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::bot::clan_create::{pick_any_attack_skill_tpl, ClanCreateEngine};
 use crate::bot::combat::CombatEngine;
 use crate::bot::combat_helper::is_mob_alive_for_combat;
+pub use crate::bot::daily_db::try_extract_fraction;
 use crate::bot::daily_db::{
     clamp_daily_pvp_attack_x, classify_quest_text, compute_daily_pvp_stand_x,
     is_daily_quest_message, is_map_accessible_for_task, pick_level_menu_option, resolve_mob_quest,
@@ -72,6 +73,9 @@ pub struct DailyEngine {
     pvp_dead_ms: i64,
     pvp_empty_since_ms: i64,
     pvp_ghost_resync: bool,
+    last_pvp_victim_id: i32,
+    last_pvp_victim_hp: i64,
+    pvp_whiff_streak: u8,
 }
 
 impl DailyEngine {
@@ -247,6 +251,13 @@ impl DailyEngine {
                     if changed {
                         self.last_progress_ms = now_ms;
                         self.pvp_zero_progress_strikes = 0;
+                        let msg = match cls {
+                            T_MOB => format!("Bò Mộng giao NV đánh {} (Map {})", self.quest_mob_name, self.quest_map.unwrap_or(0)),
+                            T_KILL => "Bò Mộng giao NV Đánh người".into(),
+                            T_GOLD => "Bò Mộng giao NV Nhặt vàng".into(),
+                            _ => "Bò Mộng giao NV mới".into(),
+                        };
+                        events.push(BotEvent::QuestInfo(msg));
                     }
                     if self.npc_goal == G_DETAIL {
                         self.npc_goal = G_TAKE;
@@ -606,6 +617,17 @@ impl DailyEngine {
             if (st.cx - safe_x).abs() > 24 || (st.cy - gy).abs() > 28 {
                 let _ = move_toward(st, safe_x, gy, 96, true, now_ms, &mut self.last_move_ms, out);
             } else if now_ms - self.last_attack_ms >= 420 {
+                if v.char_id == self.last_pvp_victim_id && v.hp == self.last_pvp_victim_hp {
+                    self.pvp_whiff_streak = self.pvp_whiff_streak.saturating_add(1);
+                    if self.pvp_whiff_streak >= 2 {
+                        self.pvp_whiff_streak = 0;
+                        st.selected_skill_tpl = -1;
+                        if now_ms - self.last_flag_ms >= 2_500 { self.last_flag_ms = now_ms; out.push(tx::get_flag(1, 8)); }
+                    }
+                } else {
+                    if v.char_id == self.last_pvp_victim_id && v.hp < self.last_pvp_victim_hp { self.last_progress_ms = now_ms; }
+                    self.last_pvp_victim_id = v.char_id; self.last_pvp_victim_hp = v.hp; self.pvp_whiff_streak = 0;
+                }
                 if let Some(sk_tpl) = pick_any_attack_skill_tpl(st, world) {
                     st.cdir = if v.x >= st.cx { 1 } else { -1 };
                     if st.selected_skill_tpl != sk_tpl {
@@ -762,34 +784,4 @@ pub fn select_bo_mong_menu_option_with_prompt(
             None
         }
     }
-}
-
-pub fn try_extract_fraction(text: &str) -> Option<(i32, i32)> {
-    let bytes = text.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b != b'/' {
-            continue;
-        }
-        let mut l = i;
-        while l > 0 && bytes[l - 1].is_ascii_digit() {
-            l -= 1;
-        }
-        let mut r = i + 1;
-        while r < bytes.len() && bytes[r].is_ascii_digit() {
-            r += 1;
-        }
-        if (l > 0 && (bytes[l - 1] == b'/' || bytes[l - 1] == b':'))
-            || (r < bytes.len() && (bytes[r] == b'/' || bytes[r] == b':'))
-        {
-            continue;
-        }
-        if l < i && r > i + 1 && (i - l) <= 7 && (r - (i + 1)) <= 7 {
-            if let (Ok(a), Ok(b)) = (text[l..i].parse::<i32>(), text[i + 1..r].parse::<i32>()) {
-                if a >= 0 && b > 0 && a <= b && b <= 1_000_000 {
-                    return Some((a, b));
-                }
-            }
-        }
-    }
-    None
 }

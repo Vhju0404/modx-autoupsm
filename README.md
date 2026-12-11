@@ -1,14 +1,19 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tới Thẳng Chỉ Số Win Doanh Trại v2.6.0" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tự Tạo NV Cày 150Tr SM Win Doanh Trại v2.6.1" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · 1-Click Tới Thẳng Chỉ Số Win Doanh Trại (`20M SM`) · Auto-Reg User (`-101`) · Dây Chuyền Bang `v2.6.0`
+# MOD X · H TEAM — Auto Up Sức Mạnh · 1-Click Cày Clone Tới `150Tr SM` Win Doanh Trại · Auto-Reg User (`-101`) · Dây Chuyền Bang `v2.6.1`
 
 Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — từ **acc trắng 0 SM đến thẳng chỉ số Win Doanh Trại (`20.000.000 SM` · `HP 10K / KI 1K / SĐ 300`) chỉ với 1 Click**, tích hợp **3 Mốc Chuẩn**, **Tự Tạo Acc User (`-101`)**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh `3/3` Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ**, **Auto Mua Đồ Vàng Cửa Hàng Làng** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
 
-## 🔥 Đột Phá Lớn Ở `v2.6.0` — 1-Click "Cụt Tay" Từ Acc Trắng Tới Thẳng Chỉ Số Win Doanh Trại
+## 🔥 Bản Vá `v2.6.1` (Vá Sạch 4 Lỗi NV Hằng Ngày Bò Mộng — Test Sống C# + Rust)
+- **Gỡ chặn vào Bò Mộng ở `NV #12` (Dây Chuyền Bang) & `NV #14–15` (Mốc 3):** Acc ở bước chờ vào/lập bang (`NV #12`, chưa có bang) và acc Mốc 3 đang giữ chỉ số tiền Bulon (`NV #14–15`) nay đi nhận & làm NV Bò Mộng bình thường khi bật tính năng (đã kiểm chứng sống cả C# và Rust tại `NV #15.1`).
+- **Tắt chuẩn checkbox `Đánh người` / `Đánh quái` (`daily_do_kill` / `daily_do_mob`):** Gỡ `omitempty` ở Go `FarmProfile` giúp lưu đúng giá trị `false` xuống cả C# và Rust (tự hủy ngay NV bị tắt trong 0s, không tự bật lại).
+- **Đọc chuẩn tiến độ Bò Mộng có dấu cách & chấm nghìn (`0 / 20`, `8.300 / 8.300`) + log đầy đủ bên Rust (`Bò Mộng giao NV ...`):** Đồng bộ 1-1 giữa C# và Rust, kèm reset timeout `95s` PvP khi nạn nhân máu cao đang tụt máu đều.
+
+## 🔥 Đột Phá Lớn Từ `v2.6.0` — 1-Click "Cụt Tay" Từ Acc Trắng Tới Thẳng Chỉ Số Win Doanh Trại
 - **3 Mốc Chuẩn Gọn Sạch (1 Chọn Chạy Thẳng):**
   1. **🥇 Mốc 1 (`moc_1_thanmeo`):** Cày từ acc trắng tới hạ **Thần Mèo Karin (`NV #10`)** — Mở Giao Dịch nhanh gọn.
   2. **🥈 Mốc 2 (`moc_2_vaobang`):** Gặp Sư Phụ nhận **`NV #12` (Vào 1 Bang Hội)** rồi dừng sạch (không ép tự lập bang — dùng hoàn hảo để bơm vào Dây Chuyền Bang có sẵn).

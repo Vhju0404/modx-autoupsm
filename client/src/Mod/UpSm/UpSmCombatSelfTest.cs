@@ -115,7 +115,10 @@ namespace Mod.UpSm
                 && UpSmDailyDb.PickLevelMenuOption(new[] { "noichuyende", "nhiemvuhangngay", "nhiemvuthanh" }, 0) == -1
                 && UpSmDailyDb.PickLevelMenuOption(new[] { "de", "kho", "sieukho" }, 0) == 0
                 && UpSmDaily.TryExtractFraction("Hạ 3/5 người chơi", out int fDone, out int fTot) && fDone == 3 && fTot == 5
+                && UpSmDaily.TryExtractFraction("Nhiệm vụ cấp độ Dễ: Hạ 20 Heo rừng Địa điểm Rừng Bamboo Đã hạ được 20 / 20 Thời gian", out int fSpDone, out int fSpTot) && fSpDone == 20 && fSpTot == 20
+                && UpSmDaily.TryExtractFraction("Đã nhặt được 8.300 / 8.300 (100%)", out int fGDone, out int fGTot) && fGDone == 8300 && fGTot == 8300
                 && !UpSmDaily.TryExtractFraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05", out _, out _)
+                && !UpSmDaily.TryExtractFraction("Hạn dùng 01/12/2026", out _, out _)
                 && UpSmClanCreate.BuildClanName("HTeam", "abc", 2) == "HTeam2";
             int dg = 1, dqt = UpSmDailyDb.T_MOB, dcb = 0, dps = 0; // G_REWARD on Tier 1 -> must click nhiemvuhangngay, NEVER hoanthanhnhanh!
             bool boMongMenuOk = UpSmDaily.SelectBoMongMenuOption(new[] { "nhiemvuthanh", "nhiemvuhangngay", "hoanthanhnhanh", "dong" }, 0, ref dg, ref dqt, ref dcb, ref dps) == 1

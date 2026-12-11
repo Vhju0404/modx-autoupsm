@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,5 +245,26 @@ func TestSkillLearnPlanAndNamekTeamHealPersistInStore(t *testing.T) {
 	}
 	if got.LearnSkillMode != "prioritize_skill" || got.NmHealTeamPct != 60 || len(got.LearnSkillPlan) != 2 || got.LearnSkillPlan[0].SkillID != 7 || got.LearnSkillPlan[0].TargetLevel != 5 {
 		t.Fatalf("reloaded profile mismatch: %+v", got)
+	}
+}
+
+func TestDailyDoFlagsSerializeFalseExplicitlyForClients(t *testing.T) {
+	p := model.FarmProfile{
+		ID:             "prof_daily_test",
+		AutoDailyQuest: true,
+		DailyDoMob:     false,
+		DailyDoGold:    false,
+		DailyDoKill:    false,
+		DailyDoThief:   false,
+	}
+	raw, err := json.Marshal(p)
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	s := string(raw)
+	for _, want := range []string{`"daily_do_mob":false`, `"daily_do_kill":false`, `"daily_do_gold":false`, `"auto_daily_quest":true`} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected JSON to explicitly contain %s (otherwise C#/Rust revert default=true), got %s", want, s)
+		}
 	}
 }

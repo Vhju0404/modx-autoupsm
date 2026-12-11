@@ -242,5 +242,37 @@ namespace Mod.UpSm
             int w = mapW > 300 ? mapW : 1200;
             return System.Math.Clamp(victimX, 130, System.Math.Max(130, w - 130));
         }
+
+        /// <summary>Đọc tiến độ a/b (hỗ trợ cả "0 / 20" có khoảng trắng &amp; "8.300 / 8.300" dấu chấm nghìn), chặn ngày tháng YYYY/MM/DD.</summary>
+        public static bool TryExtractFraction(string text, out int done, out int total)
+        {
+            done = 0; total = 0;
+            if (string.IsNullOrEmpty(text)) return false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] != '/') continue;
+                int le = i - 1;
+                while (le >= 0 && text[le] == ' ' && (i - 1 - le) < 2) le--;
+                int l = le;
+                while (l >= 0 && (char.IsDigit(text[l]) || text[l] == '.' || text[l] == ',')) l--;
+                int rs = i + 1;
+                while (rs < text.Length && text[rs] == ' ' && (rs - (i + 1)) < 2) rs++;
+                int r = rs;
+                while (r < text.Length && (char.IsDigit(text[r]) || text[r] == '.' || text[r] == ',')) r++;
+                if ((l >= 0 && (text[l] == '/' || text[l] == ':')) || (r < text.Length && (text[r] == '/' || text[r] == ':')))
+                    continue;
+                int leftLen = le - l, rightLen = r - rs;
+                if (leftLen <= 0 || leftLen > 10 || rightLen <= 0 || rightLen > 10) continue;
+                string ls = text.Substring(l + 1, leftLen), rsStr = text.Substring(rs, rightLen);
+                if (!char.IsDigit(ls[0]) || !char.IsDigit(ls[ls.Length - 1]) || !char.IsDigit(rsStr[0]) || !char.IsDigit(rsStr[rsStr.Length - 1])) continue;
+                string lc = ls.Replace(".", "").Replace(",", ""), rc = rsStr.Replace(".", "").Replace(",", "");
+                if (lc.Length > 8 || rc.Length > 8) continue;
+                if (int.TryParse(lc, out int a) && int.TryParse(rc, out int b) && a >= 0 && b > 0 && a <= b && b <= 10_000_000)
+                {
+                    done = a; total = b; return true;
+                }
+            }
+            return false;
+        }
     }
 }

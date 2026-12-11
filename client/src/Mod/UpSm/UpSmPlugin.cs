@@ -471,7 +471,8 @@ namespace Mod.UpSm
             if (clanCreate.TickFounder(me, profile, clanCoord.IsClonePipelineActive, nowMs, bridge, clanCoord, SetState))
             { MaybeSendTelemetry(nowMs); return; }
             if (activeMainQuest && daily.PvpRole == "hunter") { bridge?.SendEvent("daily_kill_done", "preempt"); daily.ClearPvpSparring(); }
-            if (!quest.WasFightingQuestBoss && !challenge.IsActive && !activeMainQuest && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, holdQuestForGroup || activeMainQuest))
+            bool dailyGoldNeed = clanCreate.WantsDailyQuestForGold(me, profile, clanCoord.IsClonePipelineActive);
+            if (!quest.WasFightingQuestBoss && !challenge.IsActive && (!activeMainQuest || dailyGoldNeed) && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, activeMainQuest))
             { MaybeSendTelemetry(nowMs); return; }
 
             if (!holdQuestForGroup && !quest.WasFightingQuestBoss && challenge.TickHunter(me, profile, nowMs, bridge, SetState))

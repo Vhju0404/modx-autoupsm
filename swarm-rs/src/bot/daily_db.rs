@@ -259,6 +259,36 @@ pub fn clamp_daily_pvp_attack_x(victim_x: i16, map_w: i16) -> i16 {
     victim_x.clamp(130, (w - 130).max(130))
 }
 
+pub fn try_extract_fraction(text: &str) -> Option<(i32, i32)> {
+    let b = text.as_bytes();
+    for (i, &ch) in b.iter().enumerate() {
+        if ch != b'/' { continue; }
+        let mut le = i;
+        while le > 0 && b[le - 1] == b' ' && (i - le) < 2 { le -= 1; }
+        let mut l = le;
+        while l > 0 && (b[l - 1].is_ascii_digit() || b[l - 1] == b'.' || b[l - 1] == b',') { l -= 1; }
+        let mut rs = i + 1;
+        while rs < b.len() && b[rs] == b' ' && (rs - (i + 1)) < 2 { rs += 1; }
+        let mut r = rs;
+        while r < b.len() && (b[r].is_ascii_digit() || b[r] == b'.' || b[r] == b',') { r += 1; }
+        if (l > 0 && (b[l - 1] == b'/' || b[l - 1] == b':'))
+            || (r < b.len() && (b[r] == b'/' || b[r] == b':'))
+        { continue; }
+        if l >= le || rs >= r || (le - l) > 10 || (r - rs) > 10 { continue; }
+        let (ls, rstr) = (&text[l..le], &text[rs..r]);
+        if !ls.as_bytes()[0].is_ascii_digit() || !ls.as_bytes()[ls.len() - 1].is_ascii_digit()
+            || !rstr.as_bytes()[0].is_ascii_digit() || !rstr.as_bytes()[rstr.len() - 1].is_ascii_digit()
+        { continue; }
+        let lc: String = ls.chars().filter(|c| c.is_ascii_digit()).collect();
+        let rc: String = rstr.chars().filter(|c| c.is_ascii_digit()).collect();
+        if lc.len() > 8 || rc.len() > 8 { continue; }
+        if let (Ok(a), Ok(tot)) = (lc.parse::<i32>(), rc.parse::<i32>()) {
+            if a >= 0 && tot > 0 && a <= tot && tot <= 10_000_000 { return Some((a, tot)); }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,8 +329,13 @@ mod tests {
         use crate::state::SessionState;
         use crate::world::xmap::Navigator;
         assert_eq!(try_extract_fraction("Thời gian tìm set kích hoạt đến 2027/01/13 01:50:05"), None);
+        assert_eq!(try_extract_fraction("Hạn dùng 01/12/2026"), None);
         assert_eq!(try_extract_fraction("Tiêu diệt Khủng long mẹ 10/10"), Some((10, 10)));
         assert_eq!(try_extract_fraction("Hạ 3/5 người chơi"), Some((3, 5)));
+        assert_eq!(try_extract_fraction("Nhiệm vụ cấp độ Dễ: Hạ 20 Heo rừng Địa điểm Rừng Bamboo Đã hạ được 0 / 20 Thời gian"), Some((0, 20)));
+        assert_eq!(try_extract_fraction("Đã hạ được 20 / 20"), Some((20, 20)));
+        assert_eq!(try_extract_fraction("Đã nhặt được 0 / 8.300 (0%)"), Some((0, 8300)));
+        assert_eq!(try_extract_fraction("Đã nhặt được 8.300 / 8.300 (100%)"), Some((8300, 8300)));
 
         let mut eng = DailyEngine::default();
         eng.apply_pvp_sparring("target", 15, 7, vec![]);
@@ -329,5 +364,62 @@ mod tests {
         assert_eq!((g, qt), (0u8, T_NONE));
         g = 2u8;
         assert_eq!(select_bo_mong_menu_option(&tier1, 0, &mut g, &mut qt, &mut cb, &mut ps), Some(1));
+    }
+
+    #[test]
+    fn bo_mong_unblocked_at_nv12_sll_and_moc3_hold_and_json_false_persists() {
+        use crate::bot::fsm::BotFsm;
+        use crate::bot::profile::FarmProfile;
+        use crate::state::SessionState;
+        use crate::world::graph::MapGraph;
+        use crate::world::shared::SharedWorld;
+        // 1. Go JSON with daily_do_kill=false / daily_do_mob=false MUST stay false (never default back to true)
+        let parsed: FarmProfile = serde_json::from_str(r#"{"auto_daily_quest":true,"daily_do_mob":false,"daily_do_kill":false}"#).unwrap();
+        assert!(parsed.auto_daily_quest && !parsed.daily_do_mob && !parsed.daily_do_kill);
+        // 2. NV#12 waiting to join/create clan (profile_clan_mode empty, e.g. SLL pipeline) -> is_active_main_quest_step = false
+        let mut prof12 = FarmProfile::default();
+        prof12.do_main_quest = true;
+        prof12.profile_clan_mode = String::new();
+        prof12.auto_daily_quest = true;
+        let mut st12 = SessionState::default();
+        st12.task.task_id = 12;
+        st12.task.sub_names = vec!["Vào 1 bang hội".into()];
+        let q = crate::bot::quest::QuestEngine::default();
+        let surv = crate::bot::survival::SurvivalEngine::default();
+        assert!(!q.is_active_main_quest_step(&st12, &prof12, &surv, 0, false));
+        // 3. Mốc 3 at NV#15.1 (hold_quest_for_group = true, stats < 10k/1k/300) with auto_daily_quest=true MUST head to Map 47 Bò Mộng!
+        let mut prof15 = FarmProfile::default();
+        prof15.milestone_mode = "moc_3_map12k".into();
+        prof15.do_main_quest = false;
+        prof15.auto_daily_quest = true;
+        prof15.auto_buy_tdlt = false;
+        prof15.auto_buy_charm = false;
+        prof15.auto_learn_skills = false;
+        prof15.auto_shop_gear_enabled = false;
+        prof15.auto_sell_trash = false;
+        let mut fsm = BotFsm::new(prof15);
+        fsm.quest.giftcode_done = true;
+        let mut st15 = SessionState::default();
+        st15.phase = crate::state::ScreenPhase::InWorld;
+        st15.char_id = 1001;
+        st15.char_name = "Hero15".into();
+        st15.map_id = 37;
+        st15.bag = vec![None; 20];
+        st15.skill_ids = vec![0];
+        st15.hp = 5_000;
+        st15.hp_max = 5_000;
+        st15.mp = 500;
+        st15.mp_max = 500;
+        st15.hp_goc = 5_000;
+        st15.mp_goc = 500;
+        st15.dam_goc = 200;
+        st15.power = 2_500_000;
+        st15.clan_id = 99;
+        st15.task.task_id = 15;
+        st15.task.index = 1;
+        let graph = MapGraph::nro_default();
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let (_out, _ev) = fsm.tick(&mut st15, &graph, &world, 10_000);
+        assert_eq!(fsm.nav.target_map, Some(47), "Mốc 3 at NV#15.1 with auto_daily_quest=true MUST navigate to Map 47 Bò Mộng");
     }
 }

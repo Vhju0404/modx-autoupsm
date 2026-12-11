@@ -72,7 +72,7 @@ namespace Mod.UpSm
                 || subFold.Contains("baocao", StringComparison.Ordinal)
                 || subFold.Contains("noichuyen", StringComparison.Ordinal);
             bool isClanStep = !isReport && (subFold.Contains("banghoi", StringComparison.Ordinal) || subFold.Contains("gianhapbang", StringComparison.Ordinal));
-            if (isClanStep && me.clan == null && (prof.ProfileClanMode ?? "").StartsWith("auto_create_", StringComparison.Ordinal))
+            if (isClanStep && me.clan == null)
                 return false;
             long reqPow = UpSmQuestCatalog.ExtractPowerRequirement(subLow);
             if ((reqPow > 0 && me.cPower < reqPow) || (taskMapId == -3 && reqPow <= 0))
