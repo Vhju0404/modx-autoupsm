@@ -482,6 +482,8 @@ func (m *Manager) removeChallengeHunter(svID, hunterID, logMsg string) {
 				sess.ZoneID = -1
 				sess.Ready = false
 				nowMs := model.NowUnixMs()
+				sess.DummySpawnedAt = nowMs
+				sess.LastProgressAt = nowMs
 				oldChar := ""
 				oldGender := 0
 				if rt := m.runtimes[oldTgt]; rt != nil {

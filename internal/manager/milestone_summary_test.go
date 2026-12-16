@@ -55,4 +55,11 @@ func TestDashboardSummaryCountsPersistedMoc2DoneAccounts(t *testing.T) {
 	if sum.Moc1Count != 1 {
 		t.Fatalf("expected Moc1Count=1, got %d", sum.Moc1Count)
 	}
+	if isStuckLoginCandidate("LOGIN", "Server maintenance in progress") || isStuckLoginCandidate("LOGIN", "Server perbaikan tunggu 30 detik") {
+		t.Fatalf("EN/ID maintenance/wait status must not be treated as stuck login")
+	}
+	if clanCoopQuestMapForMember(groupFarmMember{TaskID: 15, TaskIndex: 0, TaskTitle: "Kill 20 Fat devil"}) != 38 ||
+		clanCoopQuestMapForMember(groupFarmMember{TaskID: 15, TaskIndex: 0, TaskTitle: "Habisi 20 Iblis Gendut"}) != 38 {
+		t.Fatalf("EN/ID Fat devil / Iblis Gendut must map to 38")
+	}
 }

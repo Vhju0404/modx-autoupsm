@@ -10,7 +10,7 @@ use crate::proto::tx;
 use crate::state::{ItemSlot, SessionState};
 use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
-use crate::world::xmap::{move_toward, Navigator};
+use crate::world::xmap::Navigator;
 
 const TRAVEL_TIMEOUT_MS: i64 = 120_000;
 const SESSION_TIMEOUT_MS: i64 = 60_000;
@@ -212,12 +212,12 @@ impl ShopGearEngine {
             return;
         }
         let f = fold_vi(text);
-        if f.contains("khongduvang") || f.contains("thieuvang") {
+        if crate::bot::i18n::is_not_enough_gold_notice(&f) {
             if let Some((slot, _, _, _)) = self.pending_buy.take() {
                 self.attempted_buy_slots.insert(slot);
             }
             self.buy_ack_wait_until_ms = 0;
-        } else if (f.contains("khongtheban") || f.contains("khongbanduoc")) && self.sell_quoted_idx.is_some() {
+        } else if crate::bot::i18n::is_cannot_sell_notice(&f) && self.sell_quoted_idx.is_some() {
             if let Some(idx) = self.sell_quoted_idx.take() {
                 self.skipped_sell_slots.insert(idx);
             }
@@ -414,11 +414,7 @@ impl ShopGearEngine {
                     let idx = menu
                         .options
                         .iter()
-                        .position(|o| {
-                            let f = fold_vi(o);
-                            ["cuahang", "shop", "muaban", "ban"].iter().any(|k| f.contains(k))
-                                && !["tuchoi", "dong", "huy"].iter().any(|b| f.contains(b))
-                        })
+                        .position(|o| crate::bot::i18n::is_shop_menu_option(&fold_vi(o)))
                         .unwrap_or(0) as i8;
                     st.menu = None;
                     out.push(if menu.use_cmd22 {
@@ -430,7 +426,7 @@ impl ShopGearEngine {
                 return Some("Mở Cửa hàng làng...".into());
             }
             if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == shop_npc).cloned() {
-                let arrived = move_toward(st, npc.x, npc.y, 180, true, now_ms, &mut self.last_move_ms, out);
+                let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.last_move_ms, out);
                 if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 48) && now_ms - self.last_action_ms >= 1000 {
                     self.last_action_ms = now_ms;
                     st.last_opened_npc_id = shop_npc;

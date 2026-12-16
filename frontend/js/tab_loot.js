@@ -9,7 +9,10 @@ window.MX.LootTab = (function () {
   function render() {
     const root = document.getElementById('tab-loot');
     const st = window.MX.state;
-    const rows = st.rows || [];
+    const rows = (st.rows || []).filter((r) => {
+      const role = r.account?.account_role || '';
+      return role !== 'clan_leader' && role !== 'gold_mule';
+    });
     const sum = st.summary || {};
     const esc = window.MX.esc;
     const priv = window.MX.privacy;
@@ -65,9 +68,9 @@ window.MX.LootTab = (function () {
                     const pow = Math.max(Number(rt.power || 0), Number(a.reached_power || 0));
                     const tid = Math.max(Number(rt.task_id || 0), Number(a.reached_task || 0));
                     const titleLow = String(rt.task_title || '').toLowerCase();
-                    const isClan = tid >= 12 || rt.has_clan || titleLow.includes('bang hội') || titleLow.includes('bang hoi') || titleLow.includes('vào 1 bang');
+                    const isClan = tid >= 12 || rt.has_clan || titleLow.includes('bang hội') || titleLow.includes('bang hoi') || titleLow.includes('vào 1 bang') || titleLow.includes('clan') || titleLow.includes('klan') || titleLow.includes('guild');
                     let tierBadge = `<span class="badge b-idle">Đang cày</span>`;
-                    if (pow >= 1500000) tierBadge = `<span class="badge b-done">🥉 Mốc 3 (≥1.5M)</span>`;
+                    if (tid >= 17 || pow >= 1500000) tierBadge = `<span class="badge b-done">🥉 Mốc 3 (≥1.5M)</span>`;
                     else if (isClan) tierBadge = `<span class="badge b-quest">🥈 Mốc 2 (Vào Bang)</span>`;
                     else if (tid >= 10) tierBadge = `<span class="badge b-sell">🥇 Mốc 1 (NV Thần Mèo)</span>`;
                     return `

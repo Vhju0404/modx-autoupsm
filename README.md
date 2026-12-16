@@ -1,12 +1,19 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tự Tạo NV Cày 150Tr SM Win Doanh Trại v2.6.1" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tự Tạo NV Cày 150Tr SM Win Doanh Trại v2.6.2" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · 1-Click Cày Clone Tới `150Tr SM` Win Doanh Trại · Auto-Reg User (`-101`) · Dây Chuyền Bang `v2.6.1`
+# MOD X · H TEAM — Auto Up Sức Mạnh · 1-Click Cày Clone Tới `150Tr SM` Win Doanh Trại · Auto-Reg User (`-101`) · Dây Chuyền Bang `v2.6.2`
 
 Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — từ **acc trắng 0 SM đến thẳng chỉ số Win Doanh Trại (`20.000.000 SM` · `HP 10K / KI 1K / SĐ 300`) chỉ với 1 Click**, tích hợp **3 Mốc Chuẩn**, **Tự Tạo Acc User (`-101`)**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh `3/3` Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Auto NV Thách Đấu 3 Chế Độ**, **Auto Mua Đồ Vàng Cửa Hàng Làng** và **Dây Chuyền Bơm Bang**, xây dựng sạch **100% Clean-Room mã nguồn mở (Go + Rust IOCP + .NET 10)** bởi **H TEAM**, tương thích **Windows Server 2012 R2 → Windows 11**.
 
 ---
+
+## 🔥 Bản Cập Nhật `v2.6.2` (Đa Ngôn Ngữ VN/EN/ID · Lọc 15 SKH & Sao · Chống Mất Acc Reg · Chống Tụm Khu & Bảo Vệ IP)
+- **Đa ngôn ngữ VN / EN (`Universe 1`) / ID (`Naga`) đồng bộ 1-1 giữa C# & Rust:** Nhận diện nhiệm vụ, hội thoại NPC, Bò Mộng và thông báo hệ thống trên cả 3 cụm ngôn ngữ Việt / Anh / Indonesia (`UpSmI18n.cs` ↔ `swarm-rs/src/bot/i18n.rs`).
+- **Bảng Lọc Đồ & 15 Bộ SKH trực tiếp trong Profile (`profile_loot_ui.js`):** Chọn nhanh 15 bộ SKH theo hành tinh, giữ đồ theo số sao tối thiểu (`0–7`), tùy chọn xử lý khi đầy rương (`Tiếp tục farm` / `Chốt DONE xoay vòng` / `Về nhà dừng`), nhặt tất cả / lọc ID nhặt & ID bán, cùng ô tự nhập số NV hiển thị sẵn.
+- **Chống mất acc Auto-Reg (`-101`) sau crash & Ghi nguyên tử:** Tự đồng bộ khôi phục User từ `reg_backup/registered_users.txt` khi khởi động lại, khóa ghi nguyên tử `MutateAccounts` / `MutateClans` tránh rớt dữ liệu khi chạy nhiều luồng.
+- **Chống tụm đông khu & Né Boss chủ động:** Tự giãn khu solo tối đa 3 acc nhà/khu, chặn NV Bò Mộng PvP cướp mất acc đang chạy cốt truyện, tự bật khu né Boss mượt cả bên Rust IOCP lẫn C#.
+- **Chặn rò rỉ IP thật & Tối ưu treo 24/7:** Chặn dò cổng trực tiếp khi đã cài Proxy, acc phụ `NV #16` dùng chung Proxy acc chính, chống gửi trùng Captcha đang xử lý, dọn RAM định kỳ mỗi 5 phút, chống lặp vô hạn khi bán rác/cất rương & vá guard tọa độ `(0,0)` lúc học kỹ năng.
 
 ## 🔥 Bản Vá `v2.6.1` (Vá Sạch 4 Lỗi NV Hằng Ngày Bò Mộng — Test Sống C# + Rust)
 - **Gỡ chặn vào Bò Mộng ở `NV #12` (Dây Chuyền Bang) & `NV #14–15` (Mốc 3):** Acc ở bước chờ vào/lập bang (`NV #12`, chưa có bang) và acc Mốc 3 đang giữ chỉ số tiền Bulon (`NV #14–15`) nay đi nhận & làm NV Bò Mộng bình thường khi bật tính năng (đã kiểm chứng sống cả C# và Rust tại `NV #15.1`).

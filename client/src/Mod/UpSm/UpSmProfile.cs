@@ -151,9 +151,9 @@ namespace Mod.UpSm
         {
             if (IsMap12kPipeline)
                 return TargetPower > 0 ? TargetPower : 20_000_000L;
-            if (MilestoneMode == "moc_1_karin" || MilestoneMode == "moc_2_clan" || MilestoneMode == "moc_nappa")
-                return TargetPower > 0 ? TargetPower : 0L;
-            return TargetPower > 0 ? TargetPower : 1500000L;
+            if (MilestoneMode == "moc_3_1m5")
+                return TargetPower > 0 ? TargetPower : 1_500_000L;
+            return TargetPower > 0 ? TargetPower : 0L;
         }
 
         public int GetEffectiveTargetTaskId()
@@ -296,8 +296,8 @@ namespace Mod.UpSm
             p.AutoDropItems = GetBool(el, "auto_drop_items", p.AutoDropItems);
             p.DropSpeedMs = System.Math.Clamp(GetInt(el, "drop_speed_ms", p.DropSpeedMs), 300, 60000);
             p.PickAll = GetBool(el, "pick_all", p.PickAll);
-            var parsedPick = GetIntList(el, "pick_item_ids");
-            if (parsedPick.Count > 0) p.PickItemIDs = parsedPick;
+            if (el.TryGetProperty("pick_item_ids", out var pickEl) && pickEl.ValueKind == JsonValueKind.Array)
+                p.PickItemIDs = GetIntList(el, "pick_item_ids");
             p.SellItemIDs = GetIntList(el, "sell_item_ids");
             p.DropItemIDs = GetIntList(el, "drop_item_ids");
 

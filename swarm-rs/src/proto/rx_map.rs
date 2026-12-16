@@ -43,6 +43,7 @@ pub fn handle_map_info(
         st.zone_id = zone_id;
         st.map_name = map_name;
         st.tile_types = world.build_tile_types(tile_id, &grid);
+        st.tile_types_ready = world.has_tile_sets();
         st.map_grid = Some(grid);
         parse_load_info_map(rd, st, world, false, now_ms, replies)?;
     } else {
@@ -183,6 +184,7 @@ pub fn parse_load_info_map(
             world.invalidate_map_grid(st.map_id);
             let expanded = Arc::new(expand_map_grid_to_fit(&grid, max_req_x, max_req_y));
             st.tile_types = world.build_tile_types(st.tile_id, &expanded);
+            st.tile_types_ready = world.has_tile_sets();
             st.map_grid = Some(expanded);
         } else if cache_grid_if_valid {
             world.store_map_grid(st.map_id, grid.tmw, grid.tmh, grid.maps.clone());

@@ -27,47 +27,34 @@ pub fn allowed_skill3_id(gender: i8) -> Option<i8> {
     }
 }
 
-/// Classify a Skill 3 book item name (6=TDHS, 7=Trị thương, 8=TTNL, None=non-Skill3 book).
+/// Classify a Skill 3 book item name (6=TDHS, 7=Trị thương, 8=TTNL, None=non-Skill3 book) — VN + EN + ID.
 pub fn classify_skill3_book_name(name: &str) -> Option<i8> {
     let f = fold_vi(name);
-    if f.is_empty() {
-        return None;
-    }
-    if f.contains("thaiduonghasan") {
-        Some(SKILL_TDHS)
-    } else if f.contains("trithuong") {
-        Some(SKILL_TRI_THUONG)
-    } else if f.contains("taitaonangluong") {
-        Some(SKILL_TTNL)
-    } else {
-        None
-    }
+    if f.is_empty() { return None; }
+    if f.contains("thaiduonghasan") || f.contains("solarflare") { Some(SKILL_TDHS) }
+    else if f.contains("trithuong") || f.contains("rescure") || f.contains("rescue") { Some(SKILL_TRI_THUONG) }
+    else if f.contains("taitaonangluong") || f.contains("bookofenergy") || f.contains("bukuenergy") || f.contains("regenerate") { Some(SKILL_TTNL) }
+    else { None }
 }
 
 pub fn is_skill3_confirm_text(text: &str, auto_skill3: bool, char_gender: i8) -> bool {
     let f = fold_vi(text);
-    let has_verb = f.contains("cochacmuondung") || f.contains("muonhoc") || f.contains("sudung");
-    if !has_verb || f.contains("thaiduonghasan") || !auto_skill3 {
-        return false;
-    }
-    (char_gender == 1 && f.contains("trithuong"))
-        || (char_gender == 2 && f.contains("taitaonangluong"))
+    let has_verb = ["cochacmuondung", "muonhoc", "sudung", "areyousure", "wanttouse", "wanttolearn", "use", "learn", "yakin", "menggunakan", "pakai", "belajar"]
+        .iter().any(|k| f.contains(k));
+    if !has_verb || f.contains("thaiduonghasan") || f.contains("solarflare") || !auto_skill3 { return false; }
+    (char_gender == 1 && (f.contains("trithuong") || f.contains("rescure") || f.contains("rescue")))
+        || (char_gender == 2 && (f.contains("taitaonangluong") || f.contains("bookofenergy") || f.contains("bukuenergy") || f.contains("regenerate")))
 }
 
 pub fn skill3_book_retry_cooldown_ms(attempt_num: u32) -> i64 {
-    match attempt_num {
-        0 | 1 => 25_000,
-        2 => 120_000,
-        _ => 300_000,
-    }
+    match attempt_num { 0 | 1 => 25_000, 2 => 120_000, _ => 300_000 }
 }
 
 pub fn is_regular_skill_book_confirm_text(text: &str) -> bool {
     let f = fold_vi(text);
-    if f.contains("thaiduonghasan") || f.contains("trithuong") || f.contains("taitaonangluong") {
-        return false;
-    }
-    f.contains("cochacmuondung") && (f.contains("sach") || f.contains("bikip"))
+    if classify_skill3_book_name(text).is_some() { return false; }
+    ["cochacmuondung", "areyousure", "wanttouse", "yakin", "inginmenggunakan"].iter().any(|k| f.contains(k))
+        && ["sach", "bikip", "book", "buku"].iter().any(|k| f.contains(k))
 }
 
 pub fn extract_book_level(name: &str) -> i32 {
@@ -406,7 +393,7 @@ impl Skill3Engine {
         // 1. Confirm pending cmd -43 item request dialog for Skill 3 (or allowed punch/blast skill book)
         if let Some((act, where_loc, index, info)) = st.pending_item_confirm.clone() {
             let confirm_sk3 = is_skill3_confirm_text(&info, prof.auto_skill3, st.gender);
-            let confirm_reg = prof.auto_equip_gear
+            let confirm_reg = (prof.auto_use_punch_book || prof.auto_use_blast_book)
                 && is_regular_skill_book_confirm_text(&info)
                 && crate::bot::potential::should_auto_use_bag_skill_book(
                     prof.auto_use_punch_book,
@@ -442,9 +429,9 @@ impl Skill3Engine {
             if let Ok(meta) = world.meta.read() {
                 for it in st.bag.iter().flatten() {
                     let Some(tpl) = meta.items.get(&it.template_id) else { continue };
-                    if tpl.item_type != 7 || classify_skill3_book_name(&tpl.name) != Some(sk_id) {
-                        continue;
-                    }
+                    let book_sk = classify_skill3_book_name(&tpl.name)
+                        .or_else(|| crate::bot::i18n::skill_id_from_book_template_id(tpl.id).filter(|&id| matches!(id, 6..=8)));
+                    if tpl.item_type != 7 || book_sk != Some(sk_id) { continue; }
                     if tpl.gender != 3 && tpl.gender != st.gender {
                         continue;
                     }
@@ -690,11 +677,7 @@ impl Skill3Engine {
                 let ry = (if sk.dy > 0 { sk.dy } else { 100 } - 15).max(55);
                 if (st.cx - ally.x).abs() > rx || (st.cy - ally.y).abs() > ry {
                     let fy = st.map_grid.as_ref().map(|g| g.find_floor_y(&st.tile_types, ally.x, ally.y)).unwrap_or(ally.y);
-                    st.cx = ally.x;
-                    st.cy = fy;
-                    st.cx_send = st.cx;
-                    st.cy_send = st.cy;
-                    out.push(tx::char_move(false, st.cx, Some(st.cy)));
+                    let _ = crate::world::xmap::move_toward(st, ally.x, fy, 180, false, now_ms, &mut self.ttnl_last_move_ms, out);
                     return Some(format!("Namek lại gần buff Trị thương cho {}...", ally.name));
                 }
             }

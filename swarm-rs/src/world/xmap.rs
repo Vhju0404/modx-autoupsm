@@ -5,6 +5,7 @@ use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::graph::{EdgeKind, MapGraph, PortalSide, RouteEdge};
+pub use crate::world::move_helper::{compute_portal_target, is_at_drop_threshold, is_inside_wp};
 use crate::world::pathfind;
 use crate::world::shared::{compute_bounded_step_y, is_air_map, is_offline_map, SharedWorld};
 
@@ -365,12 +366,25 @@ impl Navigator {
         let inside_before = is_inside_wp(st.cx, st.cy, &wp, st.map_id);
         let aligned = inside_before && (self.portal_probe_mode == 0 || ((st.cx - tx).abs() <= 6 && (st.cy - ty).abs() <= 12));
         if !aligned {
-            if now_ms - self.last_move_ms < 155 {
+            let move_gap = if is_offline_map(st.map_id) || st.reset_point_count >= 2 {
+                220
+            } else if !st.can_auto_play {
+                200
+            } else {
+                155
+            };
+            if now_ms - self.last_move_ms < move_gap {
                 return;
             }
             self.last_move_ms = now_ms;
             let near_portal = (st.cx - tx).abs() <= 140 && (st.cy - ty).abs() <= 140;
-            let hop_cap = if st.reset_point_count >= 2 || near_portal { 48 } else { 96 };
+            let hop_cap = if st.reset_point_count >= 2 {
+                36
+            } else if is_offline_map(st.map_id) || !st.can_auto_play || near_portal {
+                48
+            } else {
+                96
+            };
             let moved_done = teleport_to_capped(st, tx, ty, false, hop_cap, out);
             if !moved_done {
                 return;
@@ -486,10 +500,12 @@ impl Navigator {
             return;
         }
         if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == edge.npc_id).cloned() {
-            if (st.cx - npc.x).abs() > 60 || (st.cy - npc.y).abs() > 60 {
-                if now_ms - self.last_move_ms >= 140 {
+            let npc_y = crate::world::move_helper::resolve_npc_stand_y(st, npc.x, npc.y);
+            if (st.cx - npc.x).abs() > 60 || (st.cy - npc_y).abs() > 60 {
+                let gap = if !st.can_auto_play || is_offline_map(st.map_id) { 200 } else { 140 };
+                if now_ms - self.last_move_ms >= gap {
                     self.last_move_ms = now_ms;
-                    teleport_to(st, npc.x, npc.y, true, out);
+                    teleport_to(st, npc.x, npc_y, true, out);
                 }
                 return;
             }
@@ -510,7 +526,13 @@ pub fn teleport_to(
     snap_floor: bool,
     out: &mut Vec<Packet>,
 ) -> bool {
-    let cap = if st.reset_point_count >= 2 { 48 } else { 96 };
+    let cap = if st.reset_point_count >= 2 {
+        36
+    } else if is_offline_map(st.map_id) || !st.can_auto_play {
+        48
+    } else {
+        96
+    };
     teleport_to_capped(st, dst_x, dst_y, snap_floor, cap, out)
 }
 
@@ -522,7 +544,7 @@ pub fn teleport_to_capped(
     max_hop_px: i16,
     out: &mut Vec<Packet>,
 ) -> bool {
-    let upper = if is_offline_map(st.map_id) { 240 } else { 120 };
+    let upper = if is_offline_map(st.map_id) { 48 } else { 120 };
     let max_safe_hop: i16 = max_hop_px.clamp(24, upper);
     let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
@@ -680,113 +702,29 @@ pub fn move_toward(
         .map(|g| g.find_floor_y(&st.tile_types, dst_x, dst_y))
         .unwrap_or(dst_y);
     let climbing_air = !air && ((cur_on_air && dst_y <= st.cy) || (dst_y < st.cy - 18 && dst_y < dst_floor_y - 18));
-    let min_gap = if climbing_air { crate::bot::combat_helper::AIR_GLIDE_GAP_MS } else if st.reset_point_count >= 2 { 210 } else { 140 };
+    let offline = is_offline_map(st.map_id);
+    let min_gap = if climbing_air {
+        crate::bot::combat_helper::AIR_GLIDE_GAP_MS
+    } else if offline || st.reset_point_count >= 2 {
+        220
+    } else if !st.can_auto_play {
+        200
+    } else {
+        140
+    };
     if now_ms - *last_move_ms < min_gap {
         return false;
     }
     *last_move_ms = now_ms;
-    let upper = if is_offline_map(st.map_id) { 240 } else { 96 };
+    let upper = if offline { 48 } else if st.can_auto_play { 96 } else { 48 };
     let base_cap = max_step.clamp(24, upper);
     let cap = if climbing_air {
         base_cap.min(30)
     } else if st.reset_point_count >= 2 {
-        base_cap.min(48)
+        base_cap.min(36)
     } else {
         base_cap
     };
     let arrived = teleport_to_capped(st, dst_x, dst_y, false, cap, out);
     arrived || (!exact && (dst_x - st.cx).abs() + (dst_y - st.cy).abs() <= 36)
-}
-
-pub fn compute_portal_target(
-    min_x: i16,
-    min_y: i16,
-    max_x: i16,
-    max_y: i16,
-    is_enter: bool,
-    is_offline: bool,
-    map_w: i16,
-    floor_y: i16,
-    probe_mode: u8,
-) -> (i16, i16) {
-    let mut safe_lo_x = if max_x >= 10 { min_x.max(10) } else { min_x };
-    let mut safe_hi_x = if map_w > 20 && min_x <= map_w - 10 {
-        max_x.min(map_w - 10)
-    } else {
-        max_x
-    };
-    if safe_lo_x > safe_hi_x {
-        safe_lo_x = min_x;
-        safe_hi_x = max_x;
-    }
-
-    let is_left_edge = !is_enter && max_x <= 60;
-    let is_right_edge = !is_enter && map_w > 120 && min_x >= map_w - 60;
-    let tx = if is_left_edge {
-        match probe_mode {
-            1 => max_x.clamp(safe_lo_x, safe_hi_x),
-            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
-            _ => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
-        }
-    } else if is_right_edge {
-        match probe_mode {
-            1 => min_x.clamp(safe_lo_x, safe_hi_x),
-            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
-            3 => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
-            _ => (min_x + 4).clamp(safe_lo_x, safe_hi_x),
-        }
-    } else {
-        ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x)
-    };
-
-    let floor_inside = !is_enter && floor_y >= min_y && floor_y <= max_y;
-    let eff_max_y = if floor_inside { floor_y } else { max_y };
-    let mid_y = (min_y + eff_max_y) / 2;
-    let ty = match probe_mode {
-        0 => {
-            if is_enter || is_offline {
-                // Ground-truth Waypoint.cs:110: offline/house doors land on exact floor/max_y (on_air = 0)
-                if (floor_y - max_y).abs() <= 36 {
-                    floor_y.clamp(min_y, max_y)
-                } else {
-                    max_y
-                }
-            } else if floor_inside {
-                // Normal ground portal: stand on floor inside hitbox (on_air = 0)
-                floor_y
-            } else {
-                // Overhead / air portal (e.g. Rừng Karin 47->46): aim vertical midpoint
-                mid_y
-            }
-        }
-        1 => {
-            if is_enter || is_offline || floor_inside {
-                mid_y
-            } else if eff_max_y > min_y + 24 {
-                (eff_max_y - 12).clamp(min_y, eff_max_y)
-            } else {
-                (eff_max_y - 2).clamp(min_y, eff_max_y)
-            }
-        }
-        2 => {
-            if eff_max_y > min_y + 4 {
-                (min_y + 2).clamp(min_y, eff_max_y)
-            } else {
-                max_y
-            }
-        }
-        _ => if floor_inside { floor_y } else { max_y },
-    };
-    (tx, ty)
-}
-
-pub fn is_at_drop_threshold(cx: i16, cy: i16, tx: i16, ty: i16, map_h: i16, is_air: bool) -> bool {
-    (is_air && map_h > 48 && cy >= map_h - 48 && (cx - tx).abs() <= 96) || (cx == tx && cy == ty)
-}
-
-fn is_inside_wp(cx: i16, cy: i16, wp: &crate::state::Waypoint, map_id: u16) -> bool {
-    if (map_id == 47 || is_air_map(map_id)) && cy <= wp.min_y + wp.max_y && cx > wp.min_x && cx < wp.max_x {
-        return true;
-    }
-    cx >= wp.min_x && cx <= wp.max_x && cy >= wp.min_y && cy <= wp.max_y
 }

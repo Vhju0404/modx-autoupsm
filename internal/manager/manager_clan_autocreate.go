@@ -22,7 +22,9 @@ type goldPumpSession struct {
 	SpotZone     int
 	DropX        int
 	DropY        int
-	State        string // "waiting_mule" | "spot_selected" | "dropped"
+	State        string // "queued" | "waiting_mule" | "spot_selected" | "dropped"
+	Dispatched   bool
+	DispatchedAt int64
 	UpdatedAt    int64
 }
 
@@ -80,7 +82,8 @@ func (m *Manager) tryElectAutoCreateClans(
 	m.ensureAuxMapsLocked()
 	creatingBySv := make(map[string]bool)
 	for cid, ts := range m.activeAutoCreators {
-		if nowMs-ts > 600_000 {
+		rt := m.runtimes[cid]
+		if nowMs-ts > 600_000 || rt == nil || !rt.Running || !rt.Connected {
 			delete(m.activeAutoCreators, cid)
 			continue
 		}
@@ -100,6 +103,9 @@ func (m *Manager) tryElectAutoCreateClans(
 			continue
 		}
 		founderID := pool[0]
+		if !m.hub.IsConnected(founderID) {
+			continue
+		}
 		m.activeAutoCreators[founderID] = nowMs
 		delete(m.clanReadyPool, founderID)
 		elected = append(elected, struct {
@@ -111,20 +117,11 @@ func (m *Manager) tryElectAutoCreateClans(
 
 	for _, e := range elected {
 		m.addLog("INFO", e.svID, fmt.Sprintf("🏰 Tự Tạo Bang SLL (%s): giao clone %s gom vàng & tạo Bang mới!", cfg.AutoCreateMode, e.accID))
-		_ = m.hub.SendTo(e.accID, protocol.ServerCmd{
-			Cmd: "clan_create_assign",
-			Data: map[string]interface{}{
-				"method":         cfg.AutoCreateMode,
-				"gold_need":      cfg.AutoCreateGoldNeed,
-				"name_prefix":    cfg.AutoCreateNamePrefix,
-				"daily_level":    cfg.DailyLevel,
-				"daily_do_mob":   cfg.DailyDoMob,
-				"daily_do_gold":  cfg.DailyDoGold,
-				"daily_do_kill":  cfg.DailyDoKill,
-				"daily_do_thief": cfg.DailyDoThief,
-				"sll_pipeline":   true,
-			},
-		})
+		if err := m.sendPipelineAutoCreateAssign(e.accID, cfg); err != nil {
+			m.mu.Lock()
+			delete(m.activeAutoCreators, e.accID)
+			m.mu.Unlock()
+		}
 	}
 }
 
@@ -183,6 +180,12 @@ func (m *Manager) onClanCreated(acc model.Account, msg string) {
 			UpdatedAt:       model.NowUnixMs(),
 		}
 		_ = m.store.AppendClan(ct)
+		m.mu.RLock()
+		poolEmpty := len(m.clanReadyPool) == 0
+		m.mu.RUnlock()
+		if poolEmpty {
+			m.scheduleLeaderIdleClose(ct.ID, acc.ID, "Chưa có clone chờ vào Bang")
+		}
 		m.notifyUI()
 		go m.CoordinateClanPoolNow()
 		return
@@ -302,6 +305,29 @@ func (m *Manager) onGoldNeed(acc model.Account, msg string) {
 		sess.MuleID = mules[0].ID
 	}
 	muleID := sess.MuleID
+	// Kiểm tra xem muleID có đang phục vụ receiver khác hay đã phát lệnh cho chính receiver này rồi
+	otherServingMule := false
+	for rid, s := range m.goldPumpSessions {
+		if rid != acc.ID && s.MuleID == muleID && s.State != "queued" {
+			otherServingMule = true
+			break
+		}
+	}
+	shouldDispatch := false
+	if otherServingMule {
+		sess.State = "queued"
+		sess.Dispatched = false
+	} else {
+		if sess.State == "queued" {
+			sess.State = "waiting_mule"
+		}
+		// Không gửi lại gold_pump_assign mỗi 8s nếu mule đang phục vụ chính receiver này (tránh hủy nav giữa đường)
+		if !sess.Dispatched || (sess.State == "waiting_mule" && nowMs-sess.DispatchedAt >= 35_000) {
+			sess.Dispatched = true
+			sess.DispatchedAt = nowMs
+			shouldDispatch = true
+		}
+	}
 	spotMap := sess.SpotMap
 	spotZone := sess.SpotZone
 	recChar := sess.ReceiverChar
@@ -318,7 +344,7 @@ func (m *Manager) onGoldNeed(acc model.Account, msg string) {
 		return
 	}
 
-	if m.hub.IsConnected(muleID) {
+	if shouldDispatch && m.hub.IsConnected(muleID) {
 		_ = m.hub.SendTo(muleID, protocol.ServerCmd{
 			Cmd: "gold_pump_assign",
 			Data: map[string]interface{}{
@@ -346,15 +372,19 @@ func (m *Manager) onGoldMuleSpot(acc model.Account, msg string) {
 	m.mu.Lock()
 	m.ensureAuxMapsLocked()
 	sess := m.goldPumpSessions[recID]
+	hasSess := false
+	var needGold int64
 	if sess != nil {
 		sess.SpotMap = spotMap
 		sess.SpotZone = spotZone
 		sess.State = "spot_selected"
 		sess.UpdatedAt = nowMs
+		needGold = sess.NeedGold
+		hasSess = true
 	}
 	m.mu.Unlock()
 
-	if sess != nil && m.hub.IsConnected(recID) {
+	if hasSess && m.hub.IsConnected(recID) {
 		_ = m.hub.SendTo(recID, protocol.ServerCmd{
 			Cmd: "gold_pump_assign",
 			Data: map[string]interface{}{
@@ -362,7 +392,7 @@ func (m *Manager) onGoldMuleSpot(acc model.Account, msg string) {
 				"mule_id":   acc.ID,
 				"spot_map":  spotMap,
 				"spot_zone": spotZone,
-				"gold_need": sess.NeedGold,
+				"gold_need": needGold,
 			},
 		})
 	}
@@ -460,7 +490,76 @@ func (m *Manager) onGoldPicked(acc model.Account, msg string) {
 			Cmd:  "gold_pump_ack",
 			Data: map[string]interface{}{"receiver_id": acc.ID},
 		})
+		m.dispatchNextQueuedGoldPump(muleID)
 	}
+}
+
+func (m *Manager) dispatchNextQueuedGoldPump(muleID string) {
+	if muleID == "" || !m.hub.IsConnected(muleID) {
+		return
+	}
+	nowMs := model.NowUnixMs()
+	var next *goldPumpSession
+	m.mu.Lock()
+	m.ensureAuxMapsLocked()
+	for _, s := range m.goldPumpSessions {
+		if s.MuleID == muleID && s.State != "queued" {
+			m.mu.Unlock()
+			return
+		}
+	}
+	for _, s := range m.goldPumpSessions {
+		if s.MuleID == muleID && s.State == "queued" {
+			s.State = "waiting_mule"
+			s.Dispatched = true
+			s.DispatchedAt = nowMs
+			s.UpdatedAt = nowMs
+			cp := *s
+			next = &cp
+			break
+		}
+	}
+	m.mu.Unlock()
+	if next != nil {
+		_ = m.hub.SendTo(muleID, protocol.ServerCmd{
+			Cmd: "gold_pump_assign",
+			Data: map[string]interface{}{
+				"role":          "mule",
+				"receiver_id":   next.ReceiverID,
+				"receiver_char": next.ReceiverChar,
+				"spot_map":      next.SpotMap,
+				"spot_zone":     next.SpotZone,
+				"allowed_chars": m.collectFleetCharNames(next.ServerID),
+			},
+		})
+	}
+}
+
+func (m *Manager) isBusyForSparringTargetLocked(svID, accID string, rt *model.AccountRuntime) bool {
+	if rt == nil || !rt.Running || !rt.Connected || rt.Paused || rt.InPrivateMap {
+		return true
+	}
+	switch rt.FSMState {
+	case "CLAN", "CLAN_LEADER", "DEAD", "PVP", "BUFF", "STORE", "SELL":
+		return true
+	}
+	if m.activeAutoCreators[accID] > 0 || m.isAnySquadFounderLocked(svID, accID) || m.isChallengeParticipantLocked(accID) {
+		return true
+	}
+	if _, busyGold := m.goldPumpSessions[accID]; busyGold {
+		return true
+	}
+	for hid, s := range m.pvpKillSessions {
+		if hid == accID {
+			return true
+		}
+		for _, tid := range s.TargetIDs {
+			if tid == accID {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // onDailyKillNeed gom 1-3 acc đang rảnh/train cùng server về 1 khu vắng bật Cờ Đen đứng im cho acc làm NV Bò Mộng đấm.
@@ -510,17 +609,21 @@ func (m *Manager) onDailyKillNeed(acc model.Account, msg string) {
 		m.mu.Unlock()
 		return
 	}
-	activeFounderID := m.squadActiveFounder[acc.ServerID]
-	var targets, dailyFallback []model.Account
+	hunterRt := m.runtimes[acc.ID]
+	hunterNv12 := (hunterRt != nil && hunterRt.TaskID == 12 && !hunterRt.HasClan) || m.isAnySquadFounderLocked(acc.ServerID, acc.ID)
+	var targets, dailyFallback, nv12Sibling []model.Account
 	for _, cand := range accs {
-		if cand.ID == acc.ID || cand.ID == activeFounderID || cand.ServerID != acc.ServerID || isAuxRole(cand.AccountRole) || busyTargets[cand.ID] {
+		if cand.ID == acc.ID || cand.ServerID != acc.ServerID || isAuxRole(cand.AccountRole) || busyTargets[cand.ID] {
 			continue
 		}
 		rt := m.runtimes[cand.ID]
-		if rt == nil || !rt.Running || !rt.Connected || rt.CharName == "" || rt.TaskID < 8 {
+		if rt == nil || rt.CharName == "" || rt.TaskID < 8 || m.isBusyForSparringTargetLocked(acc.ServerID, cand.ID, rt) {
 			continue
 		}
-		if rt.FSMState == "CLAN" || rt.FSMState == "DEAD" || rt.FSMState == "PVP" || rt.FSMState == "BUFF" || isBusyMainQuestForPvp(rt) {
+		if isBusyMainQuestForPvp(rt) {
+			if hunterNv12 && len(nv12Sibling) == 0 && rt.TaskID == 12 && !rt.HasClan && rt.FSMState != "QUEST" {
+				nv12Sibling = append(nv12Sibling, cand)
+			}
 			continue
 		}
 		if rt.FSMState == "DAILY" {
@@ -536,6 +639,8 @@ func (m *Manager) onDailyKillNeed(acc model.Account, msg string) {
 	}
 	if len(targets) == 0 && len(dailyFallback) > 0 {
 		targets = dailyFallback
+	} else if len(targets) == 0 && len(nv12Sibling) > 0 {
+		targets = nv12Sibling
 	}
 	if len(targets) == 0 {
 		m.mu.Unlock()
@@ -614,17 +719,30 @@ func (m *Manager) releasePvpSession(hunterID string) {
 }
 
 func (m *Manager) onAuxClientDisconnect(accountID string) {
+	var cancelGoldPeers, dropHunters, freedMules []string
 	m.mu.Lock()
 	m.ensureAuxMapsLocked()
 	m.ensureSquadMapsLocked()
 	delete(m.activeAutoCreators, accountID)
-	delete(m.goldPumpSessions, accountID)
-	for sv, fid := range m.squadActiveFounder {
-		if fid == accountID {
-			delete(m.squadActiveFounder, sv)
+	if sess := m.goldPumpSessions[accountID]; sess != nil {
+		if sess.State != "queued" {
+			cancelGoldPeers = append(cancelGoldPeers, sess.MuleID)
+			freedMules = append(freedMules, sess.MuleID)
+		}
+		delete(m.goldPumpSessions, accountID)
+	}
+	for rid, sess := range m.goldPumpSessions {
+		if sess.MuleID == accountID && sess.State != "dropped" {
+			cancelGoldPeers = append(cancelGoldPeers, rid)
+			delete(m.goldPumpSessions, rid)
 		}
 	}
-	var dropHunters []string
+	for sv := range m.squadActiveFounder {
+		m.removeSquadFounderLocked(sv, accountID)
+	}
+	for sv := range m.squadExtraFounders {
+		m.removeSquadFounderLocked(sv, accountID)
+	}
 	for hid, s := range m.pvpKillSessions {
 		if hid == accountID {
 			dropHunters = append(dropHunters, hid)
@@ -642,6 +760,10 @@ func (m *Manager) onAuxClientDisconnect(accountID string) {
 		}
 	}
 	m.mu.Unlock()
+	m.sendGoldPumpCancel(cancelGoldPeers)
+	for _, mid := range freedMules {
+		m.dispatchNextQueuedGoldPump(mid)
+	}
 	for _, hid := range dropHunters {
 		m.releasePvpSession(hid)
 	}
@@ -649,11 +771,16 @@ func (m *Manager) onAuxClientDisconnect(accountID string) {
 
 func (m *Manager) tickAutoCreateAndHelpers() {
 	nowMs := model.NowUnixMs()
-	var expiredHunters []string
+	var expiredHunters, expiredGoldPeers, freedMules []string
 	m.mu.Lock()
 	m.ensureAuxMapsLocked()
 	for rid, s := range m.goldPumpSessions {
 		if nowMs-s.UpdatedAt > 120_000 {
+			expiredGoldPeers = append(expiredGoldPeers, rid)
+			if s.State != "queued" && s.MuleID != "" {
+				expiredGoldPeers = append(expiredGoldPeers, s.MuleID)
+				freedMules = append(freedMules, s.MuleID)
+			}
 			delete(m.goldPumpSessions, rid)
 		}
 	}
@@ -663,6 +790,10 @@ func (m *Manager) tickAutoCreateAndHelpers() {
 		}
 	}
 	m.mu.Unlock()
+	m.sendGoldPumpCancel(expiredGoldPeers)
+	for _, mid := range freedMules {
+		m.dispatchNextQueuedGoldPump(mid)
+	}
 	for _, hid := range expiredHunters {
 		m.releasePvpSession(hid)
 	}
@@ -700,16 +831,20 @@ func (m *Manager) collectFleetCharNames(svID string) []string {
 }
 
 func (m *Manager) onGoldMuleHello(acc model.Account) {
-	m.mu.RLock()
+	nowMs := model.NowUnixMs()
+	m.mu.Lock()
 	var pending *goldPumpSession
 	for _, s := range m.goldPumpSessions {
 		if s.MuleID == acc.ID && s.State == "waiting_mule" {
+			s.Dispatched = true
+			s.DispatchedAt = nowMs
+			s.UpdatedAt = nowMs
 			cp := *s
 			pending = &cp
 			break
 		}
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	if pending != nil {
 		_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
 			Cmd: "gold_pump_assign",
@@ -722,7 +857,9 @@ func (m *Manager) onGoldMuleHello(acc model.Account) {
 				"allowed_chars": m.collectFleetCharNames(acc.ServerID),
 			},
 		})
+		return
 	}
+	m.dispatchNextQueuedGoldPump(acc.ID)
 }
 
 // GetGoldMuleRows trả trạng thái live của tất cả acc Nhả Vàng để hiển thị trong Tab Dây Chuyền Bang.
@@ -771,26 +908,4 @@ func (m *Manager) GetGoldMuleRows() []model.GoldMuleRow {
 		out = append(out, row)
 	}
 	return out
-}
-
-// isBusyMainQuestForPvp chặn Bò Mộng Đánh người cướp acc đang chạy bước NV chính tuyến (Luật 14).
-// Cho phép acc đang cày mốc SM tự do (NV#14.0 / NV#15.0 / NV#17+), kể cả khi đang đứng nhận Bò Mộng tại Rừng Karin(47).
-func isBusyMainQuestForPvp(rt *model.AccountRuntime) bool {
-	if rt == nil {
-		return false
-	}
-	if rt.FSMState == "QUEST" || strings.HasPrefix(rt.StatusText, "Làm NV#") {
-		return true
-	}
-	switch {
-	case rt.TaskID <= 12 || rt.TaskID == 13 || rt.TaskID == 16:
-		return true
-	case rt.TaskID == 14 && rt.TaskIndex >= 1:
-		return true
-	case rt.TaskID == 15 && rt.TaskIndex >= 1:
-		return true
-	case rt.MapID == 46 || (rt.MapID == 47 && rt.TaskID < 12):
-		return true
-	}
-	return false
 }

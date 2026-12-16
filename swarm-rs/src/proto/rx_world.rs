@@ -24,11 +24,12 @@ pub fn handle_not_map(
             let _ = rd.read_i8();
             st.phase = ScreenPhase::SyncingStatic;
 
+            let has_tiles = world.has_tile_sets();
             let (need_data, need_map, need_skill, need_item) = {
                 let m = world.meta.read().unwrap();
                 (
                     !m.has_data || m.vs_data != vs_data,
-                    !m.has_map || m.vs_map != vs_map,
+                    !m.has_map || m.vs_map != vs_map || !has_tiles,
                     !m.has_skill || m.vs_skill != vs_skill,
                     !m.has_item || m.vs_item != vs_item,
                 )
@@ -86,6 +87,7 @@ pub fn handle_not_map(
                 st.zone_id = st.pending_zone_id;
                 st.map_name = st.pending_map_name.clone();
                 st.tile_types = world.build_tile_types(st.tile_id, &grid);
+                st.tile_types_ready = world.has_tile_sets();
                 st.map_grid = Some(grid);
                 let mut rest_rd = Reader::new(&raw_rest);
                 parse_load_info_map(&mut rest_rd, st, world, exact_match, now_ms, replies)?;

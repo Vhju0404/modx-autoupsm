@@ -13,6 +13,19 @@ public class Rms
 		if (filename == RMS_acc || filename == RMS_pass || filename == RMS_check || filename == ServerListScreen.RMS_svselect) return true;
 		return filename.StartsWith(RMS_userAo, StringComparison.Ordinal);
 	}
+	/// <summary>Tách cache dữ liệu tĩnh (`NRdata*`/`NRmap*`/`NRskill*`/`NRitem*`/`NR_*`) theo ngôn ngữ server (`0`=VN giữ nguyên, `1`=u1 EN, `2`=naga ID) để không ghi đè chéo nhau khi chạy chung!</summary>
+	public static string ScopeStaticKey(string filename) => ScopeStaticKey(filename, GameConfig.Language);
+	public static string ScopeStaticKey(string filename, int lang)
+	{
+		if (string.IsNullOrEmpty(filename) || lang == 0) return filename;
+		if (filename.StartsWith("NR_", StringComparison.Ordinal)
+			|| filename.StartsWith("NRdata", StringComparison.Ordinal)
+			|| filename.StartsWith("NRmap", StringComparison.Ordinal)
+			|| filename.StartsWith("NRskill", StringComparison.Ordinal)
+			|| filename.StartsWith("NRitem", StringComparison.Ordinal))
+			return "L" + lang + "_" + filename;
+		return filename;
+	}
 	private static int imageGeneration;
 	internal static int ImageGeneration => System.Threading.Volatile.Read(ref imageGeneration);
 	private static readonly Lazy<string> CacheDirectory = new Lazy<string>(() =>
@@ -47,11 +60,12 @@ public class Rms
 			}
 			return;
 		}
+		string scoped = ScopeStaticKey(filename);
 		lock (CacheLock)
 		{
-			__saveRMS(filename, data);
+			__saveRMS(scoped, data);
 		}
-		Image.RmsChanged(filename);
+		Image.RmsChanged(scoped);
 	}
 
 	public static sbyte[] loadRMS(string filename)
@@ -63,9 +77,10 @@ public class Rms
 				return MemRms.TryGetValue(filename, out var data) ? (sbyte[])data.Clone() : null;
 			}
 		}
+		string scoped = ScopeStaticKey(filename);
 		lock (CacheLock)
 		{
-			return __loadRMS(filename);
+			return __loadRMS(scoped);
 		}
 	}
 
@@ -158,9 +173,10 @@ public class Rms
 
 	internal static byte[] ReadBytes(string filename)
 	{
+		string scoped = ScopeStaticKey(filename);
 		lock (CacheLock)
 		{
-			try { return File.ReadAllBytes(Path.Combine(GetCachePath(), filename)); }
+			try { return File.ReadAllBytes(Path.Combine(GetCachePath(), scoped)); }
 			catch (IOException) { return null; }
 			catch (UnauthorizedAccessException) { return null; }
 		}
@@ -169,11 +185,12 @@ public class Rms
 	internal static bool TryReadInfo(string filename, out long length, out byte first)
 	{
 		length = 0; first = 0;
+		string scoped = ScopeStaticKey(filename);
 		lock (CacheLock)
 		{
 			try
 			{
-				using var stream = new FileStream(Path.Combine(GetCachePath(), filename), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1);
+				using var stream = new FileStream(Path.Combine(GetCachePath(), scoped), FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1);
 				length = stream.Length;
 				int value = stream.ReadByte();
 				if (value < 0) return false;
@@ -343,8 +360,9 @@ public class Rms
 	{
 		try
 		{
-			lock (CacheLock) File.Delete(Path.Combine(GetCachePath(), path));
-			Image.RmsChanged(path, deleted: true);
+			string scoped = ScopeStaticKey(path);
+			lock (CacheLock) File.Delete(Path.Combine(GetCachePath(), scoped));
+			Image.RmsChanged(scoped, deleted: true);
 		}
 		catch (Exception)
 		{

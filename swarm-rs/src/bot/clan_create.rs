@@ -62,6 +62,7 @@ pub struct ClanCreateEngine {
     // Receiver pump state (2s manual pick loop)
     rec_loot: crate::bot::loot_pick::LootPickState,
     rec_paired: bool,
+    rec_paired_at_ms: i64,
     rec_spot_map: i32,
     rec_spot_zone: i8,
     rec_dropped: bool,
@@ -168,6 +169,23 @@ impl ClanCreateEngine {
         }
     }
 
+    pub fn on_reconnect(&mut self) {
+        self.rec_loot.clear();
+        self.mule_dead_ms = 0;
+        self.last_emblem_req_ms = 0;
+        self.last_create_send_ms = 0;
+        self.rec_last_ready_ms = 0;
+        self.rec_last_need_ms = 0;
+    }
+
+    pub fn apply_gold_pump_cancel(&mut self) {
+        if self.is_gold_mule {
+            self.apply_gold_pump_ack();
+        } else {
+            self.reset_receiver_pump();
+        }
+    }
+
     pub fn apply_gold_pump_ack(&mut self) {
         self.mule_waiting_ack = false;
         self.mule_receiver_id.clear();
@@ -180,6 +198,7 @@ impl ClanCreateEngine {
 
     pub fn apply_gold_pump_assign_receiver(&mut self, spot_map: i32, spot_zone: i8, gold_need: i64) {
         self.rec_paired = true;
+        self.rec_paired_at_ms = 0;
         self.rec_spot_map = spot_map;
         self.rec_spot_zone = spot_zone;
         if gold_need > 0 {
@@ -207,7 +226,14 @@ impl ClanCreateEngine {
             return;
         }
         let f = fold_vi(text);
-        if f.contains("datontai") || f.contains("trungten") || f.contains("tenbangkhonghople") {
+        if [
+            "datontai", "trungten", "tenbangkhonghople",
+            "alreadyexist", "alreadyused", "invalidname", "duplicate",
+            "sudahada", "namatidakvalid", "sudahdigunakan",
+        ]
+        .iter()
+        .any(|k| f.contains(k))
+        {
             self.name_suffix += 1;
             self.last_create_send_ms = 0;
         }
@@ -247,8 +273,14 @@ impl ClanCreateEngine {
         if base.len() < 4 {
             base.push_str("HT");
         }
-        let cand = if attempt <= 0 { base } else { format!("{}{}", base, attempt) };
-        cand.chars().take(15).collect()
+        if attempt <= 0 {
+            return base.chars().take(15).collect();
+        }
+        let suffix = attempt.to_string();
+        let max_base = 15usize.saturating_sub(suffix.chars().count());
+        let mut out: String = base.chars().take(max_base).collect();
+        out.push_str(&suffix);
+        out
     }
 
     pub fn should_activate_profile_auto_create(
@@ -472,6 +504,12 @@ impl ClanCreateEngine {
             return None;
         }
 
+        if self.rec_gold_before_pick >= 0 && st.xu > self.rec_gold_before_pick {
+            self.rec_gold_before_pick = st.xu;
+            events.push(BotEvent::Custom("gold_picked".into(), st.xu.to_string()));
+            self.rec_dropped = false;
+        }
+
         if st.xu >= self.create_gold_need {
             self.reset_receiver_pump();
             if st.clan_emblems.is_empty() {
@@ -522,6 +560,13 @@ impl ClanCreateEngine {
             }
         }
 
+        if self.rec_paired {
+            if self.rec_paired_at_ms == 0 {
+                self.rec_paired_at_ms = now_ms;
+            } else if now_ms - self.rec_paired_at_ms >= 125_000 {
+                self.reset_receiver_pump();
+            }
+        }
         if !self.rec_paired {
             if now_ms - self.rec_last_need_ms >= 8_000 {
                 self.rec_last_need_ms = now_ms;
@@ -562,7 +607,10 @@ impl ClanCreateEngine {
         let nearest_gold = st
             .items
             .iter()
-            .filter(|it| Self::is_gold_item(it, world))
+            .filter(|it| {
+                !self.rec_loot.is_skipped(&crate::bot::loot_pick::make_loot_key(it), now_ms)
+                    && Self::is_gold_item(it, world)
+            })
             .min_by_key(|it| (st.cx - it.x).abs() as i32 + (st.cy - it.y).abs() as i32)
             .cloned();
         if let Some(gold) = nearest_gold {
@@ -598,6 +646,7 @@ impl ClanCreateEngine {
 
     fn reset_receiver_pump(&mut self) {
         self.rec_paired = false;
+        self.rec_paired_at_ms = 0;
         self.rec_loot.clear();
         self.rec_spot_map = -1;
         self.rec_spot_zone = -1;
@@ -715,5 +764,41 @@ mod tests {
         evs.clear();
         let _ = cc.tick_founder(&mut st, &prof, &world, &mut nav, &mut clan, 4_500, &mut out, &mut evs);
         assert!(out.iter().any(|p| p.cmd == -46 && p.data == vec![1]));
+    }
+
+    #[test]
+    fn receiver_unpairs_after_timeout_or_cancel_and_re_emits_gold_need() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut cc = ClanCreateEngine::default();
+        cc.configure_role("clone");
+        cc.apply_create_assign("gold_mule", 10_000, "HT", true, false, 0, true, false, true, false);
+        cc.apply_gold_pump_assign_receiver(42, 7, 10_000);
+
+        let mut st = SessionState::default();
+        st.char_name = "Founder2".into();
+        st.map_id = 42;
+        st.zone_id = 7;
+        st.xu = 500;
+        let prof = FarmProfile::default();
+        let mut nav = Navigator::default();
+        let mut clan = ClanCoordinator::default();
+        let mut out = Vec::new();
+        let mut evs = Vec::new();
+
+        let _ = cc.tick_founder(&mut st, &prof, &world, &mut nav, &mut clan, 10_000, &mut out, &mut evs);
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "gold_spot_ready")));
+        assert!(!evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "gold_need")));
+        evs.clear();
+
+        // Past 125s timeout -> auto resets rec_paired and emits gold_need again
+        let _ = cc.tick_founder(&mut st, &prof, &world, &mut nav, &mut clan, 140_000, &mut out, &mut evs);
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "gold_need")));
+
+        // Cancel command also immediately unpairs
+        cc.apply_gold_pump_assign_receiver(42, 7, 10_000);
+        cc.apply_gold_pump_cancel();
+        evs.clear();
+        let _ = cc.tick_founder(&mut st, &prof, &world, &mut nav, &mut clan, 150_000, &mut out, &mut evs);
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "gold_need")));
     }
 }

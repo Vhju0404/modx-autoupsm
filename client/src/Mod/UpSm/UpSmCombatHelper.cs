@@ -275,13 +275,19 @@ namespace Mod.UpSm
 
         public static int PickSafeBestZonePure(int currentZone, int maxPlayers, int curOtherPlayers, bool forcedSwitch,
             IReadOnlyList<(int zoneId, int numPlayers, int cap, bool blacklisted)> zones)
+            => PickSafeBestZoneSeededPure(currentZone, maxPlayers, curOtherPlayers, forcedSwitch, zones, 0);
+
+        public static int PickSafeBestZoneSeededPure(int currentZone, int maxPlayers, int curOtherPlayers, bool forcedSwitch,
+            IReadOnlyList<(int zoneId, int numPlayers, int cap, bool blacklisted)> zones, int seed)
         {
             if (zones == null || zones.Count == 0) return -1;
+            int len = zones.Count;
+            int start = ((seed % len) + len) % len;
             int best = -1, bestCnt = int.MaxValue;
             int fallback = -1, fallbackCnt = int.MaxValue;
-            for (int i = 0; i < zones.Count; i++)
+            for (int s = 0; s < len; s++)
             {
-                var z = zones[i];
+                var z = zones[(start + s) % len];
                 if (z.zoneId == currentZone || z.blacklisted) continue;
                 int cap = z.cap > 0 ? z.cap : 15;
                 if (z.numPlayers >= cap) continue;
@@ -659,16 +665,21 @@ namespace Mod.UpSm
             return !string.IsNullOrWhiteSpace(text);
         }
 
-        public static int FindStorableLootBagIndex(Char me, UpSmProfile prof)
+        public static int FindStorableLootBagIndex(Char me, UpSmProfile prof, Func<int, int, bool> isSlotBlocked = null)
         {
             Item[] bag = me?.arrItemBag;
             if (bag == null) return -1;
             for (int i = 0; i < bag.Length; i++)
-                if (UpSmPotentialAndGear.ShouldKeepForBox(bag[i], prof)) return i;
+            {
+                Item it = bag[i];
+                if (it?.template == null) continue;
+                if (isSlotBlocked != null && isSlotBlocked(it.indexUI, it.template.id)) continue;
+                if (UpSmPotentialAndGear.ShouldKeepForBox(it, prof)) return i;
+            }
             return -1;
         }
 
-        public static int FindTrashBagIndex(Char me, UpSmProfile prof)
+        public static int FindTrashBagIndex(Char me, UpSmProfile prof, Func<int, int, bool> isSlotBlocked = null)
         {
             Item[] bag = me?.arrItemBag;
             if (bag == null) return -1;
@@ -677,6 +688,7 @@ namespace Mod.UpSm
             {
                 Item it = bag[i];
                 if (it?.template == null) continue;
+                if (isSlotBlocked != null && isSlotBlocked(it.indexUI, it.template.id)) continue;
                 if (UpSmPotentialAndGear.ShouldKeepForBox(it, prof)) continue;
                 if (UpSmGroupAndDrop.IsProtectedFromDrop(it.template.id, it.template.type, false, prof?.SatelliteItemID ?? -1)) continue;
                 int tp = it.template.type;

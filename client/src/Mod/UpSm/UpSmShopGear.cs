@@ -137,7 +137,7 @@ namespace Mod.UpSm
         {
             if (!activeSession || string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("khongduvang", StringComparison.Ordinal) || f.Contains("thieuvang", StringComparison.Ordinal))
+            if (UpSmI18n.IsNotEnoughGoldNotice(f))
             {
                 // Món vừa bấm thiếu vàng -> chốt bỏ slot đó, nhả cờ chờ để thử món rẻ hơn kế tiếp trong danh sách ưu tiên
                 if (pendingBuySlot >= 0) attemptedBuySlots.Add(pendingBuySlot);
@@ -145,7 +145,7 @@ namespace Mod.UpSm
                 pendingBuyTpl = -1;
                 buyAckWaitUntilMs = 0;
             }
-            else if ((f.Contains("khongtheban", StringComparison.Ordinal) || f.Contains("khongbanduoc", StringComparison.Ordinal)) && sellQuotedIndex >= 0)
+            else if (UpSmI18n.IsCannotSellNotice(f) && sellQuotedIndex >= 0)
             {
                 skippedSellSlots.Add(sellQuotedIndex);
                 sellQuotedIndex = -1;
@@ -414,7 +414,7 @@ namespace Mod.UpSm
                 {
                     if (nowMs - lastActionAtMs >= 500L)
                     {
-                        int openIdx = GameOps.FindMenuIndexContains("cuahang", "shop", "muaban", "ban");
+                        int openIdx = GameOps.FindMenuIndexContains("cuahang", "shop", "store", "muaban", "ban", "buy", "sell", "toko", "beli", "jual");
                         if (openIdx < 0) openIdx = 0;
                         if (GameOps.SelectMenuIndex(openIdx))
                             lastActionAtMs = nowMs;

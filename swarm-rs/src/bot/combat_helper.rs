@@ -323,6 +323,7 @@ pub fn should_crowd_switch_zone(max_players_in_zone: i32, other_players: i32) ->
     max_players_in_zone > 0 && other_players >= max_players_in_zone
 }
 
+#[allow(dead_code)]
 pub fn pick_safe_best_zone(
     current_zone: i8,
     max_players: i32,
@@ -330,9 +331,27 @@ pub fn pick_safe_best_zone(
     forced_switch: bool,
     zones: &[(i8, i8, i8, bool)],
 ) -> Option<i8> {
+    pick_safe_best_zone_seeded(current_zone, max_players, cur_other_players, forced_switch, zones, 0)
+}
+
+/// Rotates tie-breaking across equal-population zones using `seed` so SLL fleets don't stampede into K0.
+pub fn pick_safe_best_zone_seeded(
+    current_zone: i8,
+    max_players: i32,
+    cur_other_players: i32,
+    forced_switch: bool,
+    zones: &[(i8, i8, i8, bool)],
+    seed: usize,
+) -> Option<i8> {
+    if zones.is_empty() {
+        return None;
+    }
+    let len = zones.len();
+    let start = seed % len;
     let mut best: Option<(i8, i8)> = None;
     let mut fallback: Option<(i8, i8)> = None;
-    for &(zid, num_p, raw_cap, blacklisted) in zones {
+    for step in 0..len {
+        let &(zid, num_p, raw_cap, blacklisted) = &zones[(start + step) % len];
         if zid == current_zone || blacklisted {
             continue;
         }
@@ -408,11 +427,11 @@ pub fn instant_blink_to(
         let cap = if snap_floor { 96 } else { AIR_GLIDE_STEP_PX };
         return teleport_to_capped(st, dst_x, dst_y, snap_floor, cap, out);
     }
-    let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
+    let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 25).max(24)).unwrap_or(2000);
     let max_h = st.map_grid.as_ref().map(|g| (g.pxh() - 2).max(20)).unwrap_or(1000);
-    let tx = dst_x.clamp(2, max_w);
+    let mut tx = dst_x.clamp(24, max_w);
     let air = is_air_map(st.map_id);
-    let ty = if snap_floor && !air {
+    let mut ty = if snap_floor && !air {
         st.map_grid
             .as_ref()
             .map(|g| g.find_floor_y(&st.tile_types, tx, dst_y))
@@ -421,6 +440,13 @@ pub fn instant_blink_to(
     } else {
         dst_y.clamp(2, max_h)
     };
+    if !air && st.tile_types_ready {
+        if let Some(grid) = st.map_grid.as_ref() {
+            let (sx, sy) = crate::world::pathfind::sanitize_open_point(grid, &st.tile_types, tx, ty);
+            tx = sx;
+            ty = if snap_floor { grid.find_floor_y(&st.tile_types, tx, sy).clamp(2, max_h) } else { sy };
+        }
+    }
     st.cdir = if tx >= st.cx { 1 } else { -1 };
     st.cx = tx;
     st.cy = ty;

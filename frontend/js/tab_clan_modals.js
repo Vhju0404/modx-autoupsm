@@ -105,8 +105,8 @@ window.MX.ClanModals = (function () {
               auto_create_target_count: Math.max(0, parseInt(document.getElementById('ccfg-ac-count').value, 10) || 0),
               auto_create_gold_need: Math.max(1000, parseInt(document.getElementById('ccfg-ac-gold').value, 10) || 10000),
               auto_create_name_prefix: document.getElementById('ccfg-ac-prefix').value.trim(),
-              gold_mule_spot_map: parseInt(document.getElementById('ccfg-gm-map').value, 10),
-              gold_mule_zone_id: parseInt(document.getElementById('ccfg-gm-zone').value, 10),
+              gold_mule_spot_map: (() => { const v = parseInt(document.getElementById('ccfg-gm-map').value, 10); return Number.isNaN(v) ? -1 : v; })(),
+              gold_mule_zone_id: (() => { const v = parseInt(document.getElementById('ccfg-gm-zone').value, 10); return Number.isNaN(v) ? -1 : v; })(),
               daily_level: Math.max(0, Math.min(2, parseInt(document.getElementById('ccfg-dq-lvl').value, 10) || 0)),
               daily_do_mob: document.getElementById('ccfg-dq-mob').checked,
               daily_do_gold: document.getElementById('ccfg-dq-gold').checked,
@@ -144,7 +144,7 @@ window.MX.ClanModals = (function () {
           <td>${esc(m.server_name || m.server_id)}</td>
           <td>${esc(priv.maskChar(m.char_name, '—'))}</td>
           <td class="text-gold">${Number(m.gold || 0).toLocaleString('en-US')}</td>
-          <td>${m.running ? '<span class="badge b-farm">ON</span>' : '<span class="badge b-idle">OFF</span>'} <span class="small-sub">${esc(m.status_text || '')}</span></td>
+          <td>${m.running ? '<span class="badge b-farm">ON</span>' : '<span class="badge b-idle">OFF</span>'} <span class="small-sub">${esc(priv.maskText(m.status_text || ''))}</span></td>
           <td>
             <button class="btn btn-xs btn-success gm-act" data-act="start" data-id="${esc(m.account_id)}">▶</button>
             <button class="btn btn-xs btn-secondary gm-act" data-act="stop" data-id="${esc(m.account_id)}">⏹</button>

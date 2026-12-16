@@ -67,6 +67,39 @@ func (m *Manager) finalizeStoppedRuntime(accountID string, stoppedPID int, reaso
 		}
 	}
 	m.mu.Unlock()
+	m.onClanClientDisconnect(accountID)
+	m.onChallengeClientDisconnect(accountID)
+}
+
+func (m *Manager) sendGoldPumpCancel(peerIDs []string) {
+	for _, pid := range peerIDs {
+		if pid != "" {
+			_ = m.hub.SendTo(pid, protocol.ServerCmd{Cmd: "gold_pump_cancel"})
+		}
+	}
+}
+
+func (m *Manager) stopOneIfSeq(accountID string, expectedSeq uint64, reason string) {
+	if expectedSeq > 0 {
+		m.mu.RLock()
+		rt := m.runtimes[accountID]
+		sameSeq := rt != nil && rt.LaunchSeq == expectedSeq
+		m.mu.RUnlock()
+		if !sameSeq {
+			return
+		}
+	}
+	m.StopOne(accountID, reason)
+}
+
+func (m *Manager) scheduleStopIfSeq(accountID string, expectedSeq uint64, delay time.Duration, reason string) {
+	go func() {
+		select {
+		case <-time.After(delay):
+			m.stopOneIfSeq(accountID, expectedSeq, reason)
+		case <-m.ctx.Done():
+		}
+	}()
 }
 
 func (m *Manager) scheduleStopAfterDone(accountID, reason string) {
@@ -177,22 +210,25 @@ func (m *Manager) pushAccountConfigToClient(acc model.Account) {
 	if acc.ZoneMode == "" || acc.ZoneMode == "profile" {
 		zoneID = prof.FixedZoneID
 	}
-	proxyStr, proxyType, _ := m.resolveProxyForAccount(acc, cfg)
+	proxyStr, proxyType, _, prxErr := m.resolveProxyForAccount(acc, cfg)
+	data := map[string]interface{}{
+		"map_id":                acc.MapID,
+		"zone_mode":             zoneMode,
+		"zone_id":               zoneID,
+		"coord_x":               acc.CoordX,
+		"coord_y":               acc.CoordY,
+		"preferred_gender":      acc.PreferredGender,
+		"is_guest_user":         acc.IsGuestUser,
+		"target_task_override":  acc.TargetTaskOverride,
+		"target_power_override": acc.TargetPowerOverride,
+	}
+	if prxErr == nil {
+		data["proxy"] = proxyStr
+		data["proxy_type"] = proxyType
+	}
 	_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
-		Cmd: "account_update",
-		Data: map[string]interface{}{
-			"map_id":                acc.MapID,
-			"zone_mode":             zoneMode,
-			"zone_id":               zoneID,
-			"coord_x":               acc.CoordX,
-			"coord_y":               acc.CoordY,
-			"preferred_gender":      acc.PreferredGender,
-			"is_guest_user":         acc.IsGuestUser,
-			"target_task_override":  acc.TargetTaskOverride,
-			"target_power_override": acc.TargetPowerOverride,
-			"proxy":                 proxyStr,
-			"proxy_type":            proxyType,
-		},
+		Cmd:  "account_update",
+		Data: data,
 	})
 }
 
@@ -212,8 +248,11 @@ func (m *Manager) SyncAccountsBulkAssigned(ids []string) {
 			m.mu.RUnlock()
 
 			profToSync := prof
-			if !isHeadless && isVisibleMode {
-				profToSync.BlackScreenVPS = false
+			if !isHeadless {
+				profToSync.HeadlessMode = false
+				if isVisibleMode {
+					profToSync.BlackScreenVPS = false
+				}
 			}
 			pFile := filepath.Join(m.store.RuntimeDir(), fmt.Sprintf("profile_%s.json", acc.ID))
 			if b, err := json.Marshal(profToSync); err == nil {

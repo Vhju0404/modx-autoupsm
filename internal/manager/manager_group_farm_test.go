@@ -84,6 +84,12 @@ func TestComputeGroupHoldQuest_TwoModesAndNoMidQuestAbort(t *testing.T) {
 	if got := extractGroupQuestPowerReq("NV#14.0: Đạt 1.000.000 sức mạnh"); got != 1_000_000 {
 		t.Fatalf("expected 1_000_000, got %d", got)
 	}
+	if got := extractGroupQuestPowerReq("NV#14.0: Reach 1.5 million power"); got != 1_500_000 {
+		t.Fatalf("expected EN 1_500_000, got %d", got)
+	}
+	if got := extractGroupQuestPowerReq("NV#14.0: Capai 1.5 juta kekuatan"); got != 1_500_000 {
+		t.Fatalf("expected ID 1_500_000, got %d", got)
+	}
 	if got := extractGroupQuestPowerReq("NV#14.1: Đánh bọn Heo Xayda mẹ lấy truyện"); got != 0 {
 		t.Fatalf("expected 0 for non-power step, got %d", got)
 	}

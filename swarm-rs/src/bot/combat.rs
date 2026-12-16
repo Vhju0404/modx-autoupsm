@@ -5,7 +5,7 @@ use crate::bot::combat_helper::{
     compute_combat_stand_y, compute_effective_vertical_range, compute_flying_stand_x,
     count_mob_neighbors, effective_skill_range, instant_blink_to, is_fly_mob_type,
     is_mob_alive_for_combat, is_tdlt_blink_paused, pick_fallback_unblacklisted_zone,
-    pick_safe_best_zone, should_crowd_switch_zone, should_hover_keep_nudge, should_skip_super_mob,
+    pick_safe_best_zone_seeded, should_crowd_switch_zone, should_hover_keep_nudge, should_skip_super_mob,
     AIR_GLIDE_STEP_PX, HOVER_KEEP_PX, MIN_SKILL_SWITCH_GAP_MS, SKILL_SWITCH_COOLDOWN_MS,
 };
 use crate::bot::loot_pick::{LootPickState, LootStepResult};
@@ -103,6 +103,11 @@ pub struct CombatEngine {
     pub in_quest_combat: bool,
     pub last_quest_prog_sig: u64,
     pub last_quest_prog_ms: i64,
+    pub approach_esc: crate::world::move_helper::ApproachEscState,
+    pub ss_guards: crate::bot::store_sell::StoreSellGuards,
+    pub zone_bounce_pinned: bool,
+    pub blacklisted_zones_map: u16,
+    pub blacklisted_zones: Vec<i8>,
 }
 
 impl CombatEngine {
@@ -179,6 +184,10 @@ impl CombatEngine {
         let blacklisted = !pinned && surv.is_zone_blacklisted(st.map_id, st.zone_id, now_ms);
         let no_exp = self.last_exp_sec(now_ms);
         let cur_others = st.count_other_players() as i32;
+        crate::bot::combat_bounce::sync_zone_bounce_state(
+            surv, st.map_id, zone_mode, group_farm_enabled, now_ms,
+            &mut self.zone_bounce_pinned, &mut self.blacklisted_zones_map, &mut self.blacklisted_zones,
+        );
         let quest_stall_switch = if self.in_quest_combat {
             let q_sig = ((st.map_id as u64) << 40)
                 | (((st.zone_id as u8) as u64) << 32)
@@ -196,7 +205,12 @@ impl CombatEngine {
             self.last_quest_prog_ms = 0;
             false
         };
-        let no_exp_switch = !group_farm_enabled && zone_mode != "fixed" && prof.no_exp_switch_sec > 10 && no_exp >= prof.no_exp_switch_sec;
+        let no_exp_switch = !group_farm_enabled
+            && zone_mode != "fixed"
+            && prof.no_exp_switch_sec > 10
+            && no_exp >= prof.no_exp_switch_sec
+            && (self.last_zone_switch_ms <= 0
+                || now_ms - self.last_zone_switch_ms >= (prof.no_exp_switch_sec as i64) * 1000);
         let forced_switch = self.pending_zone.is_some()
             || blacklisted
             || (zone_mode == "fixed" && fixed_zone >= 0 && st.zone_id != fixed_zone && !surv.is_zone_blacklisted(st.map_id, fixed_zone, now_ms))
@@ -251,7 +265,6 @@ impl CombatEngine {
                         surv.is_zone_blacklisted(st.map_id, z, now_ms)
                     });
                     self.last_zone_switch_ms = now_ms;
-                    self.last_exp_ms = now_ms;
                     out.push(tx::request_change_zone(next_z));
                     return Some(format!("Chuyển thẳng sang khu K{}", next_z));
                 }
@@ -275,18 +288,19 @@ impl CombatEngine {
             })
             .collect();
         self.pending_zone = None;
-        if let Some(bz) = pick_safe_best_zone(
+        let zone_seed = (st.char_id as usize).wrapping_add((now_ms.max(0) as usize) / 10_000);
+        if let Some(bz) = pick_safe_best_zone_seeded(
             st.zone_id,
             prof.max_players_in_zone,
             cur_others,
             forced_switch,
             &zone_tuples,
+            zone_seed,
         ) {
             if (no_exp_switch || quest_stall_switch) && cur_others > 0 {
                 surv.mark_boss_zone(st.map_id, st.zone_id, now_ms + 90_000);
             }
             self.last_zone_switch_ms = now_ms;
-            self.last_exp_ms = now_ms;
             self.last_quest_prog_ms = now_ms;
             out.push(tx::request_change_zone(bz));
             return Some(format!("Đổi sang khu vắng K{}", bz));
@@ -311,6 +325,7 @@ impl CombatEngine {
             self.last_combat_map_id = st.map_id;
             self.last_combat_zone_id = st.zone_id;
             self.locked_mob_id = None;
+            self.approach_esc.reset();
             self.last_attacked_mob_id = None;
             self.same_mob_miss_count = 0;
             self.loot.clear();
@@ -339,10 +354,14 @@ impl CombatEngine {
                 } else if empty_ms >= 38_000 && now_ms - self.last_zone_switch_ms >= 10_000 {
                     self.empty_mob_since_ms = now_ms;
                     self.empty_mob_resync_sent = false;
-                    self.last_zone_switch_ms = now_ms;
-                    let bounce_z = (st.zone_id.max(0) + 1) % 15;
-                    out.push(tx::request_change_zone(bounce_z));
-                    return format!("Resync khu K{} (quái kẹt không hồi sinh)...", bounce_z);
+                    if let Some(bounce_z) = crate::bot::combat_bounce::pick_safe_bounce_zone(
+                        prof, self.zone_bounce_pinned, self.blacklisted_zones_map,
+                        &self.blacklisted_zones, st.map_id, st.zone_id, st.zones.len(),
+                    ) {
+                        self.last_zone_switch_ms = now_ms;
+                        out.push(tx::request_change_zone(bounce_z));
+                        return format!("Resync khu K{} (quái kẹt không hồi sinh)...", bounce_z);
+                    }
                 }
             }
             let lres = self.loot.tick_combat_loot(
@@ -455,6 +474,7 @@ impl CombatEngine {
             self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
             self.pacer.reset_miss_streak();
             self.locked_mob_id = None;
+            self.approach_esc.reset();
             self.last_attacked_mob_id = None;
             self.same_mob_miss_count = 0;
             let filter = forced_mob_tpl.is_none()
@@ -503,24 +523,40 @@ impl CombatEngine {
             let snap_floor = !is_fly && stand_y == floor_y;
             if tdlt_blink {
                 instant_blink_to(st, stand_x, stand_y, snap_floor, now_ms, out);
-            } else if is_fly {
-                let cur_air = st
-                    .map_grid
-                    .as_ref()
-                    .map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0)
-                    .unwrap_or(false);
-                let gfy = st
-                    .map_grid
-                    .as_ref()
-                    .map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy))
-                    .unwrap_or(st.cy);
-                if !cur_air && (st.cx - stand_x).abs() > 48 && gfy <= st.cy + 48 {
-                    move_toward(st, stand_x, gfy, 72, false, now_ms, &mut self.last_move_ms, out);
-                } else {
-                    move_toward(st, stand_x, stand_y, AIR_GLIDE_STEP_PX, true, now_ms, &mut self.last_move_ms, out);
-                }
             } else {
-                move_toward(st, stand_x, stand_y, 96, false, now_ms, &mut self.last_move_ms, out);
+                use crate::world::move_helper::{fly_over_step, ApproachMode};
+                let dist_m = (st.cx - stand_x).abs() as i32 + (st.cy - stand_y).abs() as i32;
+                match self.approach_esc.evaluate(target.mob_id, dist_m, st.reset_point_count, now_ms) {
+                    ApproachMode::Ground if is_fly => {
+                        let cur_air = st
+                            .map_grid
+                            .as_ref()
+                            .map(|g| g.tile_type_at_pixel(&st.tile_types, st.cx, st.cy) == 0)
+                            .unwrap_or(false);
+                        let gfy = st
+                            .map_grid
+                            .as_ref()
+                            .map(|g| g.find_floor_y(&st.tile_types, stand_x, st.cy))
+                            .unwrap_or(st.cy);
+                        if !cur_air && (st.cx - stand_x).abs() > 48 && gfy <= st.cy + 48 {
+                            move_toward(st, stand_x, gfy, 72, false, now_ms, &mut self.last_move_ms, out);
+                        } else {
+                            move_toward(st, stand_x, stand_y, AIR_GLIDE_STEP_PX, true, now_ms, &mut self.last_move_ms, out);
+                        }
+                    }
+                    ApproachMode::Ground => {
+                        move_toward(st, stand_x, stand_y, 96, false, now_ms, &mut self.last_move_ms, out);
+                    }
+                    ApproachMode::FlyOver => {
+                        fly_over_step(st, stand_x, stand_y, &mut self.approach_esc.top_y, now_ms, &mut self.last_move_ms, out);
+                    }
+                    ApproachMode::Unreachable => {
+                        self.watchdog.blacklist_mob(target.mob_id, now_ms, 45_000);
+                        self.locked_mob_id = None;
+                        self.approach_esc.reset();
+                        return format!("Bỏ qua {} (kẹt địa hình)", self.target_mob_name);
+                    }
+                }
             }
             self.same_mob_miss_count = 0;
             if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > eff_range_y {
@@ -596,18 +632,7 @@ impl CombatEngine {
         self.last_attacked_mob_id = Some(target.mob_id);
         st.cdir = if anchor_x >= st.cx { 1 } else { -1 };
         st.skill_last_use_ms.insert(sk_tpl, now_ms);
-        let mob_ids = self.collect_attack_targets(
-            st,
-            &target,
-            quest,
-            world,
-            range_x,
-            range_y,
-            sk.max_fight.max(1),
-            now_ms,
-            tdlt_stand_still,
-            forced_mob_tpl,
-        );
+        let mob_ids = vec![target.mob_id];
         out.push(tx::attack_mobs(&mob_ids, st.cdir));
         st.total_hits += 1;
         self.hit_timestamps.push_back(now_ms);
@@ -675,24 +700,6 @@ impl CombatEngine {
             out.push((ox, oy));
         }
         out
-    }
-
-    /// Đánh dứt điểm từng con một ("đánh con nào ra con đó"): chỉ gửi đúng 1 mục tiêu primary để không rỉa lan nửa máu khắp map.
-    #[allow(clippy::too_many_arguments)]
-    fn collect_attack_targets(
-        &mut self,
-        _st: &SessionState,
-        primary: &MobState,
-        _quest: &QuestEngine,
-        _world: &SharedWorld,
-        _range_x: i16,
-        _range_y: i16,
-        _max_fight: i8,
-        _now_ms: i64,
-        _tdlt_wide: bool,
-        _forced_mob_tpl: Option<i16>,
-    ) -> Vec<u8> {
-        vec![primary.mob_id]
     }
 
     fn pick_target_mob(

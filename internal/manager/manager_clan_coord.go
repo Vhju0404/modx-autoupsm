@@ -271,13 +271,19 @@ func (m *Manager) CoordinateClanPoolNow() {
 			_ = m.hub.SendTo(a.cloneID, cmd)
 		} else {
 			delay := time.Duration(int64(idx)*staggerMs) * time.Millisecond
-			go func(cloneID string, c protocol.ServerCmd, d time.Duration) {
+			go func(cloneID, clanKey string, c protocol.ServerCmd, d time.Duration) {
 				select {
 				case <-time.After(d):
+					if !m.store.GetClanConfig().Enabled {
+						return
+					}
+					if accNow, ok := m.store.GetAccountByID(cloneID); !ok || accNow.Done || accNow.AssignedClanKey != clanKey {
+						return
+					}
 					_ = m.hub.SendTo(cloneID, c)
 				case <-m.ctx.Done():
 				}
-			}(a.cloneID, cmd, delay)
+			}(a.cloneID, a.clanKey, cmd, delay)
 		}
 	}
 
@@ -313,7 +319,7 @@ func (m *Manager) coordinateProfileClans(
 ) {
 	usedBySvClan := make(map[string]int)
 	for _, a := range allAccs {
-		if a.AccountRole == "clan_leader" || a.AssignedClanName == "" {
+		if isAuxRole(a.AccountRole) || a.AssignedClanName == "" {
 			continue
 		}
 		if strings.HasPrefix(a.AssignedClanKey, "profclan:") {
@@ -328,7 +334,7 @@ func (m *Manager) coordinateProfileClans(
 			continue
 		}
 		prof, okP := profByID[a.ProfileID]
-		if !okP || !prof.AutoJoinClan {
+		if !okP || !prof.AutoJoinClan || stopsAtClanQuestWithoutCreating(a, prof) {
 			continue
 		}
 		targets := parseProfileClanTargets(prof.TargetClanName)
@@ -340,8 +346,13 @@ func (m *Manager) coordinateProfileClans(
 			maxCap = 3
 		}
 		chosen := ""
+		m.mu.RLock()
+		badMap := m.profileClanBadUntil
 		for _, cname := range targets {
 			k := a.ServerID + "|" + strings.ToLower(cname)
+			if badMap != nil && badMap[k] > nowMs {
+				continue
+			}
 			if usedBySvClan[k] >= maxCap {
 				continue
 			}
@@ -353,6 +364,7 @@ func (m *Manager) coordinateProfileClans(
 			m.lastClanAssignAt["prof:"+k] = nowMs
 			break
 		}
+		m.mu.RUnlock()
 		if chosen == "" {
 			continue
 		}

@@ -49,6 +49,10 @@ pub struct QuestEngine {
     pub giftcode_start_ms: i64,
     pub giftcode_submitted_ms: i64,
     pub giftcode_tries: u32,
+    pub capsule_open_start_ms: i64,
+    pub capsule_open_tries: u8,
+    pub capsule_last_use_ms: i64,
+    pub capsule_blocked_tids: Vec<i16>,
 
     pub need_reequip_armor_at_karin: bool,
     pub pay_pay_removed_armor_id: i16,
@@ -111,6 +115,9 @@ impl QuestEngine {
         self.giftcode_start_ms = 0;
         self.giftcode_submitted_ms = 0;
         self.giftcode_tries = 0;
+        self.capsule_open_start_ms = 0;
+        self.capsule_open_tries = 0;
+        self.capsule_blocked_tids.clear();
         format!("Kích hoạt về nhà nhập mã {}", STARTER_GIFTCODE)
     }
 
@@ -120,11 +127,13 @@ impl QuestEngine {
             return None;
         }
         let f = fold_vi(text);
-        if f.contains("maqua")
-            || f.contains("giftcode")
-            || f.contains("danhanqua")
-            || f.contains("hethan")
-            || (self.giftcode_submitted_ms > 0 && (f.contains("nhanduoc") || f.contains("vuanhan")))
+        if [
+            "maqua", "giftcode", "danhanqua", "hethan", "expired", "alreadyreceived",
+            "kadaluarsa", "sudahmenerima", "kodehadiah",
+        ]
+        .iter()
+        .any(|k| f.contains(k))
+            || (self.giftcode_submitted_ms > 0 && crate::bot::i18n::is_received_gift_text(&f))
         {
             self.giftcode_done = true;
             self.pending_giftcode = None;
@@ -240,8 +249,10 @@ impl QuestEngine {
         let task_map_id = st.task.current_map_id();
         let task_npc_id = st.task.current_npc_id();
         let is_report = task_npc_id >= 0
-            || ["xinphep", "baocao", "noichuyen"].iter().any(|k| sub_fold.contains(k));
-        let is_clan_step = !is_report && (sub_fold.contains("banghoi") || sub_fold.contains("gianhapbang"));
+            || ["xinphep", "baocao", "noichuyen", "report", "talk", "chat", "lapor", "mengobrol", "bicara"]
+                .iter()
+                .any(|k| sub_fold.contains(k));
+        let is_clan_step = !is_report && crate::bot::i18n::is_clan_quest_text(&sub_fold, "");
         if is_clan_step && !st.has_clan() {
             return false;
         }
@@ -250,8 +261,14 @@ impl QuestEngine {
             return false;
         }
         let is_boss_battle = (task_map_id == 46
-            || ["thanmeo", "karin", "pay"].iter().any(|k| sub_fold.contains(k)))
-            && ["thachdau", "tapluyen", "danhbai", "tieudiet"].iter().any(|k| sub_fold.contains(k));
+            || ["thanmeo", "karin", "korin", "pay", "taopaipai"].iter().any(|k| sub_fold.contains(k)))
+            && [
+                "thachdau", "tapluyen", "danhbai", "tieudiet",
+                "challenge", "practice", "defeat", "kill", "train",
+                "tantang", "latihan", "kalahkan", "habisi",
+            ]
+            .iter()
+            .any(|k| sub_fold.contains(k));
         if is_boss_battle && st.power < 95_000 && st.task.task_id >= 8 {
             return false;
         }
@@ -280,7 +297,7 @@ impl QuestEngine {
             return (true, false, "Vào Nhà nhận nhiệm vụ đầu".into(), false);
         }
 
-        if let Some(msg) = self.handle_pay_pay_armor_reequip(st, now_ms, out) {
+        if let Some(msg) = self.handle_pay_pay_armor_reequip(st, world, now_ms, out) {
             return (true, false, msg, false);
         }
 
@@ -313,8 +330,10 @@ impl QuestEngine {
         let task_npc_id = st.task.current_npc_id();
 
         let is_report = task_npc_id >= 0
-            || ["xinphep", "baocao", "noichuyen"].iter().any(|k| sub_fold.contains(k));
-        let is_clan_step = !is_report && (sub_fold.contains("banghoi") || sub_fold.contains("gianhapbang"));
+            || ["xinphep", "baocao", "noichuyen", "report", "talk", "chat", "lapor", "mengobrol", "bicara"]
+                .iter()
+                .any(|k| sub_fold.contains(k));
+        let is_clan_step = !is_report && crate::bot::i18n::is_clan_quest_text(&sub_fold, "");
         if is_clan_step
             || (prof.milestone_mode == "moc_2_clan"
                 && st.task.task_id > 12
@@ -355,7 +374,11 @@ impl QuestEngine {
             return (false, false, String::new(), false);
         }
 
-        if task_npc_id < 0 && sub_fold.contains("ketban") {
+        if task_npc_id < 0
+            && ["ketban", "makefriend", "addfriend", "friend", "berteman", "teman"]
+                .iter()
+                .any(|k| sub_fold.contains(k))
+        {
             let (msg, sw) = self.run_make_friend(st, &sub_fold, nav, now_ms, out);
             return (true, false, msg, sw);
         }
@@ -385,8 +408,14 @@ impl QuestEngine {
         }
 
         let is_boss_battle = (task_map_id == 46
-            || ["thanmeo", "karin", "pay"].iter().any(|k| sub_fold.contains(k)))
-            && ["thachdau", "tapluyen", "danhbai", "tieudiet"].iter().any(|k| sub_fold.contains(k));
+            || ["thanmeo", "karin", "korin", "pay", "taopaipai"].iter().any(|k| sub_fold.contains(k)))
+            && [
+                "thachdau", "tapluyen", "danhbai", "tieudiet",
+                "challenge", "practice", "defeat", "kill", "train",
+                "tantang", "latihan", "kalahkan", "habisi",
+            ]
+            .iter()
+            .any(|k| sub_fold.contains(k));
         if is_boss_battle && st.power < 95_000 && st.task.task_id >= 8 {
             surv.set_boss_power_gate(140_000);
             return (false, false, String::new(), false);
@@ -408,7 +437,12 @@ impl QuestEngine {
         if st.map_id != dst_map {
             if matches!(st.map_id, 46 | 1)
                 && dst_map == 47
-                && (sub_fold.contains("pay") || ((8..=11).contains(&st.task.task_id) && !sub_fold.contains("thanmeo")))
+                && (sub_fold.contains("pay")
+                    || sub_fold.contains("taopaipai")
+                    || ((8..=11).contains(&st.task.task_id)
+                        && !sub_fold.contains("thanmeo")
+                        && !sub_fold.contains("karin")
+                        && !sub_fold.contains("korin")))
             {
                 if let Some(msg) = self.try_unequip_armor_at_karin(st, world, now_ms, out) {
                     return (true, false, msg, false);
@@ -470,14 +504,16 @@ impl QuestEngine {
 
     fn configure_mob_filter(&mut self, task_id: i16, index: i8, dst_map: u16, sub_low: &str, sub_fold: &str) {
         self.clear_mob_filter();
-        let kw = extract_mob_keyword(sub_low);
+        let kw = extract_mob_keyword_for_task(sub_low, task_id);
         if !kw.is_empty() {
             self.preferred_mob_keyword = kw;
             self.preferred_mob_ids = get_mob_template_ids(kw);
             self.strict_preferred_mob = true;
             return;
         }
-        if sub_fold.contains("7sao") || sub_fold.contains("ngocrong") || (task_id == 8 && index == 1) {
+        if ["7sao", "ngocrong", "dragonball", "7star", "bolanaga", "7bintang"].iter().any(|k| sub_fold.contains(k))
+            || (task_id == 8 && index == 1)
+        {
             self.preferred_mob_ids = &[10, 11, 12];
             self.preferred_mob_keyword = match dst_map { 12 => "phi long mẹ", 18 => "quỷ bay mẹ", _ => "thằn lằn mẹ" };
             self.strict_preferred_mob = true;
@@ -574,7 +610,7 @@ impl QuestEngine {
         if st.map_id == 46 && npc.status == 15 {
             return "Chờ Thần Mèo vào thế...".into();
         }
-        if move_toward(st, npc.x, npc.y, 180, false, now_ms, &mut self.last_move_ms, out)
+        if crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.last_move_ms, out)
             && now_ms - self.last_npc_open_ms >= 1300
         {
             self.last_npc_open_ms = now_ms;
@@ -589,7 +625,12 @@ impl QuestEngine {
             return self.interact_npc(st, 18, now_ms, out);
         }
         let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1000);
-        if matches!(st.map_id, 42..=44) && (sub_fold.contains("saobang") || sub_fold.contains("duabe") || st.task.task_id == 3) {
+        if matches!(st.map_id, 42..=44)
+            && (["saobang", "duabe", "shootingstar", "meteor", "baby", "child", "bintangjatuh", "bayi", "bocah"]
+                .iter()
+                .any(|k| sub_fold.contains(k))
+                || st.task.task_id == 3)
+        {
             let left_x = (map_w / 6).clamp(48, 120);
             let right_x = (map_w - 110).max(left_x + 120);
             let mut dst_x = if self.sao_bang_right { right_x } else { left_x };

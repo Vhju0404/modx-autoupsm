@@ -73,7 +73,10 @@ fn dispatch_inner(
                 maybe_send_client_ok(st, replies);
             }
         }
-        -82 => parse_tile_set(&mut rd, world)?,
+        -82 => {
+            parse_tile_set(&mut rd, world)?;
+            world.ensure_session_tile_types(st);
+        }
         0 => {
             let n = rd.read_u8()? as usize;
             st.choose_chars.clear();
@@ -655,9 +658,7 @@ fn dispatch_inner(
                 }
             } else if let Some(c) = st.others.iter_mut().find(|c| c.char_id == cid) {
                 c.hp = hp;
-                if hp <= 0 {
-                    c.is_die = true;
-                }
+                c.is_die = hp <= 0;
             }
         }
         -17 => {

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"hteam/modx-autoskh/internal/model"
 	"hteam/modx-autoskh/internal/proxy"
@@ -22,8 +23,22 @@ type ImportGoldMulesResult struct {
 
 // ImportGoldMules thêm acc phụ chuyên Nhả Vàng (AccountRole="gold_mule") tách biệt khỏi dàn clone cày.
 func (a *App) ImportGoldMules(req ImportGoldMulesRequest) (ImportGoldMulesResult, error) {
-	if sv, ok := a.store.GetServerByID(req.ServerID); ok {
-		req.ServerID = sv.ID
+	reqSv := strings.TrimSpace(req.ServerID)
+	servers := a.store.GetServers()
+	if reqSv != "" {
+		matched := false
+		for _, sv := range servers {
+			if strings.EqualFold(sv.ID, reqSv) {
+				req.ServerID = sv.ID
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return ImportGoldMulesResult{}, fmt.Errorf("không tìm thấy server %q", reqSv)
+		}
+	} else if len(servers) > 0 {
+		req.ServerID = servers[0].ID
 	}
 	defProf := "prof_moc2_clan"
 	if p, ok := a.store.GetProfileByID(defProf); ok {
@@ -43,19 +58,13 @@ func (a *App) ImportGoldMules(req ImportGoldMulesRequest) (ImportGoldMulesResult
 		prxID = "auto"
 	}
 
-	existing := a.store.GetAccounts()
-	seen := make(map[string]bool, len(existing))
-	for _, acc := range existing {
-		if acc.AccountRole == "gold_mule" {
-			seen[strings.ToLower(acc.Username)+"@"+acc.ServerID] = true
-		}
-	}
-
 	rawText := strings.TrimPrefix(req.RawText, "\uFEFF")
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
 	now := model.NowUnixMs()
 	added := 0
 	skipped := 0
+	var parsedMules []model.Account
+	parsedSet := make(map[string]bool)
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -93,13 +102,13 @@ func (a *App) ImportGoldMules(req ImportGoldMulesRequest) (ImportGoldMulesResult
 			svID = normalizeServerToken(parts[2], req.ServerID, a.store.GetServers())
 		}
 		key := strings.ToLower(user) + "@" + svID
-		if seen[key] {
+		if parsedSet[key] {
 			skipped++
 			continue
 		}
-		seen[key] = true
+		parsedSet[key] = true
 
-		existing = append(existing, model.Account{
+		parsedMules = append(parsedMules, model.Account{
 			ID:              newID("gold"),
 			Tag:             "Nhả Vàng",
 			Username:        user,
@@ -114,16 +123,35 @@ func (a *App) ImportGoldMules(req ImportGoldMulesRequest) (ImportGoldMulesResult
 			IsGuestUser:     isGuest,
 			AccountRole:     "gold_mule",
 			Note:            "Acc phụ Nhả Vàng tạo Bang (chết về nhà chờ acc kia nhặt)",
-			CreatedAt:       now + int64(added),
+			CreatedAt:       now + int64(len(parsedMules)),
 		})
-		added++
 	}
 
-	if added > 0 {
-		if err := a.store.SaveAccounts(existing); err != nil {
+	if len(parsedMules) > 0 {
+		if err := a.store.MutateAccounts(func(cur []model.Account) ([]model.Account, bool) {
+			seen := make(map[string]bool, len(cur))
+			for _, acc := range cur {
+				if acc.AccountRole == "gold_mule" {
+					seen[strings.ToLower(acc.Username)+"@"+acc.ServerID] = true
+				}
+			}
+			for _, cand := range parsedMules {
+				key := strings.ToLower(cand.Username) + "@" + cand.ServerID
+				if seen[key] {
+					skipped++
+					continue
+				}
+				seen[key] = true
+				cur = append(cur, cand)
+				added++
+			}
+			return cur, added > 0
+		}); err != nil {
 			return ImportGoldMulesResult{}, err
 		}
-		a.bumpAndEmitNow()
+		if added > 0 {
+			a.bumpAndEmitNow()
+		}
 	}
 	return ImportGoldMulesResult{Added: added, Skipped: skipped}, nil
 }
@@ -146,16 +174,26 @@ func (a *App) StartGoldMules(ids []string) int {
 	for _, id := range ids {
 		want[id] = true
 	}
-	launched := 0
+	var targetIDs []string
 	for _, m := range mules {
 		if len(want) > 0 && !want[m.AccountID] {
 			continue
 		}
-		accID := m.AccountID
-		launched++
-		go func() { _ = a.mgr.StartOne(accID) }()
+		targetIDs = append(targetIDs, m.AccountID)
 	}
-	return launched
+	if len(targetIDs) == 0 {
+		return 0
+	}
+	a.mgr.ResetCircuitBreaker(targetIDs)
+	go func(batch []string) {
+		for i, accID := range batch {
+			_ = a.mgr.StartOne(accID)
+			if i+1 < len(batch) {
+				time.Sleep(350 * time.Millisecond)
+			}
+		}
+	}(targetIDs)
+	return len(targetIDs)
 }
 
 func (a *App) StopGoldMules(ids []string) int {

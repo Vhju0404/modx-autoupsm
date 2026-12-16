@@ -3,6 +3,7 @@ package manager
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"hteam/modx-autoskh/internal/model"
 	"hteam/modx-autoskh/internal/store"
@@ -277,5 +278,75 @@ func TestPreClanAccountsStaySoloEmptyZoneWhileClansGroupSeparately(t *testing.T)
 	}
 	if sigB != "true|38|5|true|true|343|3|false" {
 		t.Fatalf("clanB expected M38 K5 ZonePinned=true SatTurn=true, got %q", sigB)
+	}
+}
+
+func TestParallelSquadFoundersAndPreClanZoneSpread(t *testing.T) {
+	st, err := store.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prof := model.FarmProfile{
+		ID:               "prof_sll_1sv",
+		Name:             "SLL1SV",
+		MilestoneMode:    "moc_3_map12k",
+		TargetTaskID:     17,
+		ProfileClanMode:  "auto_create_daily",
+		GroupFarmEnabled: true,
+		GroupByClan:      true,
+		ZoneStrategy:     "fixed",
+		FixedZoneID:      13,
+	}
+	if err := st.SaveProfile(prof); err != nil {
+		t.Fatal(err)
+	}
+	accs := make([]model.Account, 35)
+	for i := 0; i < 35; i++ {
+		accs[i] = model.Account{
+			ID:        fmt.Sprintf("sll_%02d", i),
+			Username:  fmt.Sprintf("u%02d", i),
+			ServerID:  "sv7",
+			ProfileID: prof.ID,
+			ZoneMode:  "profile",
+		}
+	}
+	if err := st.SaveAccounts(accs); err != nil {
+		t.Fatal(err)
+	}
+	m := New(st, nil)
+	defer m.Stop()
+
+	nowMs := model.NowUnixMs()
+	m.mu.Lock()
+	for i, a := range accs {
+		m.runtimes[a.ID] = &model.AccountRuntime{
+			AccountID: a.ID, Running: true, Connected: true, CharName: fmt.Sprintf("c%02d", i),
+			TaskID: 12, MapID: 9, ZoneID: 5, FSMState: "QUEST", HasClan: false, Gold: int64(3000 + i*100),
+			StartedAt: nowMs - 30_000,
+		}
+	}
+	m.mu.Unlock()
+
+	// 1) 35 clanless NV#12 accs on 1 SV MUST elect 4 parallel founders (1 primary + 3 extra)
+	m.tickSquadClanRelay()
+	m.mu.RLock()
+	allF := m.allSquadFoundersLocked("sv7")
+	m.mu.RUnlock()
+	if len(allF) != 4 {
+		t.Fatalf("expected 4 parallel founders for 35 clanless accs on sv7, got %d (%v)", len(allF), allF)
+	}
+
+	// 2) Pre-clan accs in M9 K5 with GroupFarmEnabled+GroupByClan MUST NOT be skipped by spreadCrowdedOwnZones
+	m.spreadCrowdedOwnZones(time.Now(), nowMs)
+	m.mu.RLock()
+	spreadCnt := 0
+	for _, a := range accs {
+		if _, ok := m.zoneSpreadAt[a.ID]; ok {
+			spreadCnt++
+		}
+	}
+	m.mu.RUnlock()
+	if spreadCnt == 0 {
+		t.Fatalf("expected pre-clan accs crowded in M9 K5 to be spread by spreadCrowdedOwnZones, got 0")
 	}
 }

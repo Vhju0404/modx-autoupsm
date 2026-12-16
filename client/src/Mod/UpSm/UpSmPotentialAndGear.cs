@@ -254,30 +254,10 @@ namespace Mod.UpSm
                 ItemOption o = it.itemOption[i];
                 if (o?.optionTemplate == null) continue;
                 int id = o.optionTemplate.id;
-                string name = o.optionTemplate.name ?? "";
-                string folded = ModConfig.Fold(name);
-                if ((id >= 127 && id <= 144) || (id >= 210 && id <= 215)
-                    || (folded.Contains("set", StringComparison.Ordinal) && folded.Contains("kichhoat", StringComparison.Ordinal)))
-                {
-                    setName = NormalizeSetName(id, folded);
-                    return true;
-                }
+                string folded = ModConfig.Fold(o.optionTemplate.name ?? "");
+                if (UpSmI18n.TryGetSkhSetName(id, folded, out setName)) return true;
             }
             return false;
-        }
-
-        private static string NormalizeSetName(int optId, string folded)
-        {
-            if (optId == 127 || optId == 139 || folded.Contains("thienxinhang")) return "Thiên Xin Hăng";
-            if (optId == 128 || optId == 140 || folded.Contains("kirin")) return "Kirin";
-            if (optId == 129 || optId == 141 || folded.Contains("songoku")) return "Songoku";
-            if (optId == 130 || optId == 142 || folded.Contains("picolo")) return "Picolo";
-            if (optId == 131 || optId == 143 || folded.Contains("octieu")) return "Ốc Tiêu";
-            if (optId == 132 || optId == 144 || folded.Contains("pikkoro") || folded.Contains("daimao")) return "Pikkoro Daimao";
-            if (optId == 133 || optId == 136 || folded.Contains("kakarot")) return "Kakarot";
-            if (optId == 134 || optId == 137 || folded.Contains("cadic")) return "Cadic";
-            if (optId == 135 || optId == 138 || folded.Contains("nappa")) return "Nappa";
-            return "SKH";
         }
 
         public static bool ShouldKeepForBox(Item it, UpSmProfile prof)
@@ -382,7 +362,7 @@ namespace Mod.UpSm
             return (int)System.Math.Clamp(score, int.MinValue / 2, int.MaxValue / 2);
         }
 
-        public static Item FindGiftCapsuleInBag(Char me)
+        public static Item FindGiftCapsuleInBag(Char me, HashSet<int> blockedTids = null)
         {
             Item[] bag = me?.arrItemBag;
             if (bag == null) return null;
@@ -391,46 +371,40 @@ namespace Mod.UpSm
                 Item it = bag[i];
                 if (it?.template == null) continue;
                 int tid = it.template.id;
-                if (tid == 193 || tid == 194 || tid == 521 || tid == 1523 || tid == 1524 || tid == 1825 || tid == 1635) continue;
-                if (it.isTypeBody() || it.template.type == 6 || it.template.type == 12) continue;
-                if (tid == 963) return it;
-                string fn = ModConfig.Fold(it.template.name ?? "");
-                if (fn.Contains("kibi") || fn.Contains("kybi") || fn.Contains("dacbiet")) continue;
-                if (fn.Contains("capthoitrang") || fn.Contains("cap7") || fn.Contains("capsule")
-                    || fn.Contains("hopqua") || fn.Contains("tuiqua") || fn.Contains("quatanthu") || fn.Contains("ruongqua"))
+                if (blockedTids != null && blockedTids.Contains(tid)) continue;
+                if (it.isTypeBody()) continue;
+                if (UpSmI18n.IsSafeGiftCapsule(tid, it.template.type, ModConfig.Fold(it.template.name ?? "")))
                     return it;
             }
             return null;
         }
 
-        /// <summary>Phân loại sách kỹ năng trong túi: 1=Đấm (Dragon/Demon/Galick), 2=Chưởng (Kame/Masenko/Antomic), 3=Skill3, 0=Khác.</summary>
-        public static int ClassifyBagSkillBookKind(string itemName)
+        /// <summary>Phân loại sách kỹ năng trong túi: 1=Đấm (Dragon/Demon/Galick), 2=Chưởng (Kame/Masenko/Antomic), 3=Skill3, 0=Khác (VN + EN + ID).</summary>
+        public static int ClassifyBagSkillBookKind(string itemName, int templateId = -1)
         {
+            int byTid = UpSmI18n.SkillIdFromBookTemplateId(templateId);
+            if (byTid >= 0) return byTid is 0 or 2 or 4 ? 1 : (byTid is 1 or 3 or 5 ? 2 : (byTid is 6 or 7 or 8 ? 3 : 0));
             if (UpSmSkill3.ClassifySkill3BookName(itemName) >= 0) return 3;
             string f = ModConfig.Fold(itemName ?? "");
             if (f.Length == 0) return 0;
-            if (f.Contains("damdragon", StringComparison.Ordinal)
-                || f.Contains("damdemon", StringComparison.Ordinal)
-                || f.Contains("damgalick", StringComparison.Ordinal)
-                || f.Contains("sachdam", StringComparison.Ordinal)
-                || f.Contains("chieudam", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "damdragon", "damdemon", "damgalick", "sachdam", "chieudam",
+                "bookofdragon", "bukudragon", "bookofdemon", "bukudemon", "bookofgalick", "bukugalick"))
                 return 1;
-            if (f.Contains("kamejoko", StringComparison.Ordinal)
-                || f.Contains("masenko", StringComparison.Ordinal)
-                || f.Contains("antomic", StringComparison.Ordinal)
-                || f.Contains("sachchuong", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "kamejoko", "masenko", "antomic", "sachchuong"))
                 return 2;
             return 0;
         }
 
-        public static int ResolveBagBookSkillId(string itemName, int gender)
+        public static int ResolveBagBookSkillId(string itemName, int gender, int templateId = -1)
         {
+            int byTid = UpSmI18n.SkillIdFromBookTemplateId(templateId);
+            if (byTid >= 0) return byTid;
             string f = ModConfig.Fold(itemName ?? "");
-            if (f.Contains("damdragon", StringComparison.Ordinal)) return 0;
+            if (UpSmI18n.ContainsAny(f, "damdragon", "bookofdragon", "bukudragon")) return 0;
             if (f.Contains("kamejoko", StringComparison.Ordinal)) return 1;
-            if (f.Contains("damdemon", StringComparison.Ordinal)) return 2;
+            if (UpSmI18n.ContainsAny(f, "damdemon", "bookofdemon", "bukudemon")) return 2;
             if (f.Contains("masenko", StringComparison.Ordinal)) return 3;
-            if (f.Contains("damgalick", StringComparison.Ordinal)) return 4;
+            if (UpSmI18n.ContainsAny(f, "damgalick", "bookofgalick", "bukugalick")) return 4;
             if (f.Contains("antomic", StringComparison.Ordinal)) return 5;
             if (f.Contains("sachdam", StringComparison.Ordinal) || f.Contains("chieudam", StringComparison.Ordinal))
                 return gender == 1 ? 2 : (gender == 2 ? 4 : 0);
@@ -439,9 +413,9 @@ namespace Mod.UpSm
             return -1;
         }
 
-        public static bool ShouldAutoUseBagSkillBookPure(bool autoUsePunchBook, bool autoUseBlastBook, string itemName, int gender = 0, int currentLearnedLv = 0)
+        public static bool ShouldAutoUseBagSkillBookPure(bool autoUsePunchBook, bool autoUseBlastBook, string itemName, int gender = 0, int currentLearnedLv = 0, int templateId = -1)
         {
-            int kind = ClassifyBagSkillBookKind(itemName);
+            int kind = ClassifyBagSkillBookKind(itemName, templateId);
             bool allowed = (kind == 1 && autoUsePunchBook) || (kind == 2 && autoUseBlastBook);
             if (!allowed) return false;
             int bookLv = UpSmSkill3.ExtractBookLevel(itemName);
@@ -460,14 +434,10 @@ namespace Mod.UpSm
 
         public static bool IsSkillBookConfirmText(string text)
         {
+            if (UpSmSkill3.ClassifySkill3BookName(text) >= 0) return false;
             string f = ModConfig.Fold(text ?? "");
-            if (f.Contains("thaiduonghasan", StringComparison.Ordinal)
-                || f.Contains("trithuong", StringComparison.Ordinal)
-                || f.Contains("taitaonangluong", StringComparison.Ordinal))
-                return false;
-            return f.Contains("cochacmuondung", StringComparison.Ordinal)
-                && (f.Contains("sach", StringComparison.Ordinal) || f.Contains("bikip", StringComparison.Ordinal)
-                    || ClassifyBagSkillBookKind(text) > 0);
+            return UpSmI18n.ContainsAny(f, "cochacmuondung", "areyousure", "wanttouse", "yakin", "inginmenggunakan")
+                && (UpSmI18n.ContainsAny(f, "sach", "bikip", "book", "buku") || ClassifyBagSkillBookKind(text) > 0);
         }
 
         private static bool TryConfirmSkillBookDialog(Char me, UpSmProfile prof)
@@ -493,13 +463,10 @@ namespace Mod.UpSm
         }
 
         public static bool IsAvatarVip(Item it)
-        {
-            string fn = ModConfig.Fold(it?.template?.name ?? "");
-            return fn.Contains("avatarvip") || fn.Contains("avatavip");
-        }
+            => it?.template != null && UpSmI18n.IsAvatarVip(it.template.id, ModConfig.Fold(it.template.name ?? ""));
 
         public static void TickAutoEquip(Char me, UpSmProfile prof, long nowMs, bool holdArmorOffAtKarin,
-            long mapEnteredAtMs, Action<string> logEvent, bool forceStarter = false)
+            long mapEnteredAtMs, Action<string> logEvent, bool forceStarter = false, HashSet<int> blockedCapsuleTids = null)
         {
             if (me == null) return;
             bool wantGear = forceStarter || (prof != null && prof.AutoEquipGear);
@@ -518,7 +485,7 @@ namespace Mod.UpSm
             if (wantGear)
             {
                 // 1. Mở Cap thời trang [963] / Capsule quà tân thủ trước
-                Item cap = Mod.Core.GameOps.FreeBagSlots() >= 1 ? FindGiftCapsuleInBag(me) : null;
+                Item cap = Mod.Core.GameOps.FreeBagSlots() >= 1 ? FindGiftCapsuleInBag(me, blockedCapsuleTids) : null;
                 if (cap != null && nowMs - lastCapsuleUseAtMs >= 2000L && ActionGate.TryPass(ActionChannel.Item, nowMs))
                 {
                     lastCapsuleUseAtMs = nowMs;
@@ -566,9 +533,9 @@ namespace Mod.UpSm
                 {
                     Item book = bag[i];
                     if (book?.template == null || book.template.type != 7) continue;
-                    int skId = ResolveBagBookSkillId(book.template.name, me.cgender);
+                    int skId = ResolveBagBookSkillId(book.template.name, me.cgender, book.template.id);
                     int learnedLv = GetLearnedSkillLevel(me, skId);
-                    if (!ShouldAutoUseBagSkillBookPure(prof.AutoUsePunchBook, prof.AutoUseBlastBook, book.template.name, me.cgender, learnedLv)) continue;
+                    if (!ShouldAutoUseBagSkillBookPure(prof.AutoUsePunchBook, prof.AutoUseBlastBook, book.template.name, me.cgender, learnedLv, book.template.id)) continue;
                     if (book.template.gender != 3 && book.template.gender != me.cgender) continue;
                     if (book.template.strRequire > me.cPower) continue;
                     if (SkillBookCdUntil.TryGetValue(book.template.id, out long cd) && nowMs < cd) continue;

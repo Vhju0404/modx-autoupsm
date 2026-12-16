@@ -1,5 +1,4 @@
 use crate::bot::combat::{compute_effective_skill_cooldown_ms, MIN_GLOBAL_ATTACK_GAP_MS};
-use crate::bot::potential::{find_gift_capsule, tick_auto_equip};
 use crate::bot::quest::{QuestEngine, STARTER_GIFTCODE};
 use crate::bot::quest_catalog::{home_elder_npc_id, is_current_quest_target_boss, is_pay_pay_encounter_step, is_promo_menu};
 use crate::proto::codec::Packet;
@@ -57,7 +56,16 @@ impl QuestEngine {
             if (dst_x - st.cx).abs() <= 4 && (boss.y - st.cy).abs() <= 4 {
                 dst_x = boss.x;
             }
-            move_toward(st, dst_x, boss.y, 84, true, now_ms, &mut self.last_move_ms, out);
+            let (safe_x, safe_y) = if st.tile_types_ready {
+                st.map_grid
+                    .as_ref()
+                    .map(|g| crate::world::pathfind::sanitize_open_point(g, &st.tile_types, dst_x, boss.y))
+                    .unwrap_or((dst_x, boss.y))
+            } else {
+                (dst_x, boss.y)
+            };
+            let boss_hop = if st.can_auto_play { 84 } else { 48 };
+            move_toward(st, safe_x, safe_y, boss_hop, true, now_ms, &mut self.last_move_ms, out);
             if (st.cx - boss.x).abs() > 52 || (st.cy - boss.y).abs() > 52 {
                 return Some(format!("Áp sát Boss: {}", boss.name));
             }
@@ -90,7 +98,6 @@ impl QuestEngine {
             .filter(|it| world.item_type(it.template_id) == 0);
         let Some(armor) = has_armor else {
             self.hold_armor_off_for_pay_pay = true;
-            self.need_reequip_armor_at_karin = true;
             return None;
         };
         self.hold_armor_off_for_pay_pay = true;
@@ -115,6 +122,7 @@ impl QuestEngine {
     pub fn handle_pay_pay_armor_reequip(
         &mut self,
         st: &SessionState,
+        world: &SharedWorld,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
@@ -138,11 +146,19 @@ impl QuestEngine {
         if !ready {
             return None;
         }
-        let found = st
-            .bag
-            .iter()
-            .flatten()
-            .find(|it| self.pay_pay_removed_armor_id < 0 || it.template_id == self.pay_pay_removed_armor_id);
+        let meta = match world.meta.read() {
+            Ok(m) => m,
+            Err(_) => return None,
+        };
+        let found = st.bag.iter().flatten().find(|it| {
+            let Some(tpl) = meta.items.get(&it.template_id) else { return false; };
+            if tpl.item_type != 0 { return false; }
+            if tpl.gender != 3 && tpl.gender != st.gender { return false; }
+            if crate::bot::potential::effective_str_require(&it.options, tpl.str_require as i64) > st.power {
+                return false;
+            }
+            self.pay_pay_removed_armor_id < 0 || it.template_id == self.pay_pay_removed_armor_id
+        });
         let Some(armor) = found else {
             self.need_reequip_armor_at_karin = false;
             self.hold_armor_off_for_pay_pay = false;
@@ -165,10 +181,19 @@ impl QuestEngine {
         task_npc_id: i8,
         now_ms: i64,
     ) -> Option<ItemMapState> {
-        let want_meat = sub_fold.contains("duiga") || sub_fold.contains("duiheo");
-        let want_baby = task_npc_id < 0 && (sub_fold.contains("duabe") || sub_fold.contains("saobang") || st.task.task_id == 3);
-        let want_book = sub_fold.contains("truyen") || sub_fold.contains("doremon");
-        let want_ball = sub_fold.contains("ngocrong") || sub_fold.contains("7sao");
+        let want_meat = [
+            "duiga", "duiheo", "drumstick", "chickenthigh", "chicken", "thigh",
+            "pahaayam", "paha", "daging",
+        ]
+        .iter()
+        .any(|k| sub_fold.contains(k));
+        let want_baby = task_npc_id < 0
+            && (["duabe", "saobang", "baby", "child", "shootingstar", "meteor", "bayi", "bocah", "anak", "bintangjatuh"]
+                .iter()
+                .any(|k| sub_fold.contains(k))
+                || st.task.task_id == 3);
+        let want_book = ["truyen", "doremon", "comic", "komik"].iter().any(|k| sub_fold.contains(k));
+        let want_ball = ["ngocrong", "7sao", "dragonball", "7star", "bolanaga", "7bintang"].iter().any(|k| sub_fold.contains(k));
         for im in &st.items {
             let key = crate::bot::loot_pick::make_loot_key(im);
             if shared_loot.is_skipped(&key, now_ms) {
@@ -181,8 +206,8 @@ impl QuestEngine {
             let iname = fold_vi(&world.item_name(id));
             if world.item_type(id) == 21 { return Some(im.clone()); }
             if (id == 73 || id == 75) && want_meat { return Some(im.clone()); }
-            if want_baby && (id == 78 || iname.contains("duabe")) { return Some(im.clone()); }
-            if want_book && (id == 85 || iname.contains("truyen") || iname.contains("doremon")) { return Some(im.clone()); }
+            if want_baby && (id == 78 || ["duabe", "child", "baby", "bocah", "bayi"].iter().any(|k| iname.contains(k))) { return Some(im.clone()); }
+            if want_book && (id == 85 || ["truyen", "doremon", "comic", "komik"].iter().any(|k| iname.contains(k))) { return Some(im.clone()); }
             if (14..=20).contains(&id) && (want_ball || (id == 20 && st.free_bag_slots() > 0)) { return Some(im.clone()); }
         }
         None
@@ -196,11 +221,11 @@ impl QuestEngine {
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> (String, bool) {
-        let target_g: i8 = if sub_fold.contains("traidat") {
+        let target_g: i8 = if ["traidat", "earth", "bumi"].iter().any(|k| sub_fold.contains(k)) {
             0
-        } else if sub_fold.contains("namec") {
+        } else if ["namec", "namek"].iter().any(|k| sub_fold.contains(k)) {
             1
-        } else if sub_fold.contains("xayda") {
+        } else if ["xayda", "saiya", "saiyan"].iter().any(|k| sub_fold.contains(k)) {
             2
         } else {
             -1
@@ -269,12 +294,35 @@ impl QuestEngine {
         force_manual: bool,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
-        if find_gift_capsule(st, world).is_some() && st.free_bag_slots() >= 1 {
-            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
-            return Some("Đang mở Cap thời trang lấy Cải trang...".into());
+        if st.free_bag_slots() >= 1 {
+            if let Some((idx, tid)) = crate::bot::potential::find_gift_capsule_excluding(st, world, &self.capsule_blocked_tids) {
+                if self.capsule_open_start_ms == 0 {
+                    self.capsule_open_start_ms = now_ms;
+                }
+                if self.capsule_open_tries >= 5 || now_ms - self.capsule_open_start_ms >= 10_000 {
+                    if !self.capsule_blocked_tids.contains(&tid) {
+                        self.capsule_blocked_tids.push(tid);
+                    }
+                    self.capsule_open_start_ms = 0;
+                    self.capsule_open_tries = 0;
+                } else {
+                    if self.capsule_last_use_ms == 0 || now_ms - self.capsule_last_use_ms >= 1500 {
+                        self.capsule_last_use_ms = now_ms;
+                        self.capsule_open_tries = self.capsule_open_tries.saturating_add(1);
+                        out.push(tx::use_item(0, 1, idx, -1));
+                    }
+                    return Some("Đang mở Cap thời trang lấy Cải trang...".into());
+                }
+            } else {
+                self.capsule_open_start_ms = 0;
+                self.capsule_open_tries = 0;
+            }
         }
         if self.giftcode_submitted_ms > 0 && now_ms - self.giftcode_submitted_ms < 3500 {
-            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
+            crate::bot::potential::tick_auto_equip_with_guards(
+                st, world, true, self.hold_armor_off_for_pay_pay, false, false,
+                &self.capsule_blocked_tids, None, now_ms, &mut self.last_equip_ms, out,
+            );
             return Some("Chờ nhận và mặc quà mã tân thủ...".into());
         }
         if self.giftcode_done {
@@ -305,7 +353,7 @@ impl QuestEngine {
             }
             self.last_menu_click_ms = now_ms;
             if is_promo_menu(&menu.options) {
-                let dec = find_menu_idx(&menu.options, &["tuchoi", "khong", "dong", "boqua"]).unwrap_or(0);
+                let dec = menu.options.iter().position(|o| crate::bot::i18n::is_decline_option(&fold_vi(o))).unwrap_or(0) as i8;
                 st.menu = None;
                 out.push(if menu.use_cmd22 {
                     tx::menu(menu.npc_id as i8, dec, 0)
@@ -315,7 +363,13 @@ impl QuestEngine {
                 self.last_npc_open_ms = now_ms + 800;
                 return Some("Đóng menu quảng cáo".into());
             }
-            if let Some(gi) = find_menu_idx(&menu.options, &["nhanqua", "nhapmatanthu", "matanthu", "gift", "code", "maqua", "quatang", "nhapma", "tanthu"]) {
+            if let Some(gi) = find_menu_idx(
+                &menu.options,
+                &[
+                    "nhanqua", "nhapmatanthu", "matanthu", "gift", "code", "maqua", "quatang",
+                    "nhapma", "tanthu", "hadiah", "kode", "newbie", "pemula", "reward",
+                ],
+            ) {
                 st.menu = None;
                 self.pending_giftcode = Some(STARTER_GIFTCODE.into());
                 self.last_npc_open_ms = now_ms + 3000;
@@ -327,7 +381,10 @@ impl QuestEngine {
                 return Some(format!("Mở ô nhập mã {}", STARTER_GIFTCODE));
             }
             if self.giftcode_tries < 3 {
-                if let Some(si) = find_menu_idx(&menu.options, &["noichuyen", "chucnang", "sukien", "khac"]) {
+                if let Some(si) = find_menu_idx(
+                    &menu.options,
+                    &["noichuyen", "chucnang", "sukien", "khac", "chat", "talk", "mengobrol", "event", "function", "other", "lainnya"],
+                ) {
                     st.menu = None;
                     self.giftcode_tries += 1;
                     out.push(if menu.use_cmd22 {
@@ -362,7 +419,12 @@ fn find_menu_idx(opts: &[String], keys: &[&str]) -> Option<i8> {
 
 pub fn find_tau_pay_pay(st: &SessionState) -> Option<&OtherCharState> {
     st.others.iter().find(|c| {
-        c.char_id < 0 && c.hp > 0 && !c.is_die && ["pay", "tau", "77"].iter().any(|k| fold_vi(&c.name).contains(k))
+        c.char_id < 0
+            && c.hp > 0
+            && !c.is_die
+            && ["pay", "tau", "77", "taopaipai", "mercenarytao"]
+                .iter()
+                .any(|k| fold_vi(&c.name).contains(k))
     })
 }
 

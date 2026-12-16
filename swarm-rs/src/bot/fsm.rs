@@ -5,7 +5,7 @@ use crate::bot::clan_create::ClanCreateEngine;
 use crate::bot::combat::{effective_no_exp_restart_sec, should_run_zone_watchdog, CombatEngine};
 use crate::bot::daily::DailyEngine;
 use crate::bot::group_drop::GroupDropEngine;
-use crate::bot::potential::{choose_next_stat, compute_potential_batch, resolve_effective_potential_config, tick_auto_equip, PotentialPending};
+use crate::bot::potential::{choose_next_stat, compute_potential_batch, resolve_effective_potential_config, PotentialPending};
 use crate::bot::profile::{evaluate_milestone_with_overrides, is_clan_quest_reached, FarmProfile};
 use crate::bot::quest::{should_restart_stalled_quest_step, QuestEngine};
 use crate::bot::quest_catalog::task_title;
@@ -28,6 +28,7 @@ pub enum BotEvent {
     MilestoneDone(String),
     StuckRestart(String),
     Custom(String, String),
+    FatalExit(String),
     RequestExit,
 }
 
@@ -147,11 +148,14 @@ impl BotFsm {
         self.combat.zone_req_attempts = 0;
         self.combat.last_zone_switch_ms = 0;
         self.combat.sell_started_ms = 0;
+        self.combat.sell_travel_started_ms = 0;
         self.combat.sell_quoted_idx = None;
+        self.combat.ss_guards.on_reconnect();
         self.combat.locked_mob_id = None;
+        self.combat.approach_esc.reset();
         self.combat.watchdog.reset();
-        self.quest.last_step_sig.clear();
-        self.quest.step_entered_ms = 0;
+        self.quest.last_step_sig.clear(); self.quest.step_entered_ms = 0; self.quest.was_fighting_quest_boss = false;
+        self.challenge.on_reconnect(); self.daily.on_reconnect(); self.clan_create.on_reconnect();
         self.survival.need_home_recovery = false;
         self.survival.home_recovery_start_ms = 0;
         self.survival.home_arrived_at_ms = 0;
@@ -182,12 +186,11 @@ impl BotFsm {
         let f = fold_vi(text);
         if is_guest_protect_wall_notice(text) && st.power >= 1_450_000 {
             self.nav.cancel();
-            events.push(BotEvent::Custom("fatal_error".into(), "Acc Guest (-101) đạt mốc 1.5M SM bị TeaMobi khóa chuyển map — cần đăng ký bảo vệ tài khoản hoặc dùng acc email/MK".into()));
-            events.push(BotEvent::RequestExit);
+            events.push(BotEvent::FatalExit("Acc Guest (-101) đạt mốc 1.5M SM bị TeaMobi khóa chuyển map — cần đăng ký bảo vệ tài khoản hoặc dùng acc email/MK".into()));
             return;
         }
-        if f.contains("canitnhat") && f.contains("tiemnang") { self.pot_pending.clear(); self.pot_backoff_until_ms = now_ms + 10_000; }
-        if f.contains("khongthevao") || f.contains("chuahoanthanhnhiemvu") || f.contains("chuatheden") {
+        if crate::bot::i18n::is_need_potential_notice(&f) { self.pot_pending.clear(); self.pot_backoff_until_ms = now_ms + 10_000; }
+        if crate::bot::i18n::is_locked_map_notice(&f) {
             let cur_task = st.task.task_id as i32;
             let unlock = cur_task + 1;
             let goal = self.nav.target_map;
@@ -258,6 +261,7 @@ impl BotFsm {
         if !st.in_world() {
             return (out, events);
         }
+        world.ensure_session_tile_types(st);
 
         // Leader, Gold Mule & PvP Sparring Target Isolation Invariants
         if self.clan.is_clan_leader {
@@ -348,6 +352,7 @@ impl BotFsm {
 
         // Milestone completion check (phải chạy TRƯỚC clan pipeline để Mốc 2 NV#12 ngưng ngay, không tạo/xin bang)
         if self.handle_milestone(st, &mut events) {
+            if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
             return (out, events);
         }
 
@@ -405,8 +410,10 @@ impl BotFsm {
             return (out, events);
         }
 
+        // Stamina recovery via Nho xanh (212) / Nho tím (211) before burning beans (prevents -50% SM exhaustion penalty)
+        let ate_grape = self.survival.try_eat_grape_if_low_stamina(st, &self.profile, now_ms, &mut out);
         // Beans (deferred when Skill 3 is ready unless HP <= 15%) & Zero-gem home recovery
-        if !self.challenge.no_home_bean_active() && !self.skill3.should_defer_bean(st, &self.profile, world, now_ms) {
+        if !ate_grape && !self.challenge.no_home_bean_active() && !self.skill3.should_defer_bean(st, &self.profile, world, now_ms) {
             self.survival.try_eat_bean(st, &self.profile, world, has_bat_tu, now_ms, &mut out);
         }
         if !self.challenge.no_home_bean_active() {
@@ -423,9 +430,11 @@ impl BotFsm {
             self.tick_smart_potential(st, now_ms, &mut out);
         }
         if self.profile.auto_equip_gear || self.profile.auto_use_punch_book || self.profile.auto_use_blast_book {
-            tick_auto_equip(
+            crate::bot::potential::tick_auto_equip_with_guards(
                 st, world, self.profile.auto_equip_gear, self.quest.hold_armor_off_for_pay_pay,
-                self.profile.auto_use_punch_book, self.profile.auto_use_blast_book, now_ms, &mut self.last_equip_ms, &mut out,
+                self.profile.auto_use_punch_book, self.profile.auto_use_blast_book,
+                &self.quest.capsule_blocked_tids, Some(&mut self.skill3.book_cooldown_until),
+                now_ms, &mut self.last_equip_ms, &mut out,
             );
         }
         self.shop_gear.tick_post_purchase_equip(st, world, self.quest.hold_armor_off_for_pay_pay, now_ms, &mut out);
@@ -485,7 +494,7 @@ impl BotFsm {
         let bag_emergency = st.free_bag_slots() == 0 || self.combat.pending_force_store || self.combat.pending_force_sell;
         let mut tdlt_busy = self.survival.tdlt_travel_started_ms > 0;
         if (!side_blocked || (!event_busy && bag_emergency)) && !tdlt_busy && !self.charm.buy_active && !self.skill_learn.active_session && !self.shop_gear.active_session {
-            if let Some((fstate, label)) = self.combat.handle_store_and_sell(st, &self.profile, world, &mut self.nav, now_ms, &mut out) {
+            if let Some((fstate, label)) = self.combat.handle_store_and_sell(st, &self.profile, world, &mut self.nav, now_ms, &mut out, &mut events) {
                 if self.nav.is_busy() { out.extend(self.nav.tick(st, graph, world, now_ms)); }
                 self.set_state(fstate, &label);
                 return (out, events);
@@ -770,6 +779,7 @@ impl BotFsm {
         if self.profile.on_milestone_done == "stand_home" {
             let home = st.gender as u16 + 21;
             if st.map_id != home { self.nav.goto(home, st.map_id); self.set_state("STORE", "Đạt mốc -> về nhà đứng nghỉ"); return true; }
+            if self.nav.is_busy() { self.nav.cancel(); }
             self.set_state("DONE", &format!("HOÀN THÀNH MỐC ({} SM)", st.power)); return true;
         }
         self.set_state("DONE", &format!("Đạt mốc {} SM -> xoay acc", st.power));

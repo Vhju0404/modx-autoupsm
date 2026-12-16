@@ -39,6 +39,7 @@ pub struct SurvivalEngine {
     pub chicken_giveup_until_ms: i64,
     pub last_move_ms: i64,
     pub last_bean_use_ms: i64,
+    pub last_grape_use_ms: i64,
     pub last_revive_ms: i64,
     pub last_tdlt_use_ms: i64,
     pub last_flag_req_ms: i64,
@@ -241,15 +242,16 @@ impl SurvivalEngine {
 
     pub fn on_server_notice_with_gems(&mut self, text: &str, avail_gems: i32, now_ms: i64) {
         let f = fold_vi(text);
-        if f.contains("khongduvang") || f.contains("thieuvang") || (f.contains("nangcap") && f.contains("khongdu")) {
+        if crate::bot::i18n::is_not_enough_gold_notice(&f)
+            || (["nangcap", "upgrade", "tingkatkan"].iter().any(|k| f.contains(k))
+                && ["khongdu", "notenough", "tidakcukup"].iter().any(|k| f.contains(k)))
+        {
             self.pea_upgrade_backoff_until_ms = now_ms + 180_000;
         }
-        if f.contains("hanhtrangday") || f.contains("dauday") || f.contains("khongthethuhoach") || (f.contains("toida") && f.contains("dau")) {
+        if crate::bot::i18n::is_bag_full_notice(&f) {
             self.pea_harvest_backoff_until_ms = now_ms + 60_000;
         }
-        if self.tdlt_travel_started_ms > 0
-            && (f.contains("khongdungoc") || f.contains("thieungoc") || f.contains("khongduhongngoc") || f.contains("khongduluong") || f.contains("khongthemua"))
-        {
+        if self.tdlt_travel_started_ms > 0 && crate::bot::i18n::is_not_enough_gem_notice(&f) {
             if avail_gems >= 0 {
                 self.tdlt_last_failed_gems = Some(avail_gems);
             }
@@ -303,7 +305,9 @@ impl SurvivalEngine {
                             let chosen = fold_vi(&menu.options[idx]);
                             st.menu = None;
                             out.push(if menu.use_cmd22 { tx::menu(menu.npc_id as i8, idx as i8, 0) } else { tx::confirm_menu(menu.npc_id, idx as i8) });
-                            if !is_confirm_menu && chosen.contains("thuhoach") {
+                            if !is_confirm_menu
+                                && ["thuhoach", "harvest", "panen", "memanen"].iter().any(|k| chosen.contains(k))
+                            {
                                 self.last_pea_harvest_ms = now_ms;
                                 self.pea_harvest_tries += 1;
                                 if self.pea_harvest_tries >= 3 { self.pea_harvest_backoff_until_ms = now_ms + 60_000; self.pea_harvest_tries = 0; }
@@ -622,8 +626,10 @@ impl SurvivalEngine {
 pub fn is_safe_magic_tree_confirm_chat(chat: &str) -> bool {
     let f = fold_vi(chat);
     if f.is_empty() { return true; }
-    if f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") { return false; }
-    f.contains("nangcap") || f.contains("caydau") || f.contains("dauthan")
+    if crate::bot::i18n::is_gem_or_fast_word(&f) { return false; }
+    ["nangcap", "caydau", "dauthan", "upgrade", "senzu", "bean", "tree", "tingkatkan", "pohon"]
+        .iter()
+        .any(|k| f.contains(k))
 }
 
 pub fn pick_magic_tree_menu_option(
@@ -635,34 +641,20 @@ pub fn pick_magic_tree_menu_option(
     if !is_confirm_step && want_harvest {
         for (i, o) in options.iter().enumerate() {
             let f = fold_vi(o);
-            if f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") {
-                continue;
-            }
-            if f.contains("thuhoach") {
-                return Some(i);
-            }
+            if crate::bot::i18n::is_gem_or_fast_word(&f) { continue; }
+            if ["thuhoach", "harvest", "panen", "memanen"].iter().any(|k| f.contains(k)) { return Some(i); }
         }
     }
     if want_upgrade {
         for (i, o) in options.iter().enumerate() {
             let f = fold_vi(o);
-            if f.is_empty() || f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") {
-                continue;
-            }
+            if f.is_empty() || crate::bot::i18n::is_gem_or_fast_word(&f) { continue; }
             if is_confirm_step {
-                if matches!(f.as_str(), "khong" | "huy" | "tuchoi" | "dong") || f.starts_with("khong") {
-                    continue;
-                }
-                if f.contains("dongy")
-                    || f.contains("xacnhan")
-                    || f.contains("nangcap")
-                    || f == "ok"
-                    || f == "co"
-                    || f.starts_with("co ")
-                {
-                    return Some(i);
-                }
-            } else if f.contains("nangcap") || f.contains("dongy") {
+                if crate::bot::i18n::is_decline_option(&f) { continue; }
+                if crate::bot::i18n::is_agree_option(&f)
+                    || ["nangcap", "upgrade", "tingkatkan"].iter().any(|k| f.contains(k))
+                { return Some(i); }
+            } else if ["nangcap", "upgrade", "tingkatkan", "dongy"].iter().any(|k| f.contains(k)) {
                 return Some(i);
             }
         }
@@ -685,21 +677,23 @@ pub fn find_dangerous_wild_boss(st: &SessionState) -> Option<&OtherCharState> {
         let fnm = fold_vi(raw);
         if raw.starts_with('$')
             || raw.starts_with('#')
-            || fnm.contains("detu")
-            || fnm.contains("trongtai")
-            || fnm.contains("karin")
-            || fnm.contains("thanmeo")
-            || fnm.contains("pay")
-            || fnm.contains("bomong")
-            || fnm.contains("svirus")
+            || [
+                "detu", "disciple", "murid", "trongtai", "referee", "wasit",
+                "karin", "korin", "thanmeo", "pay", "taopaipai", "bomong", "bora", "svirus",
+            ]
+            .iter()
+            .any(|k| fnm.contains(k))
         {
             continue;
         }
         if ch.type_pk == 5
             || ch.type_pk == 3
-            || ["antrom", "trom", "odo", "virut", "virus", "broly", "kuku", "rambo", "fide", "xen", "android", "cooler"]
-                .iter()
-                .any(|k| fnm.contains(k))
+            || [
+                "antrom", "trom", "thief", "pencuri", "odo", "virut", "virus",
+                "broly", "kuku", "rambo", "fide", "frieza", "xen", "cell", "android", "cooler",
+            ]
+            .iter()
+            .any(|k| fnm.contains(k))
         {
             return Some(ch);
         }

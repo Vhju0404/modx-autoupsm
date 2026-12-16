@@ -65,7 +65,7 @@ window.MX.AccountsTab = (function () {
       if (ui.filter === 'pending' && a.done) return false;
       if (ui.filter === 'done' && !a.done) return false;
       const titleLow = String(rt.task_title || '').toLowerCase();
-      const isClanTask = tid >= 12 || rt.has_clan || titleLow.includes('bang hội') || titleLow.includes('bang hoi') || titleLow.includes('vào 1 bang');
+      const isClanTask = tid >= 12 || rt.has_clan || titleLow.includes('bang hội') || titleLow.includes('bang hoi') || titleLow.includes('vào 1 bang') || titleLow.includes('clan') || titleLow.includes('klan') || titleLow.includes('guild');
       if (ui.filter === 'moc1' && !(tid >= 10)) return false;
       if (ui.filter === 'moc2' && !isClanTask) return false;
       if (ui.filter === 'moc3' && !(pow >= 1500000)) return false;
@@ -559,16 +559,7 @@ window.MX.AccountsTab = (function () {
         ? (() => {
             const cls = rt.last_exp_sec <= 15 ? 'text-green' : (rt.last_exp_sec <= 45 ? 'text-gold' : 'text-red');
             const ic = rt.last_exp_sec <= 15 ? '⚡' : (rt.last_exp_sec <= 45 ? '⏳' : '⚠');
-            const charmSum = fmtCharmSummary(rt, a);
-      const charmBadge = charmSum
-        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;background:rgba(168,85,247,0.18);color:#d8b4fe;border-color:rgba(168,85,247,0.35);" title="Bùa đang bật: ${esc(charmSum)}">🔮 ${esc(charmSum)}</span>`
-        : '';
-      const skLearn = fmtSkillLearnInfo(rt, a);
-      const skLearnBadge = skLearn
-        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;${skLearn.ready ? 'background:rgba(16,185,129,0.2);color:#6ee7b7;border-color:rgba(16,185,129,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;border-color:rgba(56,189,248,0.38);'}" title="${esc(skLearn.title)}">📚 ${esc(skLearn.text)}</span>`
-        : '';
-
-      return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
+            return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
           })()
         : '';
 
@@ -1039,10 +1030,27 @@ window.MX.AccountsTab = (function () {
         onClick: async () => {
           try {
             const customPrx = document.getElementById('e-prx-custom').value.trim();
+            const freshRow = (window.MX.state.rows || []).find((x) => x.account && x.account.id === a.id);
+            const baseAcc = freshRow ? freshRow.account : a;
+            let nextUser = document.getElementById('e-user').value.trim();
+            const nextPass = document.getElementById('e-pass').value;
+            let nextPending = Boolean(baseAcc.pending_reg);
+            let nextGuest = Boolean(baseAcc.is_guest_user);
+            if (!baseAcc.pending_reg && baseAcc.is_guest_user && /^AUTO_REG_/i.test(nextUser) && nextUser === a.username) {
+              nextUser = baseAcc.username;
+            }
+            if (nextPass.trim() !== '') {
+              nextGuest = false;
+              nextPending = false;
+            } else if (nextPending && !/^AUTO_REG_/i.test(nextUser)) {
+              nextPending = false;
+            }
             await window.MX.api.UpdateAccount({
-              ...a,
-              username: document.getElementById('e-user').value.trim(),
-              password: document.getElementById('e-pass').value,
+              ...baseAcc,
+              username: nextUser,
+              password: nextPass,
+              is_guest_user: nextGuest,
+              pending_reg: nextPending,
               tag: document.getElementById('e-tag').value.trim(),
               server_id: document.getElementById('e-sv').value,
               profile_id: document.getElementById('e-prof').value,

@@ -129,7 +129,8 @@ func TestMilestoneProfilesAndMarkMilestoneDone(t *testing.T) {
 		pDef.FarmMode != "sp_tdlt" || pDef.MilestoneMode != "custom" ||
 		pDef.ProfileClanMode != "auto_create_daily" || !pDef.AutoDailyQuest ||
 		pDef.FarmMapID != 38 || pDef.FarmZoneID != 13 || !pDef.GroupFarmEnabled ||
-		!pDef.AutoBuyCharm || pDef.PotentialMode != "custom" || pDef.TargetSD != 300 ||
+		!pDef.AutoBuyCharm || pDef.PotentialMode != "custom" ||
+		pDef.TargetHP != 10000 || pDef.TargetKI != 1000 || pDef.TargetSD != 300 ||
 		pDef.AttackSkillMode != "slots" || !pDef.AutoSkill3 {
 		t.Fatalf("unexpected default cụt profile fields: %+v", pDef)
 	}

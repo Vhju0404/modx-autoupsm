@@ -27,12 +27,14 @@ func (m *Manager) sendCharmSyncOnHello(acc model.Account) {
 	})
 }
 
-// persistCharmExpiriesIfChanged lưu hạn bùa vào accounts.json chỉ khi có bùa mới hoặc lệch >= 90s.
+func isValidSkillMasterPair(masterMap, masterNpc int) bool {
+	return (masterMap == 5 && masterNpc == 13) ||
+		(masterMap == 13 && masterNpc == 14) ||
+		(masterMap == 20 && masterNpc == 15)
+}
+
+// persistCharmExpiriesIfChanged lưu hạn bùa vào accounts.json nguyên tử (không ghi đè struct/không hồi sinh acc đã xóa).
 func (m *Manager) persistCharmExpiriesIfChanged(accountID string, incoming map[string]int64) {
-	acc, ok := m.store.GetAccountByID(accountID)
-	if !ok {
-		return
-	}
 	nowMs := model.NowUnixMs()
 	clean := make(map[string]int64, len(incoming))
 	for k, exp := range incoming {
@@ -40,25 +42,33 @@ func (m *Manager) persistCharmExpiriesIfChanged(accountID string, incoming map[s
 			clean[k] = exp
 		}
 	}
-	changed := len(clean) != len(acc.CharmExpiries)
-	if !changed {
-		for k, exp := range clean {
-			oldExp, has := acc.CharmExpiries[k]
-			diff := exp - oldExp
-			if diff < 0 {
-				diff = -diff
+	_ = m.store.MutateAccounts(func(list []model.Account) ([]model.Account, bool) {
+		for i := range list {
+			if list[i].ID != accountID {
+				continue
 			}
-			if !has || diff >= 90_000 {
-				changed = true
-				break
+			changed := len(clean) != len(list[i].CharmExpiries)
+			if !changed {
+				for k, exp := range clean {
+					oldExp, has := list[i].CharmExpiries[k]
+					diff := exp - oldExp
+					if diff < 0 {
+						diff = -diff
+					}
+					if !has || diff >= 90_000 {
+						changed = true
+						break
+					}
+				}
 			}
+			if !changed {
+				return list, false
+			}
+			list[i].CharmExpiries = clean
+			return list, true
 		}
-	}
-	if !changed {
-		return
-	}
-	acc.CharmExpiries = clean
-	_ = m.store.UpdateAccount(acc)
+		return list, false
+	})
 }
 
 // sendSkillLearnSyncOnHello gửi mốc hẹn nhận kỹ năng đã lưu xuống client khi mở/restart tab
@@ -67,44 +77,64 @@ func (m *Manager) sendSkillLearnSyncOnHello(acc model.Account) {
 	if acc.SkillLearnReadyAt <= 0 {
 		return
 	}
+	masterMap := -1
+	masterNpc := -1
+	if isValidSkillMasterPair(acc.SkillLearnMasterMap, acc.SkillLearnMasterNpc) {
+		masterMap = acc.SkillLearnMasterMap
+		masterNpc = acc.SkillLearnMasterNpc
+	}
 	_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
 		Cmd: "skill_learn_sync",
 		Data: map[string]interface{}{
 			"ready_at":   acc.SkillLearnReadyAt,
 			"label":      acc.SkillLearnLabel,
-			"master_map": acc.SkillLearnMasterMap,
-			"master_npc": acc.SkillLearnMasterNpc,
+			"master_map": masterMap,
+			"master_npc": masterNpc,
 		},
 	})
 }
 
-// persistSkillLearnIfChanged lưu hoặc xóa mốc hẹn nhận skill vào accounts.json.
+// persistSkillLearnIfChanged lưu hoặc xóa mốc hẹn nhận skill nguyên tử vào accounts.json.
 func (m *Manager) persistSkillLearnIfChanged(accountID string, readyAt int64, label string, masterMap int, masterNpc int) {
-	acc, ok := m.store.GetAccountByID(accountID)
-	if !ok {
-		return
-	}
-	if readyAt <= 0 {
-		if acc.SkillLearnReadyAt == 0 && acc.SkillLearnLabel == "" {
-			return
+	validPair := isValidSkillMasterPair(masterMap, masterNpc)
+	_ = m.store.MutateAccounts(func(list []model.Account) ([]model.Account, bool) {
+		for i := range list {
+			if list[i].ID != accountID {
+				continue
+			}
+			if readyAt <= 0 {
+				if list[i].SkillLearnReadyAt == 0 && list[i].SkillLearnLabel == "" && list[i].SkillLearnMasterMap <= 0 {
+					return list, false
+				}
+				list[i].SkillLearnReadyAt = 0
+				list[i].SkillLearnLabel = ""
+				list[i].SkillLearnMasterMap = -1
+				list[i].SkillLearnMasterNpc = -1
+				return list, true
+			}
+			effMap := list[i].SkillLearnMasterMap
+			effNpc := list[i].SkillLearnMasterNpc
+			if validPair {
+				effMap = masterMap
+				effNpc = masterNpc
+			} else if !isValidSkillMasterPair(effMap, effNpc) {
+				effMap = -1
+				effNpc = -1
+			}
+			diff := readyAt - list[i].SkillLearnReadyAt
+			if diff < 0 {
+				diff = -diff
+			}
+			if list[i].SkillLearnReadyAt > 0 && diff < 30_000 && list[i].SkillLearnLabel == label &&
+				list[i].SkillLearnMasterMap == effMap && list[i].SkillLearnMasterNpc == effNpc {
+				return list, false
+			}
+			list[i].SkillLearnReadyAt = readyAt
+			list[i].SkillLearnLabel = label
+			list[i].SkillLearnMasterMap = effMap
+			list[i].SkillLearnMasterNpc = effNpc
+			return list, true
 		}
-		acc.SkillLearnReadyAt = 0
-		acc.SkillLearnLabel = ""
-		acc.SkillLearnMasterMap = 0
-		acc.SkillLearnMasterNpc = 0
-		_ = m.store.UpdateAccount(acc)
-		return
-	}
-	diff := readyAt - acc.SkillLearnReadyAt
-	if diff < 0 {
-		diff = -diff
-	}
-	if acc.SkillLearnReadyAt > 0 && diff < 30_000 && acc.SkillLearnLabel == label && acc.SkillLearnMasterMap == masterMap {
-		return
-	}
-	acc.SkillLearnReadyAt = readyAt
-	acc.SkillLearnLabel = label
-	acc.SkillLearnMasterMap = masterMap
-	acc.SkillLearnMasterNpc = masterNpc
-	_ = m.store.UpdateAccount(acc)
+		return list, false
+	})
 }

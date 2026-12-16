@@ -2,13 +2,14 @@ use std::collections::VecDeque;
 
 use crate::world::shared::{MapGrid, TILE_SIZE, T_TOP};
 
+pub const T_CENTER: i32 = 1;
 pub const T_LEFT: i32 = 4;
 pub const T_RIGHT: i32 = 8;
 pub const T_SOLIDGROUND: i32 = 4096;
 pub const T_BOTTOM: i32 = 8192;
 pub const T_DIE: i32 = 16384;
 
-const SOLID_MASK: i32 = T_LEFT | T_RIGHT | T_SOLIDGROUND | T_BOTTOM | T_DIE;
+const SOLID_MASK: i32 = T_CENTER | T_LEFT | T_RIGHT | T_SOLIDGROUND | T_BOTTOM | T_DIE;
 const MAX_GRID_CELLS: usize = 65_536;
 
 pub fn is_blocked_tile(grid: &MapGrid, types: &[i32], gx: i32, gy: i32, block_top: bool) -> bool {
@@ -135,6 +136,63 @@ fn find_nearest_open(grid: &MapGrid, types: &[i32], gx: i32, gy: i32, block_top:
     None
 }
 
+/// Goal open-cell search: prefer shifting INWARD horizontally on the same floor band first
+/// (prevents right/left border portals from being pushed straight up to y=96 in mid-air),
+/// before falling back to vertical climb.
+fn find_nearest_open_goal(grid: &MapGrid, types: &[i32], gx: i32, gy: i32, block_top: bool) -> Option<(i32, i32)> {
+    if !is_blocked_tile(grid, types, gx, gy, block_top) {
+        return Some((gx, gy));
+    }
+    let tmw = grid.tmw as i32;
+    let tmh = grid.tmh as i32;
+    let inward: i32 = if gx >= tmw / 2 { -1 } else { 1 };
+    for dy in [0i32, -1, 1, -2] {
+        let ny = gy + dy;
+        if ny < 0 || ny >= tmh {
+            continue;
+        }
+        for d in 1i32..=6 {
+            for sign in [inward, -inward] {
+                let nx = gx + sign * d;
+                if nx >= 0 && nx < tmw && !is_blocked_tile(grid, types, nx, ny, block_top) {
+                    return Some((nx, ny));
+                }
+            }
+        }
+    }
+    find_nearest_open(grid, types, gx, gy, block_top)
+}
+
+/// Shift a target pixel `(px, py)` out of any solid wall/rock tile (e.g. map border column `0` / `tmw-1`)
+/// onto the nearest open cell on the same floor band so direct TĐLT blinks never trigger `RESET_POINT`.
+pub fn sanitize_open_point(grid: &MapGrid, types: &[i32], px: i16, py: i16) -> (i16, i16) {
+    let total = (grid.tmw as usize).saturating_mul(grid.tmh as usize);
+    if total == 0 || types.len() < total {
+        return (px, py);
+    }
+    let tmw = grid.tmw as i32;
+    let tmh = grid.tmh as i32;
+    let gx = ((px as i32) / (TILE_SIZE as i32)).clamp(0, tmw - 1);
+    let gy = (((py as i32) - 1).max(0) / (TILE_SIZE as i32)).clamp(0, tmh - 1);
+    if !is_blocked_tile(grid, types, gx, gy, false) {
+        return (px, py);
+    }
+    if let Some((ox, oy)) = find_nearest_open_goal(grid, types, gx, gy, true)
+        .or_else(|| find_nearest_open_goal(grid, types, gx, gy, false))
+    {
+        let max_w = (grid.pxw() - 2).max(TILE_SIZE);
+        let max_h = (grid.pxh() - 2).max(TILE_SIZE);
+        let nx = ((ox as i16) * TILE_SIZE + 12).clamp(24, (max_w - 22).max(24));
+        let ny = if oy == gy {
+            py.clamp(2, max_h)
+        } else {
+            (((oy as i16) + 1) * TILE_SIZE).clamp(2, max_h)
+        };
+        return (nx, ny);
+    }
+    (px, py)
+}
+
 fn bfs_hop(
     grid: &MapGrid,
     types: &[i32],
@@ -154,8 +212,8 @@ fn bfs_hop(
 
     let (sx, sy) = find_nearest_open(grid, types, start_gx, start_gy, true)
         .or_else(|| find_nearest_open(grid, types, start_gx, start_gy, false))?;
-    let (ex, ey) = find_nearest_open(grid, types, goal_gx, goal_gy, true)
-        .or_else(|| find_nearest_open(grid, types, goal_gx, goal_gy, false))?;
+    let (ex, ey) = find_nearest_open_goal(grid, types, goal_gx, goal_gy, true)
+        .or_else(|| find_nearest_open_goal(grid, types, goal_gx, goal_gy, false))?;
 
     let total = (tmw as usize) * (tmh as usize);
     let start_idx = (sy as usize) * (tmw as usize) + (sx as usize);

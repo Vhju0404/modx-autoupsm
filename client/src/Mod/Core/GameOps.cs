@@ -276,10 +276,8 @@ namespace Mod.Core
                 ItemOption opt = item.itemOption[i];
                 if (opt?.optionTemplate == null) continue;
                 int id = opt.optionTemplate.id;
-                if ((id >= 127 && id <= 144) || (id >= 210 && id <= 215))
-                    return true;
                 string fn = ModConfig.Fold(opt.optionTemplate.name ?? "");
-                if (fn.Contains("set", StringComparison.Ordinal) && fn.Contains("kichhoat", StringComparison.Ordinal))
+                if (Mod.UpSm.UpSmI18n.TryGetSkhSetName(id, fn, out _))
                     return true;
             }
             return false;
@@ -375,11 +373,14 @@ namespace Mod.Core
         {
             Char me = Me;
             if (!InGame || me == null || npc == null) return false;
-            int npcFloorY = (npc.cy > 24 && (npc.cy % 24) == 3) ? npc.cy - 3 : npc.cy;
+            int cleanY = (npc.cy > 24 && (npc.cy % 24) == 3) ? npc.cy - 3 : npc.cy;
+            int fy = (!TileMap.isInAirMap() && TileMap.pxh > 48) ? FindFloorY(npc.cx, cleanY) : cleanY;
+            int npcFloorY = (fy > 0 && System.Math.Abs(fy - cleanY) <= 48) ? fy : cleanY;
             int dist = System.Math.Abs(me.cx - npc.cx) + System.Math.Abs(me.cy - npcFloorY);
-            if (dist > 70)
+            if (dist > 60)
             {
-                TeleportTo(npc.cx, npcFloorY, snapFloor: false, maxHopPx: 120);
+                int hop = (TileMap.isOfflineMap() || !GameScr.canAutoPlay) ? 48 : 96;
+                MoveToward(npc.cx, npcFloorY, hop, snapFloor: false, exact: false);
                 return false;
             }
             if (!ActionGate.TryPass(ActionChannel.Npc)) return false;

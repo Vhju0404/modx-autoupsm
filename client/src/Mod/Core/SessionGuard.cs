@@ -79,6 +79,8 @@ namespace Mod.Core
             createCharNotified = false;
         }
 
+        public void SetPhaseForTest(SessionPhase nextPhase) => phase = nextPhase;
+
         /// <summary>
         /// LoginScr.doLogin() đọc trực tiếp Rms.RMS_acc và Rms.RMS_pass thay vì tfUser/tfPass.
         /// Trong ManagedMode, Rms lưu thuần trong RAM (MemRms) nên không ghi đĩa, không đụng tab khác.
@@ -160,6 +162,9 @@ namespace Mod.Core
 
         public static bool NeedsInitialDataDownload(bool loadScreen, bool bigOk, bool isGetData)
             => !loadScreen && !bigOk && !isGetData;
+
+        public static bool NeedsInitialDataDownload(bool loadScreen, bool bigOk, bool isGetData, bool presentationActive)
+            => presentationActive && NeedsInitialDataDownload(loadScreen, bigOk, isGetData);
 
         public static bool IsYieldLoginScreenType(Type screenType)
             => screenType == typeof(CreateCharScr) || screenType == typeof(Assets.src.g.RegisterScreen);
@@ -258,6 +263,12 @@ namespace Mod.Core
         public override void OnDialog(string text)
         {
             if (!IsAutomated) return;
+            if (GameOps.InGame || phase == SessionPhase.InGame)
+            {
+                if (ClassifyNotice(text) == NoticeKind.Maintenance)
+                    HandleNotice(text, Environment.TickCount64);
+                return;
+            }
             HandleNotice(text, Environment.TickCount64);
         }
 
@@ -298,7 +309,11 @@ namespace Mod.Core
 
             if (f.Contains("saitaikhoan") || f.Contains("saimatkhau") || f.Contains("khongchinhxac")
                 || f.Contains("khongdung") || f.Contains("khongtontai")
-                || f.Contains("bikhoa") || f.Contains("vinhvien") || f.Contains("taikhoanbikhoa"))
+                || f.Contains("bikhoa") || f.Contains("vinhvien") || f.Contains("taikhoanbikhoa")
+                || f.Contains("wrongpassword") || f.Contains("wrongaccount") || f.Contains("incorrect")
+                || f.Contains("invalidaccount") || f.Contains("invalidpassword") || f.Contains("banned")
+                || f.Contains("accountlocked") || f.Contains("akunsalah") || f.Contains("katasandisalah")
+                || f.Contains("passwordsalah") || f.Contains("terkunci") || f.Contains("diblokir"))
                 return NoticeKind.FatalAuth;
 
             MaintenanceNoticeKind maint = ClassifyMaintenanceNotice(raw);
@@ -306,7 +321,8 @@ namespace Mod.Core
                 return NoticeKind.Maintenance;
 
             if (f.Contains("dangonline") || f.Contains("vuilongdoi") || f.Contains("ketnoilai")
-                || f.Contains("quanhieu") || f.Contains("thulai"))
+                || f.Contains("quanhieu") || f.Contains("thulai")
+                || f.Contains("pleasewait") || f.Contains("tryagain") || f.Contains("silakantunggu") || f.Contains("cobalagi"))
                 return NoticeKind.CooldownWait;
 
             return NoticeKind.None;
@@ -317,23 +333,26 @@ namespace Mod.Core
             string f = ModConfig.Fold(raw);
             if (f.Length == 0) return MaintenanceNoticeKind.None;
             if (!f.Contains("baotri") && !f.Contains("dangcapnhat") && !f.Contains("serverdangdong")
-                && !f.Contains("maychudangbaotri"))
+                && !f.Contains("maychudangbaotri") && !f.Contains("maintenance") && !f.Contains("perbaikan"))
                 return MaintenanceNoticeKind.None;
 
             if (f.Contains("dangbaotri") || f.Contains("maychudangbaotri")
-                || f.Contains("dangcapnhat") || f.Contains("serverdangdong"))
+                || f.Contains("dangcapnhat") || f.Contains("serverdangdong")
+                || f.Contains("undermaintenance") || f.Contains("serverisupdating")
+                || f.Contains("sedangperbaikan") || f.Contains("sedangmaintenance"))
                 return MaintenanceNoticeKind.Active;
 
-            bool isCountdown = f.Contains("sebaotri") || f.Contains("sapbaotri") || f.Contains("sau") || f.Contains("con");
+            bool isCountdown = f.Contains("sebaotri") || f.Contains("sapbaotri") || f.Contains("sau") || f.Contains("con")
+                || f.Contains("willmaintain") || f.Contains("maintenancein") || f.Contains("akanperbaikan") || f.Contains("akanmaintenance");
             if (isCountdown)
             {
-                if (f.Contains("gio") || f.Contains("tieng")) return MaintenanceNoticeKind.AdvanceWarning;
-                if (f.Contains("phut"))
+                if (f.Contains("gio") || f.Contains("tieng") || f.Contains("hour") || f.Contains("jam")) return MaintenanceNoticeKind.AdvanceWarning;
+                if (f.Contains("phut") || f.Contains("min") || f.Contains("menit"))
                 {
                     int mins = ExtractFirstNumber(raw);
                     return mins > 1 ? MaintenanceNoticeKind.AdvanceWarning : MaintenanceNoticeKind.Imminent;
                 }
-                if (f.Contains("giay")) return MaintenanceNoticeKind.Imminent;
+                if (f.Contains("giay") || f.Contains("sec") || f.Contains("detik")) return MaintenanceNoticeKind.Imminent;
             }
             return MaintenanceNoticeKind.Active;
         }
@@ -367,6 +386,7 @@ namespace Mod.Core
 
             if (kind == NoticeKind.FatalAuth)
             {
+                if (phase == SessionPhase.InGame || GameOps.InGame) return;
                 Transition(SessionPhase.Fatal, nowMs, 0, raw);
                 ControlLease.Release(LeaseName);
                 ModHost.HudStatus = "FATAL: Auth";
@@ -483,7 +503,7 @@ namespace Mod.Core
                         ConnectTargetServerSafe();
                     else if (Session_ME.HandshakeComplete && !Controller.isConnectOK)
                     {
-                        if (NeedsInitialDataDownload(ServerListScreen.loadScreen, ServerListScreen.bigOk, ServerListScreen.isGetData))
+                        if (NeedsInitialDataDownload(ServerListScreen.loadScreen, ServerListScreen.bigOk, ServerListScreen.isGetData, PresentationState.Active))
                         {
                             server.perform(2, null);
                             enteredPhaseAtMs = nowMs;
@@ -493,6 +513,11 @@ namespace Mod.Core
                         }
                         else
                         {
+                            if (!PresentationState.Active && !ServerListScreen.loadScreen)
+                            {
+                                PresentationState.ResourcesNeedRefresh = true;
+                                ServerListScreen.loadScreen = true;
+                            }
                             if (GameCanvas.loginScr == null) GameCanvas.loginScr = new LoginScr();
                             GameCanvas.loginScr.switchToMe();
                         }

@@ -2,7 +2,6 @@ package manager
 
 import (
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -49,41 +48,6 @@ type groupFarmMember struct {
 
 func (d groupFarmSyncData) sig() string {
 	return fmt.Sprintf("%v|%d|%d|%v|%v|%d|%d|%v", d.Enabled, d.MapID, d.ZoneID, d.ZonePinned, d.SatTurn, d.SatItemID, d.SatTarget, d.HoldQuest)
-}
-
-var groupPowerNumRe = regexp.MustCompile(`(\d[\d\.,]*)`)
-
-// extractGroupQuestPowerReq trích mốc Sức Mạnh yêu cầu từ TaskTitle (khớp UpSmQuestCatalog.ExtractPowerRequirement).
-func extractGroupQuestPowerReq(title string) int64 {
-	low := strings.ToLower(title)
-	if !strings.Contains(low, "sức mạnh") && !strings.Contains(low, "suc manh") && !strings.Contains(low, "sucmanh") {
-		return 0
-	}
-	// Cắt bỏ prefix "NV#14.0:" để regex không bắt nhầm số nhiệm vụ
-	if colon := strings.IndexByte(low, ':'); colon >= 0 && colon+1 < len(low) {
-		low = low[colon+1:]
-	}
-	m := groupPowerNumRe.FindStringSubmatch(low)
-	if len(m) < 2 {
-		return 0
-	}
-	digits := strings.ReplaceAll(strings.ReplaceAll(m[1], ".", ""), ",", "")
-	val, err := strconv.ParseInt(digits, 10, 64)
-	if err != nil || val <= 0 {
-		return 0
-	}
-	if strings.Contains(low, "triệu") || strings.Contains(low, "trieu") {
-		if val < 1000 {
-			val *= 1_000_000
-		}
-	} else if strings.Contains(low, "nghìn") || strings.Contains(low, "ngàn") || strings.Contains(low, "nghin") || strings.Contains(low, "ngan") {
-		if val < 1000 {
-			val *= 1_000
-		}
-	} else if val < 1000 {
-		return 0
-	}
-	return val
 }
 
 // minTaskForGroupMap khớp 1-1 UpSmDailyDb.MinTaskForMap (C#) & daily_db.rs (Rust).
@@ -532,6 +496,9 @@ func (m *Manager) tickGroupFarm() {
 
 	m.mu.RLock()
 	for idx, acc := range accs {
+		if isAuxRole(acc.AccountRole) {
+			continue
+		}
 		rt := m.runtimes[acc.ID]
 		if rt == nil || !rt.Running || !rt.Connected || rt.Paused || rt.InPrivateMap {
 			continue
@@ -601,19 +568,35 @@ func (m *Manager) tickGroupFarm() {
 		m.groupFarmLastSig = make(map[string]string)
 	}
 
-	// Theo dõi thứ tự Bang (#1, #2...) và đặt cọc trước các Khu cố định (ClanFarmSpots) để Bang khác không cướp khu
-	clanOrdBySvProf, preOrd := make(map[string]int), make(map[string]int)
+	// Theo dõi thứ tự Bang (#1, #2...) theo từng Bang duy nhất (không đếm đúp bucket pre-16 / |p16) và đặt cọc trước Khu cố định
+	clanOrdBySvProf := make(map[string]int)
+	clanOrdAssigned := make(map[string]int)
+	resolveOrd := func(bi *bucketInfo) int {
+		if !bi.hasClan {
+			return 0
+		}
+		sp := bi.serverID + "|" + bi.profileID
+		ck := sp + "|" + strings.ToLower(strings.TrimSpace(bi.clanName))
+		if o, ok := clanOrdAssigned[ck]; ok {
+			return o
+		}
+		clanOrdBySvProf[sp]++
+		clanOrdAssigned[ck] = clanOrdBySvProf[sp]
+		return clanOrdBySvProf[sp]
+	}
 	usedZonesBySvMap := make(map[string]map[int]bool)
 	for _, bKey := range bucketOrder {
-		bi, ord := buckets[bKey], 0
-		if bi.hasClan {
-			sp := bi.serverID + "|" + bi.profileID
-			preOrd[sp]++
-			ord = preOrd[sp]
-		}
+		bi := buckets[bKey]
+		ord := resolveOrd(bi)
 		if sm, sz, expZ := resolveClanFarmSpot(bi.prof.ClanFarmSpots, bi.clanName, ord); expZ && sz >= 0 {
 			em := bi.prof.FarmMapID
-			if sm >= 0 { em = sm }
+			if bi.post16 {
+				em = effectivePostQuestMapID(bi.prof)
+			} else if sm >= 0 {
+				em = sm
+			} else if em < 0 && isMap12kPipeline(bi.prof) {
+				em = 37
+			}
 			if shMap := resolveGroupSharedMap(em, bi.members); shMap >= 0 {
 				smKey := fmt.Sprintf("%s|%d", bi.serverID, shMap)
 				if usedZonesBySvMap[smKey] == nil { usedZonesBySvMap[smKey] = make(map[int]bool) }
@@ -631,12 +614,7 @@ func (m *Manager) tickGroupFarm() {
 			m.groupFarms[bKey] = st
 		}
 
-		clanOrd := 0
-		if bi.hasClan {
-			sp := bi.serverID + "|" + bi.profileID
-			clanOrdBySvProf[sp]++
-			clanOrd = clanOrdBySvProf[sp]
-		}
+		clanOrd := resolveOrd(bi)
 		spotMap, spotZone, explicitSpotZone := resolveClanFarmSpot(bi.prof.ClanFarmSpots, bi.clanName, clanOrd)
 		effConfiguredMap := bi.prof.FarmMapID
 		if bi.post16 {

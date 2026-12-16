@@ -36,6 +36,7 @@ type Manager struct {
 	mu                 sync.RWMutex
 	runtimes           map[string]*model.AccountRuntime
 	desiredRunning     map[string]bool        // Giữ 24/7: mọi tab đã bấm Chạy tự mở lại khi tắt/lag/crash cho tới khi bấm Dừng!
+	explicitlyStopped  map[string]bool        // Acc đã bị chủ động Dừng — chặn telemetry/hello trễ hồi sinh Running=true
 	restartTimes       map[string][]time.Time // Circuit breaker: đếm số lần restart trong 10 phút
 	fatalErrors        map[string]string      // Chặn auto-reopen khi sai mật khẩu / bị khóa acc
 	knownLootCounts    map[string]map[string]int
@@ -71,21 +72,24 @@ type Manager struct {
 	dynamicMaintUntil  time.Time
 	lastMaintProbeAt   time.Time
 	maintProbeInFlight bool
-	lastMaintCheckAt   time.Time
-	lastMaintWakeAt    time.Time
-	nextLaunchAt       time.Time
-	logs               []model.LogEntry
-	onStateChanged     func()
-	clanCoordMu        sync.Mutex
-	clanReadyPool      map[string]int64
-	leaderCloseGen     map[string]uint64
-	leaderIDs          map[string]bool
-	lastClanAssignAt   map[string]int64
-	activeAutoCreators map[string]int64
+	lastMaintCheckAt    time.Time
+	lastMaintWakeAt     time.Time
+	lastSweepAt         time.Time
+	nextLaunchAt        time.Time
+	logs                []model.LogEntry
+	onStateChanged      func()
+	clanCoordMu         sync.Mutex
+	clanReadyPool       map[string]int64
+	leaderCloseGen      map[string]uint64
+	leaderIDs           map[string]bool
+	lastClanAssignAt    map[string]int64
+	profileClanBadUntil map[string]int64
+	activeAutoCreators  map[string]int64
 	goldPumpSessions   map[string]*goldPumpSession
 	pvpKillSessions    map[string]*pvpKillSession
 	squadClans         map[string]*squadClanState
 	squadActiveFounder map[string]string
+	squadExtraFounders map[string][]string
 	dailyExhaustedDay  map[string]string
 	groupFarms         map[string]*groupFarmState
 	groupFarmLastSig   map[string]string
@@ -101,9 +105,10 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 	m := &Manager{
 		store:          st,
 		telegram:       notify.NewTelegramClient(),
-		runtimes:       make(map[string]*model.AccountRuntime),
-		desiredRunning: make(map[string]bool),
-		restartTimes:       make(map[string][]time.Time),
+		runtimes:          make(map[string]*model.AccountRuntime),
+		desiredRunning:    make(map[string]bool),
+		explicitlyStopped: make(map[string]bool),
+		restartTimes:      make(map[string][]time.Time),
 		fatalErrors:        make(map[string]string),
 		knownLootCounts:    make(map[string]map[string]int),
 		ramHighSince:       make(map[string]time.Time),
@@ -126,6 +131,7 @@ func New(st *store.Store, onStateChanged func()) *Manager {
 		leaderCloseGen:      make(map[string]uint64),
 		leaderIDs:           make(map[string]bool),
 		lastClanAssignAt:    make(map[string]int64),
+		profileClanBadUntil: make(map[string]int64),
 		activeAutoCreators:  make(map[string]int64),
 		goldPumpSessions:    make(map[string]*goldPumpSession),
 		pvpKillSessions:     make(map[string]*pvpKillSession),
@@ -264,8 +270,20 @@ func (m *Manager) isAccountAliveLocked(accountID string, rt *model.AccountRuntim
 
 func (m *Manager) handleSwarmAccountExit(accountID, reason string) {
 	m.hub.Disconnect(accountID)
+	isFatal := strings.HasPrefix(reason, "FatalAuth(")
+	fatalMsg := strings.TrimSuffix(strings.TrimPrefix(reason, "FatalAuth("), ")")
 	m.mu.Lock()
-	if rt, ok := m.runtimes[accountID]; ok && rt != nil && m.isSwarmPID(rt.PID) {
+	if isFatal {
+		delete(m.desiredRunning, accountID)
+		m.removeFromQueueLocked(accountID)
+		if fatalMsg == "" {
+			fatalMsg = reason
+		}
+		if !strings.HasPrefix(accountID, "ephem_pvp_") {
+			m.fatalErrors[accountID] = fatalMsg
+		}
+	}
+	if rt, ok := m.runtimes[accountID]; ok && rt != nil && (m.isSwarmPID(rt.PID) || rt.Headless || strings.Contains(reason, "daemon exited")) {
 		rt.Running = false
 		rt.Connected = false
 		rt.PID = 0
@@ -273,7 +291,11 @@ func (m *Manager) handleSwarmAccountExit(accountID, reason string) {
 		rt.RamMB = 0
 		rt.RamKB = 0
 		rt.SwarmTotalKB = 0
-		if rt.FSMState != "DONE" && rt.FSMState != "ERROR" {
+		if isFatal {
+			rt.FSMState = "ERROR"
+			rt.LastError = fatalMsg
+			rt.StatusText = fatalMsg
+		} else if rt.FSMState != "DONE" && rt.FSMState != "ERROR" {
 			rt.FSMState = "IDLE"
 			if reason != "" {
 				rt.StatusText = reason
@@ -393,8 +415,14 @@ func (m *Manager) planBatchStart(ids []string, mode string) (immediate []string,
 		alreadySlotted := (ok && rt != nil && rt.Running) || m.launching[id] || m.desiredRunning[id] || m.startBatchPending[id]
 		if alreadySlotted {
 			if mode != "" {
+				if !m.launching[id] && (!ok || rt == nil || !rt.Running) {
+					m.startBatchPending[id] = true
+				}
 				immediate = append(immediate, id)
 			} else if ok && rt != nil && !rt.Running {
+				if !m.launching[id] {
+					m.startBatchPending[id] = true
+				}
 				immediate = append(immediate, id)
 			}
 			continue
@@ -469,20 +497,27 @@ func (m *Manager) StartAccounts(ids []string) {
 			m.mu.Lock()
 			stillPending := m.startBatchPending[id]
 			delete(m.startBatchPending, id)
-			m.mu.Unlock()
-			if !stillPending {
+			if !stillPending || m.launching[id] {
+				m.mu.Unlock()
 				continue
 			}
+			m.launching[id] = true
+			m.mu.Unlock()
 			wg.Add(1)
 			go func(accID string) {
 				defer wg.Done()
+				defer func() {
+					m.mu.Lock()
+					delete(m.launching, accID)
+					m.mu.Unlock()
+				}()
 				select {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-m.ctx.Done():
 					return
 				}
-				if err := m.StartOne(accID); err != nil {
+				if err := m.startOneInternal(accID, true); err != nil {
 					m.addLog("ERROR", accID, err.Error())
 				} else {
 					m.mu.RLock()
@@ -775,6 +810,7 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	}
 	nowPre := model.NowUnixMs()
 	delete(m.fatalErrors, accountID)
+	delete(m.explicitlyStopped, accountID)
 	m.desiredRunning[accountID] = true
 	if isAuxRole(acc.AccountRole) {
 		m.leaderIDs[accountID] = true
@@ -788,7 +824,8 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	rt.HWND = 0
 	rt.StartedAt = nowPre
 	m.nextLaunchSeq++
-	rt.LaunchSeq = m.nextLaunchSeq
+	mySeq := m.nextLaunchSeq
+	rt.LaunchSeq = mySeq
 	rt.LastHeartbeat = nowPre
 	rt.CharName = ""
 	rt.MapID = 0
@@ -843,10 +880,32 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	hideWindow := prof.BlackScreenVPS && !headless && modeOverride != "visible"
 	profForLaunch := prof
 	if !headless {
+		profForLaunch.HeadlessMode = false
 		profForLaunch.BlackScreenVPS = hideWindow
 	}
 
-	proxyStr, proxyType, proxyLabel := m.resolveProxyForAccount(acc, cfg)
+	proxyStr, proxyType, proxyLabel, prxErr := m.resolveProxyForAccount(acc, cfg)
+	if prxErr != nil {
+		m.mu.Lock()
+		delete(m.desiredRunning, accountID)
+		m.removeFromQueueLocked(accountID)
+		m.fatalErrors[accountID] = prxErr.Error()
+		rtErr := m.getOrCreateRuntimeLocked(accountID)
+		if rtErr.LaunchSeq == mySeq {
+			rtErr.Running = false
+			rtErr.Connected = false
+			rtErr.PID = 0
+			rtErr.HWND = 0
+			rtErr.LaunchSeq = 0
+			rtErr.FSMState = "ERROR"
+			rtErr.LastError = prxErr.Error()
+			rtErr.StatusText = prxErr.Error()
+		}
+		m.mu.Unlock()
+		m.addLog("ERROR", acc.Username, "Chặn mở tab (Proxy Fail-Closed): "+prxErr.Error())
+		m.notifyUI()
+		return prxErr
+	}
 
 	// Giãn nhịp mở tab trên cùng 1 IP/Proxy (>= 3.8s/tab) để tránh Teamobi phạt "Xin chờ 30s" & "Không thể đồng bộ dữ liệu"
 	if ipWait := m.reserveSameIPSlot(proxyStr); ipWait > 0 {
@@ -861,12 +920,15 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 		case <-m.ctx.Done():
 			return nil
 		}
-		// Nếu người dùng đã bấm Dừng trong lúc chờ giãn nhịp -> hủy mở tab sạch
+		// Nếu người dùng đã bấm Dừng/Xóa trong lúc chờ giãn nhịp -> hủy mở tab sạch
+		_, stillExists := m.store.GetAccountByID(accountID)
 		m.mu.Lock()
-		stillWanted := m.desiredRunning[accountID]
-		if !stillWanted {
-			if rtC, okC := m.runtimes[accountID]; okC && rtC.PID == 0 {
-				rtC.Running = false
+		rtC, okC := m.runtimes[accountID]
+		stillWanted := stillExists && m.desiredRunning[accountID] && !m.explicitlyStopped[accountID] && okC && rtC != nil && rtC.LaunchSeq == mySeq
+		if !stillWanted && okC && rtC != nil && rtC.PID == 0 && rtC.LaunchSeq == mySeq {
+			rtC.Running = false
+			rtC.LaunchSeq = 0
+			if rtC.FSMState != "DONE" && rtC.FSMState != "ERROR" {
 				rtC.FSMState = "IDLE"
 			}
 		}
@@ -893,6 +955,7 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 		DisplayAlias: m.accountDisplayAlias(acc.ID),
 		TitlePrefix:  store.WindowTitlePrefix(),
 		ClanJoinMode: m.resolveClanJoinMode(acc),
+		LaunchSeq:    mySeq,
 		OnWindowReady: func(readyPID int, readyHWND uintptr) {
 			m.mu.Lock()
 			if rtW, okW := m.runtimes[accountID]; okW && rtW != nil && rtW.PID == readyPID {
@@ -909,6 +972,11 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	var err error
 	usedSwarm := false
 	if headless && m.swarm != nil && launcher.IsSwarmAvailable(cfg.GameExePath) {
+		m.mu.Lock()
+		if rtPre, okPre := m.runtimes[accountID]; okPre && rtPre != nil && rtPre.LaunchSeq == mySeq {
+			rtPre.Headless = true
+		}
+		m.mu.Unlock()
 		var spid int
 		spid, err = m.swarm.StartAccount(launchSpec)
 		if err == nil {
@@ -938,7 +1006,33 @@ func (m *Manager) startOneInternal(accountID string, alreadyLockedLaunch bool) e
 	}
 
 	now := model.NowUnixMs()
+	_, accStillExists := m.store.GetAccountByID(accountID)
 	m.mu.Lock()
+	rtCur := m.runtimes[accountID]
+	launchCancelled := !accStillExists || !m.desiredRunning[accountID] || m.explicitlyStopped[accountID] || (rtCur != nil && rtCur.LaunchSeq != mySeq)
+	if launchCancelled {
+		if rtCur != nil && rtCur.LaunchSeq == mySeq {
+			rtCur.Running = false
+			rtCur.Connected = false
+			rtCur.PID = 0
+			rtCur.HWND = 0
+			rtCur.LaunchSeq = 0
+			if fatalMsg, hasF := m.fatalErrors[accountID]; hasF && fatalMsg != "" {
+				rtCur.FSMState = "ERROR"
+				rtCur.LastError = fatalMsg
+				rtCur.StatusText = fatalMsg
+			}
+		}
+		m.mu.Unlock()
+		if usedSwarm && m.swarm != nil {
+			m.swarm.StopAccountWithSeq(accountID, mySeq)
+		} else if res.PID > 0 {
+			_ = launcher.KillProcess(res.PID)
+		}
+		m.hub.Disconnect(accountID)
+		m.notifyUI()
+		return nil
+	}
 	rt = m.getOrCreateRuntimeLocked(accountID)
 	rt.Running = true
 	if m.hub.IsConnected(accountID) {
@@ -1148,7 +1242,7 @@ func (m *Manager) restartSingleWithCooldown(accountID string, cooldown time.Dura
 	}
 	go func() {
 		m.mu.Lock()
-		if m.launching[accountID] {
+		if m.launching[accountID] || (m.explicitlyStopped[accountID] && !m.desiredRunning[accountID]) {
 			m.mu.Unlock()
 			return
 		}
@@ -1238,20 +1332,45 @@ func (m *Manager) PurgeAccounts(ids []string) {
 		m.removeFromQueueLocked(id)
 		delete(m.runtimes, id)
 		delete(m.desiredRunning, id)
+		delete(m.explicitlyStopped, id)
 		delete(m.restartTimes, id)
 		delete(m.fatalErrors, id)
 		delete(m.dataSyncSoftReopens, id)
+		delete(m.ipLimitRetries, id)
 		delete(m.knownLootCounts, id)
 		delete(m.ramHighSince, id)
+		delete(m.loginStuckSince, id)
 		delete(m.ramLastTrimAt, id)
 		delete(m.headlessLastTrimAt, id)
 		delete(m.launchModeOverride, id)
+		delete(m.peekReturnHeadless, id)
 		delete(m.blackScreenCmdAt, id)
 		delete(m.launching, id)
+		delete(m.startBatchPending, id)
+		delete(m.zoneSpreadAt, id)
 		delete(m.clanReadyPool, id)
+		delete(m.leaderCloseGen, id)
 		delete(m.leaderIDs, id)
+		delete(m.lastClanAssignAt, id)
+		delete(m.activeAutoCreators, id)
+		delete(m.groupFarmLastSig, id)
+		delete(m.dailyExhaustedDay, id)
+		for sv := range m.squadActiveFounder {
+			m.removeSquadFounderLocked(sv, id)
+		}
+		for sv := range m.squadExtraFounders {
+			m.removeSquadFounderLocked(sv, id)
+		}
 	}
 	m.mu.Unlock()
+	m.stickyMu.Lock()
+	for _, id := range ids {
+		delete(m.stickySessions, id)
+	}
+	m.stickyMu.Unlock()
+	for _, id := range ids {
+		clearCaptchaGateAccount(id)
+	}
 	m.notifyUI()
 }
 
@@ -1285,8 +1404,11 @@ func (m *Manager) SyncAccountUpdated(oldAcc, newAcc model.Account) {
 		m.mu.RUnlock()
 
 		profToSync := prof
-		if !isHeadless && isVisibleMode {
-			profToSync.BlackScreenVPS = false
+		if !isHeadless {
+			profToSync.HeadlessMode = false
+			if isVisibleMode {
+				profToSync.BlackScreenVPS = false
+			}
 		}
 		pFile := filepath.Join(m.store.RuntimeDir(), fmt.Sprintf("profile_%s.json", newAcc.ID))
 		if b, err := json.Marshal(profToSync); err == nil {
@@ -1313,6 +1435,7 @@ func (m *Manager) stopOneNoNotify(accountID string, reason string, keepDesired b
 	m.mu.Lock()
 	if !keepDesired {
 		delete(m.desiredRunning, accountID)
+		m.explicitlyStopped[accountID] = true
 		delete(m.launchModeOverride, accountID)
 		delete(m.peekReturnHeadless, accountID)
 		m.removeFromQueueLocked(accountID)
@@ -1384,6 +1507,15 @@ func (m *Manager) stopAllTabsInternal(reason string, keepDesired bool) {
 	m.mu.RUnlock()
 	if !keepDesired {
 		m.mu.Lock()
+		for id := range m.runtimes {
+			m.explicitlyStopped[id] = true
+		}
+		for id := range m.desiredRunning {
+			m.explicitlyStopped[id] = true
+		}
+		for id := range m.launching {
+			m.explicitlyStopped[id] = true
+		}
 		m.desiredRunning = make(map[string]bool)
 		m.launchModeOverride = make(map[string]string)
 		m.peekReturnHeadless = make(map[string]bool)
@@ -1511,6 +1643,7 @@ func (m *Manager) PushProfileUpdate(prof model.FarmProfile) {
 
 			profToPush := prof
 			if !isHeadless {
+				profToPush.HeadlessMode = false
 				profToPush.BlackScreenVPS = wantHide
 			}
 			// Cập nhật luôn file runtime để lần restart sau ăn ngay
@@ -1909,8 +2042,10 @@ func (m *Manager) GetSnapshotParts() ([]model.AccountRow, model.DashboardSummary
 		doneLow := strings.ToLower(r.Account.DoneReason)
 		isClanTask := tid >= 12 || r.Runtime.HasClan ||
 			strings.Contains(titleLow, "bang hội") || strings.Contains(titleLow, "bang hoi") || strings.Contains(titleLow, "vào 1 bang") ||
+			strings.Contains(titleLow, "clan") || strings.Contains(titleLow, "klan") || strings.Contains(titleLow, "guild") ||
 			(r.Account.Done && (strings.Contains(doneLow, "moc_2_clan") || strings.Contains(doneLow, "nv#12") ||
-				strings.Contains(doneLow, "bang hội") || strings.Contains(doneLow, "bang hoi") || strings.Contains(doneLow, "vào 1 bang")))
+				strings.Contains(doneLow, "bang hội") || strings.Contains(doneLow, "bang hoi") || strings.Contains(doneLow, "vào 1 bang") ||
+				strings.Contains(doneLow, "clan") || strings.Contains(doneLow, "klan") || strings.Contains(doneLow, "guild")))
 		if tid >= 17 || pow >= 1500000 {
 			moc3++
 		} else if isClanTask {
@@ -2028,6 +2163,18 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 	}
 
 	m.mu.Lock()
+	if m.explicitlyStopped[accountID] && !m.desiredRunning[accountID] {
+		isStoppedSwarm := m.isSwarmPID(pid)
+		m.mu.Unlock()
+		_ = m.hub.SendTo(accountID, protocol.ServerCmd{Cmd: "exit"})
+		m.hub.Disconnect(accountID)
+		if isStoppedSwarm && m.swarm != nil {
+			m.swarm.StopAccount(accountID)
+		} else if pid > 0 {
+			go launcher.KillProcess(pid)
+		}
+		return
+	}
 	rt := m.getOrCreateRuntimeLocked(accountID)
 	// Chống tiến trình trùng (orphan/zombie) giành socket của tab chính đang sống
 	if rt.Running && rt.PID > 0 && pid > 0 && rt.PID != pid && m.isAccountAliveLocked(accountID, rt) {
@@ -2074,6 +2221,7 @@ func (m *Manager) handleHello(accountID, username string, pid int, sig string) {
 	cfg := m.store.GetSettings()
 	if prof, ok2 := m.store.GetProfileByID(acc.ProfileID); ok2 {
 		if !isHeadless {
+			prof.HeadlessMode = false
 			prof.BlackScreenVPS = wantHide
 		}
 		_ = m.hub.SendTo(accountID, protocol.ServerCmd{Cmd: "profile_update", Data: prof})
@@ -2220,6 +2368,11 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 
 	var newSKH []model.LootItem
 	m.mu.Lock()
+	if m.explicitlyStopped[accountID] && !m.desiredRunning[accountID] {
+		m.mu.Unlock()
+		m.hub.Disconnect(accountID)
+		return
+	}
 	rt := m.getOrCreateRuntimeLocked(accountID)
 	prevState := rt.FSMState
 	prevStatus := rt.StatusText
@@ -2230,6 +2383,7 @@ func (m *Manager) handleTelemetry(accountID string, t protocol.TelemetryPayload)
 	rt.CharName = t.CharName
 	if t.CharName != "" {
 		delete(m.dataSyncSoftReopens, accountID)
+		delete(m.ipLimitRetries, accountID)
 	}
 	rt.Gender = t.Gender
 	rt.Planet = planet
@@ -2394,7 +2548,7 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		curPow := rt.Power
 		curTask := rt.TaskID
 		lowDoneMsg := strings.ToLower(e.Message)
-		if curTask < 12 && (strings.Contains(lowDoneMsg, "nv#12") || strings.Contains(lowDoneMsg, "moc_2_clan") || strings.Contains(lowDoneMsg, "vào 1 bang")) {
+		if curTask < 12 && (strings.Contains(lowDoneMsg, "nv#12") || strings.Contains(lowDoneMsg, "moc_2_clan") || strings.Contains(lowDoneMsg, "vào 1 bang") || strings.Contains(lowDoneMsg, "join a clan") || strings.Contains(lowDoneMsg, "klan")) {
 			curTask = 12
 		}
 		if prof.OnMilestoneDone != "keep_farming" {
@@ -2458,17 +2612,16 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		m.mu.Lock()
 		delete(m.desiredRunning, accountID)
 		m.removeFromQueueLocked(accountID)
+		m.fatalErrors[accountID] = reason
 		rt = m.getOrCreateRuntimeLocked(accountID)
+		curSeq := rt.LaunchSeq
 		rt.FSMState = "ERROR"
 		rt.LastError = reason
 		rt.StatusText = reason
 		appendAccHistoryLocked(rt, fmt.Sprintf("[IP-LIMIT #%d] %s -> dừng vòng lặp (chưa có Proxy Sticky xoay hoặc quá 6 lần)", ipCnt, e.Message))
 		m.mu.Unlock()
 		m.addLog("ERROR", uname, fmt.Sprintf("⛔ %s — IP hiện tại bị chặn tạo NV (cần gắn Proxy Sticky xoay hoặc đổi SV)", e.Message))
-		go func() {
-			time.Sleep(1200 * time.Millisecond)
-			m.StopOne(accountID, reason)
-		}()
+		m.scheduleStopIfSeq(accountID, curSeq, 1200*time.Millisecond, reason)
 	case "data_sync_reopen":
 		m.mu.Lock()
 		m.dataSyncSoftReopens[accountID]++
@@ -2505,20 +2658,29 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		m.addLog("INFO", uname, "🧭 "+e.Message)
 	case "box_full":
 		prof, _ := m.store.GetProfileByID(acc.ProfileID)
+		stopOnFull := prof.OnBoxFull == "mark_done_rotate" || prof.OnBoxFull == "stop_at_home"
 		m.mu.Lock()
-		delete(m.desiredRunning, accountID)
-		m.removeFromQueueLocked(accountID)
 		rt := m.getOrCreateRuntimeLocked(accountID)
 		curPow, curTask := rt.Power, rt.TaskID
-		rt.FSMState = "DONE"
-		rt.StatusText = "Full rương nhà"
-		appendAccHistoryLocked(rt, "[DONE] Rương nhà đã đầy — đánh dấu hoàn thành")
-		m.mu.Unlock()
-		_ = m.store.MarkAccountMilestoneDone(accountID, true, "Full rương nhà", curPow, curTask)
-		if prof.OnBoxFull == "mark_done_rotate" {
-			m.scheduleStopAfterDone(accountID, "Full rương nhà")
+		if stopOnFull {
+			delete(m.desiredRunning, accountID)
+			m.removeFromQueueLocked(accountID)
+			rt.FSMState = "DONE"
+			rt.StatusText = "Full rương nhà"
+			appendAccHistoryLocked(rt, "[DONE] Rương nhà đã đầy — đánh dấu hoàn thành")
+		} else {
+			appendAccHistoryLocked(rt, "[WARN] Rương nhà đã đầy — tiếp tục cày")
 		}
-		m.addLog("LOOT", uname, "Rương nhà đã đầy — đánh dấu hoàn thành!")
+		m.mu.Unlock()
+		if stopOnFull {
+			_ = m.store.MarkAccountMilestoneDone(accountID, true, "Full rương nhà", curPow, curTask)
+			if prof.OnBoxFull == "mark_done_rotate" {
+				m.scheduleStopAfterDone(accountID, "Full rương nhà")
+			}
+			m.addLog("LOOT", uname, "Rương nhà đã đầy — đánh dấu hoàn thành!")
+		} else {
+			m.addLog("WARN", uname, "Rương nhà đã đầy — tạm nghỉ cất đồ 3p, tiếp tục cày")
+		}
 		if cfg.TelegramEnabled && cfg.NotifyOnBoxFull {
 			go m.telegram.Send(cfg.TelegramBotToken, cfg.TelegramChatID, "boxfull_"+accountID, 10*time.Minute,
 				fmt.Sprintf("<b>[%s]</b>\n📦 <b>Full Rương Nhà!</b>\nAcc: <code>%s</code>\n%s",
@@ -2634,6 +2796,7 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 		m.removeFromQueueLocked(accountID)
 		m.fatalErrors[accountID] = reason
 		rt := m.getOrCreateRuntimeLocked(accountID)
+		curSeq := rt.LaunchSeq
 		rt.FSMState = "ERROR"
 		rt.LastError = reason
 		rt.StatusText = reason
@@ -2645,10 +2808,7 @@ func (m *Manager) handleEvent(accountID string, e protocol.EventPayload) {
 				fmt.Sprintf("<b>[%s]</b>\n⛔ <b>Lỗi Đăng Nhập (Đã dừng tự relog)</b>\nAcc: <code>%s</code>\nLý do: %s",
 					html.EscapeString(store.NotifyHeaderText()), html.EscapeString(uname), html.EscapeString(reason)))
 		}
-		go func() {
-			time.Sleep(1500 * time.Millisecond)
-			m.StopOne(accountID, reason)
-		}()
+		m.scheduleStopIfSeq(accountID, curSeq, 1500*time.Millisecond, reason)
 	case "toggle_hide_window":
 		wantHide := strings.TrimSpace(e.Message) == "1" || strings.EqualFold(strings.TrimSpace(e.Message), "true")
 		m.mu.Lock()
@@ -2720,6 +2880,7 @@ func (m *Manager) handleDisconnect(accountID string) {
 		}
 		delete(m.runtimes, accountID)
 		delete(m.desiredRunning, accountID)
+		delete(m.explicitlyStopped, accountID)
 		delete(m.peekReturnHeadless, accountID)
 		delete(m.restartTimes, accountID)
 		delete(m.fatalErrors, accountID)
@@ -2758,7 +2919,14 @@ func (m *Manager) handleDisconnect(accountID string) {
 	}
 	if returnToHeadless {
 		go func(id string) {
-			time.Sleep(350 * time.Millisecond)
+			select {
+			case <-time.After(350 * time.Millisecond):
+			case <-m.ctx.Done():
+				return
+			}
+			if !m.shouldContinueDelayedLaunch(id) {
+				return
+			}
 			if err := m.StartOne(id); err != nil {
 				m.addLog("ERROR", id, "Không thể tự lặn lại Rust ngầm sau khi soi: "+err.Error())
 			}
@@ -2833,83 +3001,13 @@ func isExemptZoneSpreadMap(mapID int) bool {
 	if mapID < 0 {
 		return true
 	}
-	if (mapID >= 21 && mapID <= 26) || (mapID >= 39 && mapID <= 47) || mapID == 84 {
+	if mapID == 0 || mapID == 7 || mapID == 14 || (mapID >= 21 && mapID <= 26) || (mapID >= 39 && mapID <= 47) || mapID == 84 {
 		return true
 	}
 	return false
 }
 
 // spreadCrowdedOwnZones tự động tách khu từng acc một nếu có quá 3 clone của chính mình dồn vào chung 1 khu cày quái.
-func (m *Manager) spreadCrowdedOwnZones(nowTime time.Time, nowMs int64) {
-	accs := m.store.GetAccounts()
-	if len(accs) <= 3 {
-		return
-	}
-	accMap := make(map[string]model.Account, len(accs))
-	for _, a := range accs {
-		accMap[a.ID] = a
-	}
-
-	type zoneKey struct {
-		serverID string
-		mapID    int
-		zoneID   int
-	}
-	buckets := make(map[zoneKey][]string)
-
-	m.mu.RLock()
-	for id, rt := range m.runtimes {
-		if rt == nil || !rt.Running || !rt.Connected || rt.Paused || rt.InPrivateMap {
-			continue
-		}
-		if rt.FSMState != "FARM" && rt.FSMState != "QUEST" {
-			continue
-		}
-		if rt.ZoneID < 0 || isExemptZoneSpreadMap(rt.MapID) || m.isChallengeParticipantLocked(id) || nowMs-rt.StartedAt < 18000 {
-			continue
-		}
-		acc, ok := accMap[id]
-		if !ok || acc.ZoneMode == "fixed" {
-			continue
-		}
-		if prof, okP := m.store.GetProfileByID(acc.ProfileID); okP && (prof.GroupFarmEnabled || (acc.ZoneMode == "profile" && prof.ZoneStrategy == "fixed")) {
-			continue
-		}
-		k := zoneKey{serverID: acc.ServerID, mapID: rt.MapID, zoneID: rt.ZoneID}
-		buckets[k] = append(buckets[k], id)
-	}
-	m.mu.RUnlock()
-
-	var toSwitch []string
-	m.mu.Lock()
-	for k, ids := range buckets {
-		if len(ids) <= 3 {
-			continue
-		}
-		bucketKey := fmt.Sprintf("__bucket_%s_%d_%d", k.serverID, k.mapID, k.zoneID)
-		if lastB, okB := m.zoneSpreadAt[bucketKey]; okB && nowTime.Sub(lastB) < 12*time.Second {
-			continue
-		}
-		for _, id := range ids {
-			if lastA, okA := m.zoneSpreadAt[id]; okA && nowTime.Sub(lastA) < 25*time.Second {
-				continue
-			}
-			m.zoneSpreadAt[id] = nowTime
-			m.zoneSpreadAt[bucketKey] = nowTime
-			toSwitch = append(toSwitch, id)
-			break // Mỗi nhịp chỉ tách 1 acc/khu để không đổi khu đồng loạt!
-		}
-	}
-	m.mu.Unlock()
-
-	for _, id := range toSwitch {
-		_ = m.hub.SendTo(id, protocol.ServerCmd{
-			Cmd:  "switch_zone",
-			Data: map[string]int{"zone_id": -1},
-		})
-	}
-}
-
 func (m *Manager) tickSupervisor() {
 	if !store.RuntimeIntegrityOK() {
 		m.stopAllTabsInternal("Phát hiện bản cài đặt bị chỉnh sửa", false)
@@ -3061,6 +3159,8 @@ func (m *Manager) tickSupervisor() {
 			delete(m.peekReturnHeadless, id)
 			delete(m.restartTimes, id)
 			delete(m.fatalErrors, id)
+			delete(m.dataSyncSoftReopens, id)
+			delete(m.ipLimitRetries, id)
 			delete(m.knownLootCounts, id)
 			delete(m.ramHighSince, id)
 			delete(m.loginStuckSince, id)
@@ -3268,6 +3368,8 @@ func (m *Manager) tickSupervisor() {
 	// Điều phối Up cùng nhau (gom 1 khu + luân phiên cắm Vệ tinh theo danh sách) & giãn khu solo
 	m.tickGroupFarm()
 	m.spreadCrowdedOwnZones(nowTime, now)
+	m.tickClanCoordinator()
+	m.sweepStaleMaps(nowTime, now)
 
 	// 2.5. Watchdog 24/7 Auto-Reopen: mọi tab người dùng đã bấm Chạy mà bị tắt/lag/crash sẽ TỰ ĐỘNG MỞ LẠI!
 	m.mu.RLock()
@@ -3322,20 +3424,37 @@ func (m *Manager) tickSupervisor() {
 				continue
 			}
 
-			m.addLog("INFO", acc.Username, "🔄 Watchdog 24/7 tự mở lại tab...")
-			if err := m.StartOne(id); err == nil {
-				delay := randomDelayMs(cfg.LoginDelayMinMs, cfg.LoginDelayMaxMs)
-				m.mu.Lock()
-				m.nextLaunchAt = time.Now().Add(delay)
+			m.mu.Lock()
+			if m.launching[id] || m.startBatchPending[id] || !m.desiredRunning[id] || m.explicitlyStopped[id] {
 				m.mu.Unlock()
-				if cfg.AutoArrangeGrid {
-					m.triggerAutoArrange(500 * time.Millisecond)
-				}
-				return
-			} else {
-				m.recordRestart(id)
-				m.addLog("ERROR", acc.Username, err.Error())
+				continue
 			}
+			if rtNow, okNow := m.runtimes[id]; okNow && rtNow != nil && rtNow.Running {
+				m.mu.Unlock()
+				continue
+			}
+			m.launching[id] = true
+			delay := randomDelayMs(cfg.LoginDelayMinMs, cfg.LoginDelayMaxMs)
+			m.nextLaunchAt = time.Now().Add(delay)
+			m.mu.Unlock()
+
+			m.addLog("INFO", acc.Username, "🔄 Watchdog 24/7 tự mở lại tab...")
+			go func(targetID, uname string, autoArrange bool) {
+				defer func() {
+					m.mu.Lock()
+					delete(m.launching, targetID)
+					m.mu.Unlock()
+				}()
+				if err := m.startOneInternal(targetID, true); err == nil {
+					if autoArrange {
+						m.triggerAutoArrange(500 * time.Millisecond)
+					}
+				} else {
+					m.recordRestart(targetID)
+					m.addLog("ERROR", uname, err.Error())
+				}
+			}(id, acc.Username, cfg.AutoArrangeGrid)
+			return
 		}
 	}
 
@@ -3345,7 +3464,7 @@ func (m *Manager) tickSupervisor() {
 		maxTabs := effectiveMaxTabs(cfg)
 		var batchQueue []string
 		for len(m.startQueue) > 0 && len(batchQueue) < 8 {
-			if m.activeSlotsLocked()+len(batchQueue) >= maxTabs {
+			if m.activeSlotsLocked() >= maxTabs {
 				break
 			}
 			cand := m.startQueue[0]
@@ -3359,7 +3478,7 @@ func (m *Manager) tickSupervisor() {
 			if (ok && rt != nil && rt.Running) || m.launching[cand] || m.desiredRunning[cand] || m.startBatchPending[cand] {
 				continue
 			}
-			m.startBatchPending[cand] = true
+			m.launching[cand] = true
 			batchQueue = append(batchQueue, cand)
 		}
 		m.mu.Unlock()
@@ -3370,10 +3489,13 @@ func (m *Manager) tickSupervisor() {
 					m.addLog("INFO", acc.Username, "🚀 Có luồng trống — mở tiếp acc trong hàng đợi")
 				}
 				go func(targetID string) {
-					m.mu.Lock()
-					delete(m.startBatchPending, targetID)
-					m.mu.Unlock()
-					if err := m.StartOne(targetID); err != nil {
+					defer func() {
+						m.mu.Lock()
+						delete(m.launching, targetID)
+						m.mu.Unlock()
+					}()
+					if err := m.startOneInternal(targetID, true); err != nil {
+						m.recordRestart(targetID)
 						m.addLog("ERROR", targetID, err.Error())
 					}
 				}(qid)
@@ -3385,7 +3507,6 @@ func (m *Manager) tickSupervisor() {
 		}
 	}
 
-	m.tickClanCoordinator()
 	// 3. Nếu đang bật AutoRunning -> tự xoay vòng giữ đủ MaxTabs (mở song song các slot trống cho dàn luồng cao!)
 	if !m.IsAutoRunning() {
 		return
@@ -3446,20 +3567,33 @@ func (m *Manager) tickSupervisor() {
 			continue
 		}
 		m.mu.Lock()
+		rtNow, existsNow := m.runtimes[acc.ID]
+		alreadyBusy := (existsNow && rtNow != nil && rtNow.Running) || m.launching[acc.ID] || m.startBatchPending[acc.ID] || m.startQueueSet[acc.ID]
+		overCap := m.activeSlotsLocked() >= maxTabs
+		if alreadyBusy || overCap {
+			m.mu.Unlock()
+			if overCap {
+				break
+			}
+			continue
+		}
 		if autoMode == "headless" || autoMode == "visible" {
 			m.launchModeOverride[acc.ID] = autoMode
 		}
-		m.startBatchPending[acc.ID] = true
+		m.launching[acc.ID] = true
 		m.mu.Unlock()
 		toLaunch = append(toLaunch, acc.ID)
 	}
 	if len(toLaunch) > 0 {
 		for _, id := range toLaunch {
 			go func(targetID string) {
-				m.mu.Lock()
-				delete(m.startBatchPending, targetID)
-				m.mu.Unlock()
-				if err := m.StartOne(targetID); err != nil {
+				defer func() {
+					m.mu.Lock()
+					delete(m.launching, targetID)
+					m.mu.Unlock()
+				}()
+				if err := m.startOneInternal(targetID, true); err != nil {
+					m.recordRestart(targetID)
 					m.addLog("ERROR", targetID, err.Error())
 				}
 			}(id)
@@ -3495,8 +3629,8 @@ func (m *Manager) applyStickySession(accID string, item model.ProxyItem, suffix 
 // rotateStickySessionIfSupported đổi mã phiên Sticky mới cho acc CHỈ ở pha tạo NV (khi gặp lỗi 6/9).
 // Tuyệt đối không gọi trong lúc acc đang cày bình thường để tránh rớt TCP ăn khóa 30s Teamobi.
 func (m *Manager) rotateStickySessionIfSupported(acc model.Account, cfg model.AppSettings) string {
-	item, ok, _ := m.resolveBaseProxyItem(acc, cfg)
-	if !ok || !proxy.IsStickyTemplate(item.Username) {
+	item, ok, _, err := m.resolveBaseProxyItem(acc, cfg)
+	if err != nil || !ok || !proxy.IsStickyTemplate(item.Username) {
 		return ""
 	}
 	nextSid := proxy.NewSessionID()
@@ -3506,36 +3640,54 @@ func (m *Manager) rotateStickySessionIfSupported(acc model.Account, cfg model.Ap
 	return nextSid
 }
 
-func (m *Manager) resolveBaseProxyItem(acc model.Account, cfg model.AppSettings) (model.ProxyItem, bool, string) {
+func (m *Manager) resolveBaseProxyItem(acc model.Account, cfg model.AppSettings) (model.ProxyItem, bool, string, error) {
 	if strings.TrimSpace(acc.CustomProxy) != "" {
-		if cp, err := proxy.ParseLine(acc.CustomProxy, "http"); err == nil {
-			return cp, true, "(riêng)"
+		cp, err := proxy.ParseLine(acc.CustomProxy, "http")
+		if err != nil {
+			return model.ProxyItem{}, false, "Proxy riêng lỗi", fmt.Errorf("proxy riêng không hợp lệ: %v — chặn rơi về IP nhà", err)
 		}
+		return cp, true, "(riêng)", nil
+	}
+	if acc.ProxyID == "custom" {
+		return model.ProxyItem{}, false, "Thiếu proxy riêng", fmt.Errorf("tài khoản chọn Proxy riêng nhưng chưa nhập proxy — chặn rơi về IP nhà")
 	}
 	if acc.ProxyID == "home" {
-		return model.ProxyItem{}, false, "Home"
+		return model.ProxyItem{}, false, "Home", nil
 	}
 	proxies := m.store.GetProxies()
-	if len(proxies) == 0 {
-		return model.ProxyItem{}, false, "Home"
-	}
 
-	// Nếu chỉ định proxy cố định
-	if acc.ProxyID != "" && acc.ProxyID != "auto" {
+	// Nếu chỉ định proxy cố định (không phải ""/"auto"/"home") -> fail-closed nếu không tồn tại hoặc DIE!
+	fixedSpecific := acc.ProxyID != "" && acc.ProxyID != "auto"
+	if fixedSpecific {
+		found := false
 		for _, p := range proxies {
 			if p.ID == acc.ProxyID {
-				if p.Status != "die" || !cfg.AutoRotateProxy {
-					return p, true, ""
+				found = true
+				if p.Status != "die" {
+					return p, true, "", nil
+				}
+				if !cfg.AutoRotateProxy {
+					return model.ProxyItem{}, false, "Proxy DIE", fmt.Errorf("proxy chỉ định %s:%d đang DIE (tắt tự xoay) — chặn rơi về IP nhà", p.Host, p.Port)
 				}
 				break
 			}
 		}
+		if !found && (!cfg.AutoRotateProxy || len(proxies) == 0) {
+			return model.ProxyItem{}, false, "Proxy đã xóa", fmt.Errorf("proxy chỉ định (%s) không còn trong kho — chặn rơi về IP nhà", acc.ProxyID)
+		}
 	}
 
-	// Phân bổ tự động theo MaxAccPerProxy (ưu tiên proxy live hoặc unknown, bỏ qua proxy die)
+	if len(proxies) == 0 {
+		return model.ProxyItem{}, false, "Home", nil
+	}
+
+	// Phân bổ tự động theo MaxAccPerProxy (ưu tiên proxy live hoặc unknown, bỏ qua proxy die; fail-closed nếu hết proxy live!)
 	maxPer := cfg.MaxAccPerProxy
+	if maxPer <= 0 && !fixedSpecific {
+		return model.ProxyItem{}, false, "Home", nil
+	}
 	if maxPer <= 0 {
-		return model.ProxyItem{}, false, "Home"
+		maxPer = 1
 	}
 	candidates := make([]model.ProxyItem, 0, len(proxies))
 	for _, p := range proxies {
@@ -3544,37 +3696,51 @@ func (m *Manager) resolveBaseProxyItem(acc model.Account, cfg model.AppSettings)
 		}
 	}
 	if len(candidates) == 0 {
-		return model.ProxyItem{}, false, "Home (Hết proxy live)"
+		return model.ProxyItem{}, false, "Hết proxy live (chặn)", fmt.Errorf("toàn bộ %d proxy trong kho đang DIE — chặn rơi về IP nhà", len(proxies))
 	}
 
-	// Tìm vị trí acc trong danh sách để phân đều ổn định
+	// Tìm vị trí acc trong nhóm thực sự dùng pool "auto" để phân đều ổn định, không bị acc Done/Home/Role phụ làm lệch tải.
 	accs := m.store.GetAccounts()
-	accIdx := 0
-	for i, a := range accs {
+	accIdx := -1
+	poolIdx := 0
+	for _, a := range accs {
+		usesAutoPool := !a.Done && !isAuxRole(a.AccountRole) &&
+			strings.TrimSpace(a.CustomProxy) == "" &&
+			(a.ProxyID == "" || a.ProxyID == "auto")
 		if a.ID == acc.ID {
-			accIdx = i
+			accIdx = poolIdx
 			break
 		}
+		if usesAutoPool {
+			poolIdx++
+		}
+	}
+	if accIdx < 0 {
+		accIdx = 0
 	}
 	chosen := candidates[(accIdx/maxPer)%len(candidates)]
-	return chosen, true, ""
+	return chosen, true, "", nil
 }
 
 func (m *Manager) resolveProxyItemForAccount(acc model.Account, cfg model.AppSettings) (model.ProxyItem, bool, string) {
-	item, ok, tag := m.resolveBaseProxyItem(acc, cfg)
-	if !ok {
+	item, ok, tag, err := m.resolveBaseProxyItem(acc, cfg)
+	if err != nil || !ok {
 		return model.ProxyItem{}, false, tag
 	}
 	out, lbl := m.applyStickySession(acc.ID, item, tag)
 	return out, true, lbl
 }
 
-func (m *Manager) resolveProxyForAccount(acc model.Account, cfg model.AppSettings) (string, string, string) {
-	item, ok, label := m.resolveProxyItemForAccount(acc, cfg)
-	if !ok {
-		return "home", "http", label
+func (m *Manager) resolveProxyForAccount(acc model.Account, cfg model.AppSettings) (string, string, string, error) {
+	item, ok, tag, err := m.resolveBaseProxyItem(acc, cfg)
+	if err != nil {
+		return "", "", tag, err
 	}
-	return proxy.FormatForClient(item), item.Type, label
+	if !ok {
+		return "home", "http", tag, nil
+	}
+	out, lbl := m.applyStickySession(acc.ID, item, tag)
+	return proxy.FormatForClient(out), out.Type, lbl, nil
 }
 
 func (m *Manager) recordRestart(accountID string) {
@@ -3637,6 +3803,7 @@ func (m *Manager) ResetCircuitBreaker(ids []string) {
 		delete(m.restartTimes, id)
 		delete(m.fatalErrors, id)
 		delete(m.dataSyncSoftReopens, id)
+		delete(m.ipLimitRetries, id)
 		if rt, ok := m.runtimes[id]; ok {
 			rt.RestartCount = 0
 			rt.LastError = ""
@@ -3801,6 +3968,7 @@ func (m *Manager) triggerServerMaintenanceProbeAsync(reason string) {
 		m.maintReason = "Máy chủ NRO không phản hồi (đang bảo trì) — tự dò bắt tay mỗi 60s"
 		m.restartTimes = make(map[string][]time.Time)
 		m.dataSyncSoftReopens = make(map[string]int)
+		m.ipLimitRetries = make(map[string]int)
 		for _, rt := range m.runtimes {
 			if rt != nil {
 				rt.RestartCount = 0
@@ -3825,6 +3993,8 @@ func (m *Manager) probeAnyServerPort() bool {
 	seen := make(map[string]bool)
 	targets := make([]probeTarget, 0, 6)
 
+	allProxies := m.store.GetProxies()
+	sawDirectAcc := false
 	for _, acc := range m.store.GetAccounts() {
 		sv, ok := m.store.GetServerByID(acc.ServerID)
 		if !ok || sv.Host == "" {
@@ -3841,22 +4011,47 @@ func (m *Manager) probeAnyServerPort() bool {
 				seen[key] = true
 				targets = append(targets, probeTarget{host: sv.Host, port: port, prx: prxItem, useProxy: true})
 			}
-		}
-		directKey := fmt.Sprintf("direct|%s:%d", sv.Host, port)
-		if !seen[directKey] && len(targets) < 8 {
-			seen[directKey] = true
-			targets = append(targets, probeTarget{host: sv.Host, port: port})
+		} else if acc.ProxyID == "home" || len(allProxies) == 0 {
+			sawDirectAcc = true
+			directKey := fmt.Sprintf("direct|%s:%d", sv.Host, port)
+			if !seen[directKey] && len(targets) < 8 {
+				seen[directKey] = true
+				targets = append(targets, probeTarget{host: sv.Host, port: port})
+			}
 		}
 	}
 	if len(targets) == 0 {
-		for _, sv := range m.store.GetServers() {
-			if sv.Host != "" {
-				port := sv.Port
-				if port <= 0 {
-					port = 14445
+		if len(allProxies) == 0 || sawDirectAcc {
+			for _, sv := range m.store.GetServers() {
+				if sv.Host != "" {
+					port := sv.Port
+					if port <= 0 {
+						port = 14445
+					}
+					targets = append(targets, probeTarget{host: sv.Host, port: port})
+					break
 				}
-				targets = append(targets, probeTarget{host: sv.Host, port: port})
-				break
+			}
+		} else {
+			// Tuyệt đối không probe trực tiếp bằng IP nhà nếu người dùng đã nạp proxy và không có acc nào dùng Home.
+			for _, p := range allProxies {
+				if p.Status == "die" {
+					continue
+				}
+				for _, sv := range m.store.GetServers() {
+					if sv.Host == "" {
+						continue
+					}
+					port := sv.Port
+					if port <= 0 {
+						port = 14445
+					}
+					targets = append(targets, probeTarget{host: sv.Host, port: port, prx: p, useProxy: true})
+					break
+				}
+				if len(targets) >= 3 {
+					break
+				}
 			}
 		}
 	}
@@ -3949,8 +4144,10 @@ func isStuckLoginCandidate(fsmState, statusText string) bool {
 	}
 	low := strings.ToLower(statusText)
 	if strings.Contains(low, "bảo trì") || strings.Contains(low, "bao tri") ||
+		strings.Contains(low, "maintenance") || strings.Contains(low, "perbaikan") ||
 		strings.Contains(low, "tạo nhân vật") || strings.Contains(low, "18+") ||
 		strings.Contains(low, "khai báo") || strings.Contains(low, "cooldown") ||
+		strings.Contains(low, "wait") || strings.Contains(low, "tunggu") ||
 		strings.Contains(low, "tải dữ liệu") {
 		return false
 	}

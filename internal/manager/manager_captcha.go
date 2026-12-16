@@ -87,9 +87,15 @@ func (m *Manager) handleCaptcha(accountID string, req protocol.CaptchaPayload) {
 		globalCaptchaGate.mu.Unlock()
 		return
 	}
-	// Nếu đang có lượt giải cho acc này: lưu latest-wins vào hàng chờ thay vì vứt bỏ ảnh mới!
+	// Nếu đang có lượt giải cho acc này: nếu cùng ảnh đang giải -> chỉ cập nhật request_id mới nhất (không vứt đáp án / giải lặp 4 lần); ảnh khác -> lưu pending latest-wins!
 	if globalCaptchaGate.inFlight[accountID] {
-		globalCaptchaGate.pending[accountID] = req
+		if imgHash == globalCaptchaGate.lastImgHash[accountID] {
+			if req.RequestID != "" {
+				globalCaptchaGate.lastReqID[accountID] = req.RequestID
+			}
+		} else {
+			globalCaptchaGate.pending[accountID] = req
+		}
 		globalCaptchaGate.mu.Unlock()
 		return
 	}
@@ -138,6 +144,10 @@ func (m *Manager) runCaptchaWorker(accountID, uname, apiURL, apiKey string, firs
 
 		// Kiểm tra xem trong lúc đang giải ảnh cũ đã có ảnh mới thay thế chưa
 		globalCaptchaGate.mu.Lock()
+		latestReqID := globalCaptchaGate.lastReqID[accountID]
+		if latestReqID == "" {
+			latestReqID = req.RequestID
+		}
 		nextReq, hasPending := globalCaptchaGate.pending[accountID]
 		if hasPending {
 			delete(globalCaptchaGate.pending, accountID)
@@ -153,7 +163,7 @@ func (m *Manager) runCaptchaWorker(accountID, uname, apiURL, apiKey string, firs
 			m.addLog("WARN", uname, fmt.Sprintf("Giải Captcha lỗi (%dms): %s", ms, err.Error()))
 			_ = m.hub.SendTo(accountID, protocol.ServerCmd{
 				Cmd:  "captcha_answer",
-				Data: map[string]string{"request_id": req.RequestID, "error": err.Error()},
+				Data: map[string]string{"request_id": latestReqID, "error": err.Error()},
 			})
 		} else if !hasPending {
 			// Chỉ gửi đáp án khi không có ảnh mới hơn đang chờ thay thế (tránh bắn đáp án của ảnh cũ vào ảnh mới)
@@ -165,7 +175,7 @@ func (m *Manager) runCaptchaWorker(accountID, uname, apiURL, apiKey string, firs
 
 			_ = m.hub.SendTo(accountID, protocol.ServerCmd{
 				Cmd:  "captcha_answer",
-				Data: map[string]string{"request_id": req.RequestID, "answer": ans},
+				Data: map[string]string{"request_id": latestReqID, "answer": ans},
 			})
 			m.notifyUI()
 		}
@@ -176,6 +186,17 @@ func (m *Manager) runCaptchaWorker(accountID, uname, apiURL, apiKey string, firs
 		req = nextReq
 		wait = 150 * time.Millisecond
 	}
+}
+
+func clearCaptchaGateAccount(accountID string) {
+	globalCaptchaGate.mu.Lock()
+	delete(globalCaptchaGate.inFlight, accountID)
+	delete(globalCaptchaGate.pending, accountID)
+	delete(globalCaptchaGate.lastAt, accountID)
+	delete(globalCaptchaGate.lastReqID, accountID)
+	delete(globalCaptchaGate.lastImgHash, accountID)
+	delete(globalCaptchaGate.lastWarn, accountID)
+	globalCaptchaGate.mu.Unlock()
 }
 
 // CheckCaptchaKey kiểm tra sống/chết API Key Captcha trực tiếp từ QLTK.

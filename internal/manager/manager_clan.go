@@ -34,7 +34,7 @@ func (m *Manager) hasProfileClanTargets(acc model.Account) bool {
 		return false
 	}
 	prof, ok := m.store.GetProfileByID(acc.ProfileID)
-	if !ok || !prof.AutoJoinClan {
+	if !ok || !prof.AutoJoinClan || stopsAtClanQuestWithoutCreating(acc, prof) {
 		return false
 	}
 	return len(parseProfileClanTargets(prof.TargetClanName)) > 0
@@ -77,7 +77,7 @@ func (m *Manager) SyncClanPipelineToConnectedClones() {
 		m.mu.Unlock()
 	}
 	for _, acc := range accs {
-		if acc.AccountRole == "clan_leader" || !m.hub.IsConnected(acc.ID) {
+		if isAuxRole(acc.AccountRole) || !m.hub.IsConnected(acc.ID) {
 			continue
 		}
 		mode := m.resolveClanJoinMode(acc)
@@ -109,11 +109,101 @@ func (m *Manager) onClanClientHello(acc model.Account) {
 		m.onGoldMuleHello(acc)
 		return
 	}
+	cfg := m.store.GetClanConfig()
+	if cl, ok := m.findClanByLeaderID(acc.ID); ok && (acc.AccountRole == "clan_leader" || (cl.Mode == "auto_created" && cl.Status != "full" && cl.Status != "done")) {
+		m.pushLeaderConfig(acc.ID, cl.ID, cfg.LeaderAcceptAll)
+		return
+	}
 	if acc.AccountRole == "clan_leader" {
-		cfg := m.store.GetClanConfig()
-		if cl, ok := m.findClanByLeaderID(acc.ID); ok {
-			m.pushLeaderConfig(acc.ID, cl.ID, cfg.LeaderAcceptAll)
+		return
+	}
+	nowMs := model.NowUnixMs()
+	isAutoCreator := false
+	isSquadFounder := false
+	isDailyExhausted := false
+	today := todayVNDateKey()
+	var squadLeaderAllowed []string
+	isSquadLeader := false
+	var squadAssignClanID int
+	var squadAssignClanName string
+	m.mu.Lock()
+	m.ensureAuxMapsLocked()
+	m.ensureSquadMapsLocked()
+	if ts := m.activeAutoCreators[acc.ID]; ts > 0 {
+		if nowMs-ts <= 600_000 {
+			isAutoCreator = true
+		} else {
+			delete(m.activeAutoCreators, acc.ID)
 		}
+	}
+	if m.isAnySquadFounderLocked(acc.ServerID, acc.ID) {
+		isSquadFounder = true
+		isDailyExhausted = m.dailyExhaustedDay[acc.ID] == today
+	}
+	for _, sc := range m.squadClans {
+		if sc.LeaderReleased {
+			continue
+		}
+		if sc.LeaderID == acc.ID {
+			isSquadLeader = true
+			for mid := range sc.AssignedMembers {
+				if mrt := m.runtimes[mid]; mrt != nil && mrt.Running && !mrt.HasClan && mrt.CharName != "" {
+					squadLeaderAllowed = append(squadLeaderAllowed, mrt.CharName)
+				}
+			}
+			break
+		}
+		if sc.AssignedMembers[acc.ID] && !acc.Done {
+			squadAssignClanID = sc.ClanID
+			squadAssignClanName = sc.ClanName
+			break
+		}
+	}
+	m.mu.Unlock()
+	if isAutoCreator {
+		if cfg.Enabled && (cfg.AutoCreateMode == "gold_mule" || cfg.AutoCreateMode == "daily_quest") {
+			_ = m.sendPipelineAutoCreateAssign(acc.ID, cfg)
+			return
+		}
+	}
+	if isSquadLeader {
+		_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
+			Cmd: "clan_leader_config",
+			Data: map[string]interface{}{
+				"accept_all":    false,
+				"allowed_chars": squadLeaderAllowed,
+				"promote":       true,
+			},
+		})
+		return
+	}
+	if isSquadFounder {
+		if prof, ok := m.store.GetProfileByID(acc.ProfileID); ok && isSquadAutoCreateMode(prof.ProfileClanMode) {
+			method := resolveSquadFounderMethod(prof.ProfileClanMode, isDailyExhausted)
+			_ = m.hub.SendTo(acc.ID, buildAutoCreateClanAssignCmd(
+				method,
+				10000,
+				"",
+				false,
+				true,
+				prof.DailyLevel,
+				prof.DailyDoMob,
+				prof.DailyDoGold,
+				prof.DailyDoKill,
+				prof.DailyDoThief,
+			))
+			return
+		}
+	}
+	if squadAssignClanID > 0 && squadAssignClanName != "" {
+		_ = m.hub.SendTo(acc.ID, protocol.ServerCmd{
+			Cmd: "clan_assign",
+			Data: map[string]interface{}{
+				"clan_id":   squadAssignClanID,
+				"clan_name": squadAssignClanName,
+				"mode":      "wait_accept",
+			},
+		})
 		return
 	}
 	if acc.AssignedClanKey != "" {
@@ -173,7 +263,7 @@ func (m *Manager) collectAllowedCharNamesForClan(clanKey string) []string {
 	seen := make(map[string]bool)
 	out := make([]string, 0, 8)
 	for _, a := range accs {
-		if a.AccountRole == "clan_leader" || a.AssignedClanKey != clanKey {
+		if isAuxRole(a.AccountRole) || a.AssignedClanKey != clanKey {
 			continue
 		}
 		cn := strings.TrimSpace(liveNames[a.ID])
@@ -197,11 +287,16 @@ func (m *Manager) pushLeaderConfig(leaderAccID, clanKey string, acceptAll bool) 
 		return
 	}
 	allowed := m.collectAllowedCharNamesForClan(clanKey)
+	promote := false
+	if cl, ok := m.store.GetClanByID(clanKey); ok && cl.Mode == "auto_created" {
+		promote = true
+	}
 	_ = m.hub.SendTo(leaderAccID, protocol.ServerCmd{
 		Cmd: "clan_leader_config",
 		Data: map[string]interface{}{
 			"accept_all":    acceptAll,
 			"allowed_chars": allowed,
+			"promote":       promote,
 		},
 	})
 }
@@ -311,6 +406,7 @@ func (m *Manager) onClanLeaderAccepted(acc model.Account, msg string) {
 		playerName = strings.TrimSpace(parts[0])
 	}
 	m.addLog("LOOT", acc.Username, fmt.Sprintf("🏰 Chủ bang đã duyệt [%s] vào bang!", playerName))
+	m.touchSquadActivity(acc.ID)
 }
 
 func (m *Manager) onClanCloneReady(acc model.Account, msg string) {
@@ -373,6 +469,7 @@ func (m *Manager) onClanJoined(acc model.Account, msg string) {
 	delete(m.clanReadyPool, acc.ID)
 	m.mu.Unlock()
 	m.addLog("LOOT", acc.Username, fmt.Sprintf("🏰 Clone đã VÀO BANG [%s] thành công!", clanName))
+	m.touchSquadActivity(acc.ID)
 
 	if acc.AssignedClanKey == "" || strings.HasPrefix(acc.AssignedClanKey, "profclan:") {
 		return
@@ -415,6 +512,14 @@ func (m *Manager) onClanFull(acc model.Account, msg string) {
 			m.scheduleLeaderIdleClose(updated.ID, updated.LeaderAccountID, "Bang đã đầy")
 		}
 	}
+	if strings.HasPrefix(clanKey, "profclan:") && acc.AssignedClanName != "" {
+		m.mu.Lock()
+		if m.profileClanBadUntil == nil {
+			m.profileClanBadUntil = make(map[string]int64)
+		}
+		m.profileClanBadUntil[acc.ServerID+"|"+strings.ToLower(strings.TrimSpace(acc.AssignedClanName))] = model.NowUnixMs() + 10*60_000
+		m.mu.Unlock()
+	}
 	_ = m.store.AssignCloneToClan(acc.ID, "", "", 0)
 	m.mu.Lock()
 	m.clanReadyPool[acc.ID] = model.NowUnixMs()
@@ -434,6 +539,14 @@ func (m *Manager) onClanNotFound(acc model.Account, clanName string) {
 			}
 			return true
 		})
+	}
+	if strings.HasPrefix(clanKey, "profclan:") && acc.AssignedClanName != "" {
+		m.mu.Lock()
+		if m.profileClanBadUntil == nil {
+			m.profileClanBadUntil = make(map[string]int64)
+		}
+		m.profileClanBadUntil[acc.ServerID+"|"+strings.ToLower(strings.TrimSpace(acc.AssignedClanName))] = model.NowUnixMs() + 10*60_000
+		m.mu.Unlock()
 	}
 	_ = m.store.AssignCloneToClan(acc.ID, "", "", 0)
 	m.mu.Lock()
@@ -456,7 +569,7 @@ func (m *Manager) GetClanSnapshot() ([]model.ClanTargetRow, model.ClanPipelineSu
 	}
 	assignedByClan := make(map[string][]string)
 	for _, a := range accs {
-		if a.AccountRole != "clan_leader" && a.AssignedClanKey != "" {
+		if !isAuxRole(a.AccountRole) && a.AssignedClanKey != "" {
 			label := a.Username
 			if a.LastCharName != "" {
 				label = a.LastCharName

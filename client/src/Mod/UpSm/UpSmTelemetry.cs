@@ -15,17 +15,14 @@ namespace Mod.UpSm
             int goal = needTask > 0 ? needTask : 10;
             if (curTask >= goal) return true;
             if (curTask < 9) return false;
-            string sf = ModConfig.Fold(subLow), mf = ModConfig.Fold(mainLow);
-            return mf.Contains("thanmeo") || sf.Contains("tapluyenvoithanmeo") || sf.Contains("thachdauthanmeo");
+            return UpSmI18n.IsKarinQuestText(ModConfig.Fold(subLow), ModConfig.Fold(mainLow));
         }
 
         public static bool IsClanQuestReached(int curTask, int needTask, string subLow, string mainLow)
         {
             if (needTask > 0 && curTask >= needTask) return true;
             if (curTask < 10) return false;
-            string sf = ModConfig.Fold(subLow), mf = ModConfig.Fold(mainLow);
-            if (sf.Contains("truyen") || sf.Contains("doremon") || sf.Contains("thanmeo") || sf.Contains("pay")) return false;
-            return sf.Contains("vao1bang") || sf.Contains("gianhapbang") || sf.Contains("banghoi") || mf.Contains("banghoi");
+            return UpSmI18n.IsClanQuestText(ModConfig.Fold(subLow), ModConfig.Fold(mainLow));
         }
 
         public static bool IsMilestoneTaskReached(int curTask, int needTask, string subLow, string mainLow)
@@ -35,14 +32,15 @@ namespace Mod.UpSm
             if (needTask == 12) return IsClanQuestReached(curTask, 12, subLow, mainLow);
             if (curTask >= needTask) return true;
             string sf = ModConfig.Fold(subLow), mf = ModConfig.Fold(mainLow);
+            string ssp = ModConfig.FoldWithSpaces(subLow ?? "");
             if (needTask == 17 && curTask >= 16)
-                return sf.Contains("akkuman") || sf.Contains("tambourine") || sf.Contains("drum") || mf.Contains("danhtrum");
+                return sf.Contains("akkuman") || sf.Contains("tambourine") || mf.Contains("danhtrum") || UpSmI18n.ContainsWordPhrase(ssp, "drum");
             if (needTask == 22 && curTask >= 21)
                 return sf.Contains("kuku") || sf.Contains("mapdaudinh") || sf.Contains("rambo") || mf.Contains("kuku");
             if (needTask == 23 && curTask >= 22)
-                return sf.Contains("tieudoisatthu") || mf.Contains("tieudoisatthu") || sf.Contains("so4") || sf.Contains("so1");
+                return UpSmI18n.ContainsAny(sf, "tieudoisatthu", "so4", "so1", "ginyu") || UpSmI18n.ContainsAny(mf, "tieudoisatthu", "ginyu");
             if (needTask == 24 && curTask >= 23)
-                return sf.Contains("fide") || mf.Contains("fide");
+                return UpSmI18n.ContainsAny(sf, "fide", "frieza") || UpSmI18n.ContainsAny(mf, "fide", "frieza");
             return false;
         }
 

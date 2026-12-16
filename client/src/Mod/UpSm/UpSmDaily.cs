@@ -103,7 +103,7 @@ namespace Mod.UpSm
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
 
-            if (f.Contains("haygiuptatieudiethan", StringComparison.Ordinal)
+            if (UpSmI18n.ContainsAny(f, "haygiuptatieudiethan", "taopaipai", "helpmedefeat", "tolongbantukalahkan")
                 || (f.Contains("giupta", StringComparison.Ordinal) && f.Contains("tieudiethan", StringComparison.Ordinal)))
             {
                 backoffUntilMs = nowMs + 120_000L;
@@ -111,9 +111,8 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (f.Contains("hetnhiemvu", StringComparison.Ordinal) || f.Contains("dahetluot", StringComparison.Ordinal)
-                || f.Contains("sonhiemvuconlai0", StringComparison.Ordinal)
-                || (f.Contains("conlai0", StringComparison.Ordinal) && f.Contains("nhiemvu", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "hetnhiemvu", "dahetluot", "sonhiemvuconlai0", "outofquest", "noquestleft", "0quest", "comebacktomorrow", "habismisi", "misihabis", "kembalibesok", "tidakterisa")
+                || (UpSmI18n.ContainsAny(f, "conlai0", "remaining0", "left0", "sisa0") && UpSmI18n.ContainsAny(f, "nhiemvu", "quest", "mission", "misi"))
                 || (f.Contains("quaylai", StringComparison.Ordinal) && f.Contains("ngaymai", StringComparison.Ordinal))
                 || (f.Contains("homnay", StringComparison.Ordinal) && f.Contains("het", StringComparison.Ordinal) && f.Contains("nhiemvu", StringComparison.Ordinal)))
             {
@@ -124,27 +123,23 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (f.Contains("hoanthanhnhiemvu", StringComparison.Ordinal)
-                || (f.Contains("bomong", StringComparison.Ordinal) && f.Contains("nhanthuong", StringComparison.Ordinal))
-                || (f.Contains("nhiemvuhangngay", StringComparison.Ordinal) && f.Contains("hoanthanh", StringComparison.Ordinal)))
+            if (UpSmI18n.ContainsAny(f, "hoanthanhnhiemvu", "questcompleted", "missioncompleted", "claimreward", "misiselesai", "ambilhadiah")
+                || (UpSmI18n.ContainsAny(f, "bomong", "bora") && UpSmI18n.ContainsAny(f, "nhanthuong", "reward", "hadiah"))
+                || (UpSmI18n.ContainsAny(f, "nhiemvuhangngay", "dailyquest", "misiharian") && UpSmI18n.ContainsAny(f, "hoanthanh", "complete", "selesai")))
             {
                 npcGoal = G_REWARD;
                 return;
             }
 
             bool rewardByCongrats = (questType != UpSmDailyDb.T_NONE || npcGoal == G_REWARD || TileMap.mapID == BoMongMapId)
-                && f.Contains("chucmung", StringComparison.Ordinal)
-                && !f.Contains("trithuong", StringComparison.Ordinal)
-                && !f.Contains("dahoc", StringComparison.Ordinal)
-                && (f.Contains("vang", StringComparison.Ordinal) || f.Contains("thuong", StringComparison.Ordinal)
-                    || f.Contains("ngoc", StringComparison.Ordinal) || f.Contains("hoanthanh", StringComparison.Ordinal));
+                && UpSmI18n.ContainsAny(f, "chucmung", "congrat", "selamat")
+                && !UpSmI18n.ContainsAny(f, "trithuong", "dahoc", "learned", "berhasilbelajar")
+                && UpSmI18n.ContainsAny(f, "vang", "thuong", "ngoc", "hoanthanh", "gold", "reward", "gem", "complete", "emas", "hadiah", "selesai");
             bool rewardAtBoMong = (TileMap.mapID == BoMongMapId || npcGoal == G_REWARD)
-                && (f.Contains("nhanduoc", StringComparison.Ordinal) || f.Contains("bandanhan", StringComparison.Ordinal))
-                && (f.Contains("vang", StringComparison.Ordinal) || f.Contains("ngoc", StringComparison.Ordinal)
-                    || f.Contains("hongngoc", StringComparison.Ordinal) || f.Contains("thuong", StringComparison.Ordinal))
-                && !f.Contains("tudongluyentap", StringComparison.Ordinal)
-                && !f.Contains("ngocrong", StringComparison.Ordinal)
-                && !f.Contains("bua", StringComparison.Ordinal);
+                && UpSmI18n.IsReceivedGiftText(f)
+                && UpSmI18n.ContainsAny(f, "vang", "ngoc", "hongngoc", "thuong", "gold", "gem", "ruby", "reward", "emas", "permata", "hadiah")
+                && !UpSmI18n.ContainsAny(f, "tudongluyentap", "autotraining", "ngocrong", "dragonball", "bolanaga")
+                && !UpSmI18n.IsCharmWord(f);
             if (rewardByCongrats || rewardAtBoMong)
             {
                 questType = UpSmDailyDb.T_NONE;
@@ -155,7 +150,7 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (f.Contains("khongconhiemvu", StringComparison.Ordinal) || f.Contains("chuaconhiemvu", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "khongconhiemvu", "chuaconhiemvu", "havenoquest", "noactivequest", "tidakadamisi"))
             {
                 questType = UpSmDailyDb.T_NONE;
                 npcGoal = G_TAKE;
@@ -163,7 +158,8 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (f.Contains("dahuy", StringComparison.Ordinal) && f.Contains("nhiemvu", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "dahuy", "canceled", "cancelled", "membatalkan", "dibatalkan")
+                && UpSmI18n.ContainsAny(f, "nhiemvu", "quest", "mission", "misi"))
             {
                 questType = UpSmDailyDb.T_NONE;
                 npcGoal = G_TAKE;
@@ -178,7 +174,7 @@ namespace Mod.UpSm
                 return;
             }
 
-            if (questType == UpSmDailyDb.T_MOB && (f.Contains("chuatheden", StringComparison.Ordinal) || f.Contains("khongthevao", StringComparison.Ordinal)))
+            if (questType == UpSmDailyDb.T_MOB && UpSmI18n.IsLockedMapNotice(f))
             {
                 npcGoal = G_CANCEL;
                 logEvent?.Invoke($"Bò Mộng: Map {questMap} chưa mở -> quay lại hủy NV");
@@ -187,9 +183,7 @@ namespace Mod.UpSm
 
             // Đọc tiến độ a/b từ cmd 65 / server info (chỉ khớp thông báo liên quan Bò Mộng, chặn tuyệt đối ngày tháng 2027/01/13!)
             bool dailyRelevant = UpSmDailyDb.IsDailyQuestMessage(f)
-                || (questType != UpSmDailyDb.T_NONE && (f.Contains("nhiemvu", StringComparison.Ordinal)
-                    || f.Contains("tieudiet", StringComparison.Ordinal) || f.Contains("nhat", StringComparison.Ordinal)
-                    || f.Contains("vang", StringComparison.Ordinal) || f.Contains("nguoichoi", StringComparison.Ordinal)
+                || (questType != UpSmDailyDb.T_NONE && (UpSmI18n.ContainsAny(f, "nhiemvu", "tieudiet", "nhat", "vang", "nguoichoi", "quest", "mission", "misi", "kill", "defeat", "gather", "gold", "player", "habisi", "kalahkan", "kumpulkan", "emas", "pemain")
                     || (!string.IsNullOrEmpty(questMobName) && f.Contains(questMobName, StringComparison.Ordinal))));
             if (dailyRelevant && TryExtractFraction(text, out int doneCnt, out int totalCnt) && totalCnt > 0)
             {
@@ -204,7 +198,7 @@ namespace Mod.UpSm
             // Chỉ phân loại nhiệm vụ khi text thực sự là hộp thoại / tiến độ Bò Mộng (chặn tuyệt đối lời chào "Ngươi...")
             if (TileMap.mapID == BoMongMapId || UpSmDailyDb.IsDailyQuestMessage(f))
             {
-                if (f.Contains("bandanglamnhiemvu", StringComparison.Ordinal) && questType == UpSmDailyDb.T_NONE)
+                if (UpSmI18n.ContainsAny(f, "bandanglamnhiemvu", "alreadyhaveaquest", "currentlydoing", "sedangmenjalankan") && questType == UpSmDailyDb.T_NONE)
                 {
                     npcGoal = G_DETAIL;
                 }
@@ -324,7 +318,7 @@ namespace Mod.UpSm
 
         /// <summary>Vòng chạy NV Hằng Ngày Bò Mộng. Trả true nếu đang xử lý NV hằng ngày.</summary>
         public bool TickDaily(Char me, UpSmProfile prof, UpSmSurvival survival, UpSmClanCreate clanCreate,
-            UpSmCombatAndZone combat, bool sllPipelineActive, long nowMs, UpSmBridge bridge, Action<string, string> setState, bool mainQuestPending = false)
+            UpSmCombatAndZone combat, bool sllPipelineActive, long nowMs, UpSmBridge bridge, Action<string, string> setState, bool mainQuestPending = false, bool hasThuHut = false)
         {
             if (me == null || prof == null || GameOps.IsDead) return false;
             if (PvpRole == "target") return TickSparringTarget(me, nowMs, setState);
@@ -394,45 +388,42 @@ namespace Mod.UpSm
             npcLoopSinceMs = 0;
             if (questType == UpSmDailyDb.T_MOB) return TickMobQuest(me, prof, survival, combat, nowMs, setState);
             if (questType == UpSmDailyDb.T_KILL) return TickKillQuest(me, nowMs, bridge, setState);
-            if (questType == UpSmDailyDb.T_GOLD) return TickGoldQuest(me, prof, combat, nowMs, setState);
+            if (questType == UpSmDailyDb.T_GOLD) return TickGoldQuest(me, prof, combat, nowMs, setState, hasThuHut);
 
             npcGoal = G_CANCEL;
             return TickBoMongNpc(me, level, nowMs, msg => bridge?.SendEvent("quest_info", msg), setState);
         }
 
         public static bool IsUnsafeBoMongOption(string folded)
-            => !string.IsNullOrEmpty(folded) && (folded.Contains("hoanthanhnhanh", StringComparison.Ordinal)
-                || folded.Contains("nhanh", StringComparison.Ordinal) || folded.Contains("ngoc", StringComparison.Ordinal)
-                || folded.Contains("thanhtich", StringComparison.Ordinal) || folded.Contains("nhiemvuthanh", StringComparison.Ordinal)
-                || folded.Contains("cuahang", StringComparison.Ordinal) || folded.Contains("shop", StringComparison.Ordinal));
+            => !string.IsNullOrEmpty(folded) && (UpSmI18n.IsGemOrFastWord(folded)
+                || UpSmI18n.ContainsAny(folded, "hoanthanhnhanh", "thanhtich", "nhiemvuthanh", "cuahang", "shop", "store", "achievement", "prestasi", "toko"));
 
         public static bool IsUnsafeBoMongPrompt(string foldedPrompt)
-            => !string.IsNullOrEmpty(foldedPrompt) && (foldedPrompt.Contains("hoanthanhnhanh", StringComparison.Ordinal)
-                || foldedPrompt.Contains("200ngoc", StringComparison.Ordinal) || foldedPrompt.Contains("giangoc", StringComparison.Ordinal)
-                || (foldedPrompt.Contains("ngocxanh", StringComparison.Ordinal) && foldedPrompt.Contains("buocnhiemvu", StringComparison.Ordinal)));
+            => !string.IsNullOrEmpty(foldedPrompt) && (UpSmI18n.ContainsAny(foldedPrompt, "hoanthanhnhanh", "200ngoc", "giangoc", "200gem", "instantcomplete", "fastcomplete", "selesaicepat")
+                || (UpSmI18n.ContainsAny(foldedPrompt, "ngocxanh", "greengem", "gemhijau") && UpSmI18n.ContainsAny(foldedPrompt, "buocnhiemvu", "skip", "quest", "misi")));
 
         public static int SelectBoMongMenuOption(string[] folded, int level, ref int npcGoal, ref int questType, ref int cancelBurst, ref int pvpStrikes, string foldedPrompt = "")
         {
             if (folded == null || folded.Length == 0) return -1;
-            if (IsUnsafeBoMongPrompt(foldedPrompt)) return FindKeyRaw(folded, "tuchoi", "khong", "dong");
+            if (IsUnsafeBoMongPrompt(foldedPrompt)) return FindKeyRaw(folded, "tuchoi", "khong", "dong", "no", "close", "cancel", "tidak", "tutup", "batal");
             // Tầng 1 Bò Mộng: LUÔN đi qua "Nhiệm vụ hằng ngày" trước mọi mục tiêu, tuyệt đối không bấm nhầm "Hoàn thành nhanh (200 ngọc)" hay "Nhiệm vụ thành tích"!
-            int dailyTier1 = FindKey(folded, "nhiemvuhangngay", "nhiemvubomong");
+            int dailyTier1 = FindKey(folded, "nhiemvuhangngay", "nhiemvubomong", "dailyquest", "daily", "misiharian", "harian");
             if (dailyTier1 >= 0) return dailyTier1;
             int idx = -1;
             if (npcGoal == G_REWARD)
             {
-                idx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "dongy");
+                idx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "dongy", "claim", "reward", "complete", "finish", "hadiah", "selesai", "agree", "setuju");
                 if (idx < 0)
                 {
                     int lvlIdx = UpSmDailyDb.PickLevelMenuOption(folded, level);
                     if (lvlIdx >= 0) { questType = UpSmDailyDb.T_NONE; npcGoal = G_TAKE; cancelBurst = 0; pvpStrikes = 0; return lvlIdx; }
-                    int detIdx = FindKey(folded, "chitiet");
+                    int detIdx = FindKey(folded, "chitiet", "detail", "info", "rincian");
                     if (detIdx >= 0) { npcGoal = G_DETAIL; return detIdx; }
                 }
             }
             else if (npcGoal == G_CANCEL)
             {
-                idx = FindKey(folded, "dongy", "huynhiemvu", "huy");
+                idx = FindKey(folded, "dongy", "huynhiemvu", "huy", "agree", "yes", "cancel", "abort", "setuju", "ya", "batal");
                 if (idx < 0)
                 {
                     int lvlIdx = UpSmDailyDb.PickLevelMenuOption(folded, level);
@@ -441,10 +432,10 @@ namespace Mod.UpSm
             }
             else if (npcGoal == G_DETAIL)
             {
-                idx = FindKey(folded, "chitiet");
+                idx = FindKey(folded, "chitiet", "detail", "info", "rincian");
                 if (idx < 0)
                 {
-                    int rewIdx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh");
+                    int rewIdx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "claim", "reward", "complete", "hadiah", "selesai");
                     if (rewIdx >= 0) { npcGoal = G_REWARD; return rewIdx; }
                     int lvlIdx = UpSmDailyDb.PickLevelMenuOption(folded, level);
                     if (lvlIdx >= 0) { questType = UpSmDailyDb.T_NONE; npcGoal = G_TAKE; return lvlIdx; }
@@ -452,13 +443,13 @@ namespace Mod.UpSm
             }
             else
             {
-                idx = FindKey(folded, "nhannhiemvu");
+                idx = FindKey(folded, "nhannhiemvu", "takequest", "acceptquest", "getquest", "ambilmisi", "terimamisi");
                 if (idx < 0) idx = UpSmDailyDb.PickLevelMenuOption(folded, level);
                 if (idx < 0)
                 {
-                    int rewIdx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "dongy");
+                    int rewIdx = FindKey(folded, "nhanthuong", "tranhiemvu", "hoanthanh", "dongy", "claim", "reward", "complete", "hadiah", "selesai");
                     if (rewIdx >= 0) { npcGoal = G_REWARD; return rewIdx; }
-                    int detIdx = FindKey(folded, "chitiet");
+                    int detIdx = FindKey(folded, "chitiet", "detail", "info", "rincian");
                     if (detIdx >= 0) { npcGoal = G_DETAIL; return detIdx; }
                 }
             }
@@ -695,7 +686,7 @@ namespace Mod.UpSm
             return true;
         }
 
-        private bool TickGoldQuest(Char me, UpSmProfile prof, UpSmCombatAndZone combat, long nowMs, Action<string, string> setState)
+        private bool TickGoldQuest(Char me, UpSmProfile prof, UpSmCombatAndZone combat, long nowMs, Action<string, string> setState, bool hasThuHut = false)
         {
             int farmMap = me.cgender == 1 ? 9 : (me.cgender == 2 ? 16 : 2);
             if (TileMap.mapID != farmMap)
@@ -710,16 +701,17 @@ namespace Mod.UpSm
                 for (int i = 0; i < GameScr.vItemMap.size(); i++)
                 {
                     ItemMap it = GameScr.vItemMap.elementAt(i) as ItemMap;
-                    if (it == null || !UpSmClanCreate.IsGoldTemplate(it)) continue;
+                    if (it == null || it.status == 2 || !UpSmClanCreate.IsGoldTemplate(it)) continue;
                     if (it.playerId != -1 && it.playerId != 0 && it.playerId != me.charID && it.playerId != -me.charID) continue;
+                    if (combat.SharedLoot.IsSkipped(UpSmLootPick.MakeKey(it), nowMs)) continue;
                     bool tdltActive = UpSmBuffAndFlag.IsTDLTActive();
-                    combat.SharedLoot.StepPickItem(me, it, nowMs, tdltActive, hasThuHut: false,
+                    combat.SharedLoot.StepPickItem(me, it, nowMs, tdltActive, hasThuHut: hasThuHut,
                         hopPx: 120, pickGapMs: 450L, holdMs: 450L, maxTries: 4, blacklistMs: 12_000L);
                     setState?.Invoke("DAILY", "Bò Mộng: nhặt vàng...");
                     return true;
                 }
             }
-            combat.TickCombat(me, prof, null, nowMs, setState, $"Bò Mộng Nhặt vàng (M{farmMap} K{TileMap.zoneID})", forcedMobTemplateId: -1);
+            combat.TickCombat(me, prof, null, nowMs, setState, $"Bò Mộng Nhặt vàng (M{farmMap} K{TileMap.zoneID})", forcedMobTemplateId: -1, hasThuHut: hasThuHut);
             return true;
         }
 

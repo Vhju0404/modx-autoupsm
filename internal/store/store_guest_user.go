@@ -94,6 +94,19 @@ func (s *Store) UpdateAccountCharMeta(accountID, charName, planet string) error 
 	return nil
 }
 
+// MutateAccounts cập nhật danh sách tài khoản nguyên tử dưới s.mu.Lock(),
+// triệt tiêu hoàn toàn race mất acc User (-101) khi CommitRegisteredUser chạy song song với bulk/import/assign.
+func (s *Store) MutateAccounts(fn func([]model.Account) ([]model.Account, bool)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next, dirty := fn(s.Accounts)
+	if !dirty {
+		return nil
+	}
+	s.Accounts = next
+	return s.persistAccountsLocked()
+}
+
 // AssignCloneToClan gắn (hoặc gỡ) 1 clone vào ClanTarget đích một cách nguyên tử.
 func (s *Store) AssignCloneToClan(cloneID, clanKey, clanName string, clanID int) error {
 	if cloneID == "" {

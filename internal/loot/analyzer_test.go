@@ -45,8 +45,8 @@ func TestNormalizeAndBuildReport(t *testing.T) {
 	if rep.TotalCompleteSets != 1 {
 		t.Fatalf("expected 1 complete 5/5 Songoku set across accounts, got %d", rep.TotalCompleteSets)
 	}
-	if len(rep.GlobalSets) != 14 {
-		t.Fatalf("expected all 14 official SKH sets present, got %d", len(rep.GlobalSets))
+	if len(rep.GlobalSets) != 15 {
+		t.Fatalf("expected all 15 official SKH sets present, got %d", len(rep.GlobalSets))
 	}
 
 	var foundSGK, foundDaimao, foundKirin bool
@@ -84,11 +84,22 @@ func TestOfficialNewSKHSetsAndZeroMatrix(t *testing.T) {
 		"Set Thần Vũ Trụ Kaio":       "Thần Vũ Trụ Kaio",
 		"Set Gohan":                  "Gohan",
 		"Set Thần hủy diệt Champa":   "Thần Hủy Diệt Champa",
+		"Set Thần Hủy Diệt Beerus":   "Thần Hủy Diệt Beerus",
+		"Set Tienshinhan":            "Thiên Xin Hăng",
+		"Set Vegeta M":               "Cadic M",
+		"Set Vegeta":                 "Cadic",
+		"Set Kaioshin":               "Thần Vũ Trụ Kaio",
+		"Set Namek Nail":             "Nail Chiến Binh Namếc",
+		"Set Dewa Penghancur Champa": "Thần Hủy Diệt Champa",
+		"Set Piccolo":                "Picolo",
 	}
 	for raw, want := range cases {
 		if got := NormalizeSetName(raw); got != want {
 			t.Fatalf("NormalizeSetName(%q) = %q, want %q", raw, got, want)
 		}
+	}
+	if SlotFromType(-1, "Rough Cloth Shirt") != "Áo" || SlotFromType(-1, "Celana Kain") != "Quần" || SlotFromType(-1, "Sarung Tangan") != "Găng" || SlotFromType(-1, "Sepatu Kain") != "Giày" || SlotFromType(-1, "Radar lv1") != "Rada" {
+		t.Fatalf("EN/ID SlotFromType fallback failed")
 	}
 
 	rows := []model.AccountRow{
@@ -117,15 +128,15 @@ func TestOfficialNewSKHSetsAndZeroMatrix(t *testing.T) {
 	}
 
 	rep := BuildReport(rows)
-	if len(rep.GlobalSets) != 14 {
-		t.Fatalf("expected 14 sets always, got %d", len(rep.GlobalSets))
+	if len(rep.GlobalSets) != 15 {
+		t.Fatalf("expected 15 sets always, got %d", len(rep.GlobalSets))
 	}
 
 	for _, acc := range rep.Accounts {
 		if acc.Username == "acc_td" {
-			// 4 bộ TĐ + 2 bộ ALL (Gohan, Champa) = 6 bộ
-			if len(acc.Sets) != 6 {
-				t.Fatalf("expected 6 sets (4 TĐ + 2 ALL) for acc_td, got %d", len(acc.Sets))
+			// 4 bộ TĐ + 3 bộ ALL (Gohan, Champa, Beerus) = 7 bộ
+			if len(acc.Sets) != 7 {
+				t.Fatalf("expected 7 sets (4 TĐ + 3 ALL) for acc_td, got %d", len(acc.Sets))
 			}
 			if acc.Sets[0].ShortName != "SGK" || acc.Sets[0].Code != "1-0-0-1-0" {
 				t.Fatalf("expected SGK 1-0-0-1-0, got %s %s", acc.Sets[0].ShortName, acc.Sets[0].Code)

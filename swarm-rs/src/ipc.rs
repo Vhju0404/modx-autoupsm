@@ -185,21 +185,22 @@ pub struct HubBridge {
     out_tx: mpsc::Sender<String>,
     pub in_rx: mpsc::Receiver<ServerCmd>,
     cap_seq: u32,
+    bg_task: tokio::task::JoinHandle<()>,
 }
 
 impl HubBridge {
     pub fn connect(port: u16, account_id: String, username: String) -> Self {
-        let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
-        let (in_tx, in_rx) = mpsc::channel::<ServerCmd>(16);
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(128);
+        let (in_tx, in_rx) = mpsc::channel::<ServerCmd>(256);
         let acc = account_id.clone();
         let usr_lock = Arc::new(std::sync::RwLock::new(username));
         let usr_bg = usr_lock.clone();
 
-        tokio::spawn(async move {
+        let bg_task = tokio::spawn(async move {
             let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
 
             loop {
-                if out_rx.is_closed() {
+                if out_rx.is_closed() && out_rx.is_empty() {
                     return;
                 }
                 match TcpStream::connect(addr).await {
@@ -245,8 +246,12 @@ impl HubBridge {
                                             if wr.write_all(format!("{}\n", msg).as_bytes()).await.is_err() {
                                                 break;
                                             }
+                                            let _ = wr.flush().await;
                                         }
-                                        None => return,
+                                        None => {
+                                            let _ = wr.flush().await;
+                                            return;
+                                        }
                                     }
                                 }
                                 _ = idle_hb.tick() => {
@@ -283,6 +288,16 @@ impl HubBridge {
             out_tx,
             in_rx,
             cap_seq: 0,
+            bg_task,
+        }
+    }
+
+    /// Đợi luồng nền ghi hết mọi event/telemetry cuối cùng (vd `milestone_done`, `fatal_error`) trước khi đóng TCP.
+    pub async fn flush_and_close(self) {
+        let Self { out_tx, mut bg_task, .. } = self;
+        drop(out_tx);
+        if tokio::time::timeout(Duration::from_millis(600), &mut bg_task).await.is_err() {
+            bg_task.abort();
         }
     }
 

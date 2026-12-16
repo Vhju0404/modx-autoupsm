@@ -11,7 +11,7 @@
       "0409": {
         "identity": {
           "name": "ModXHTeamAutoUpSM",
-          "version": "1.0.0.0"
+          "version": "2.6.2.0"
         },
         "description": "MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc (NRO Chính)",
         "minimum-os": "win7",
@@ -25,19 +25,19 @@
     "#1": {
       "0000": {
         "fixed": {
-          "file_version": "1.0.0.0",
-          "product_version": "1.0.0.0"
+          "file_version": "2.6.2.0",
+          "product_version": "2.6.2.0"
         },
         "info": {
           "0409": {
             "CompanyName": "H TEAM",
             "FileDescription": "MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc (NRO Chính)",
-            "FileVersion": "1.0.0.0",
+            "FileVersion": "2.6.2.0",
             "InternalName": "ModX_HTeam_AutoUpSM",
             "LegalCopyright": "Copyright © 2026 H TEAM (MOD X)",
             "OriginalFilename": "ModX_HTeam_AutoUpSM.exe",
             "ProductName": "MOD X · H TEAM Auto Up SM",
-            "ProductVersion": "1.0.0.0"
+            "ProductVersion": "2.6.2.0"
           }
         }
       }

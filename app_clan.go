@@ -116,21 +116,14 @@ func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult
 		prxID = "auto"
 	}
 
-	existingAccs := a.store.GetAccounts()
-	existingClans := a.store.GetClans()
-	seenLeader := make(map[string]bool, len(existingClans))
-	for _, c := range existingClans {
-		if c.LeaderUsername != "" {
-			seenLeader[strings.ToLower(c.LeaderUsername)+"@"+c.ServerID] = true
-		}
-	}
-
 	rawText := strings.TrimPrefix(req.RawText, "\uFEFF")
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
 	now := model.NowUnixMs()
 	added := 0
 	skipped := 0
-	var createdClanIDs []string
+	var candLeaders []model.Account
+	var candClans []model.ClanTarget
+	parsedSet := make(map[string]bool)
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -176,15 +169,15 @@ func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult
 		}
 
 		key := strings.ToLower(user) + "@" + svID
-		if seenLeader[key] {
+		if parsedSet[key] {
 			skipped++
 			continue
 		}
-		seenLeader[key] = true
+		parsedSet[key] = true
 
 		accID := newID("ldr")
 		clanID := newID("clan")
-		existingAccs = append(existingAccs, model.Account{
+		candLeaders = append(candLeaders, model.Account{
 			ID:              accID,
 			Tag:             "Chủ Bang",
 			Username:        user,
@@ -199,9 +192,9 @@ func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult
 			IsGuestUser:     isGuest,
 			AccountRole:     "clan_leader",
 			Note:            "Chủ Bang (chỉ đọc bang & duyệt đơn)",
-			CreatedAt:       now + int64(added),
+			CreatedAt:       now + int64(len(candLeaders)),
 		})
-		existingClans = append(existingClans, model.ClanTarget{
+		candClans = append(candClans, model.ClanTarget{
 			ID:              clanID,
 			Mode:            "leader_acc",
 			ServerID:        svID,
@@ -211,15 +204,40 @@ func (a *App) ImportClanLeaders(req ImportClanLeadersRequest) (ImportClansResult
 			Status:          "pending_probe",
 			UpdatedAt:       now,
 		})
-		createdClanIDs = append(createdClanIDs, clanID)
-		added++
+	}
+
+	var acceptedLeaders []model.Account
+	var createdClanIDs []string
+	if len(candClans) > 0 {
+		if err := a.store.MutateClansSlice(func(cur []model.ClanTarget) ([]model.ClanTarget, bool) {
+			seenLeader := make(map[string]bool, len(cur))
+			for _, c := range cur {
+				if c.LeaderUsername != "" {
+					seenLeader[strings.ToLower(c.LeaderUsername)+"@"+c.ServerID] = true
+				}
+			}
+			for i, cand := range candClans {
+				key := strings.ToLower(cand.LeaderUsername) + "@" + cand.ServerID
+				if seenLeader[key] {
+					skipped++
+					continue
+				}
+				seenLeader[key] = true
+				cur = append(cur, cand)
+				acceptedLeaders = append(acceptedLeaders, candLeaders[i])
+				createdClanIDs = append(createdClanIDs, cand.ID)
+				added++
+			}
+			return cur, added > 0
+		}); err != nil {
+			return ImportClansResult{}, err
+		}
 	}
 
 	if added > 0 {
-		if err := a.store.SaveAccounts(existingAccs); err != nil {
-			return ImportClansResult{}, err
-		}
-		if err := a.store.SaveClans(existingClans); err != nil {
+		if err := a.store.MutateAccounts(func(cur []model.Account) ([]model.Account, bool) {
+			return append(cur, acceptedLeaders...), len(acceptedLeaders) > 0
+		}); err != nil {
 			return ImportClansResult{}, err
 		}
 		if req.AutoProbe {
@@ -240,20 +258,13 @@ func (a *App) ImportManualClans(req ImportManualClansRequest) (ImportClansResult
 		req.ServerID = sv.ID
 	}
 
-	existing := a.store.GetClans()
-	seen := make(map[string]bool, len(existing))
-	for _, c := range existing {
-		if c.ClanName != "" {
-			seen[strings.ToLower(strings.TrimSpace(c.ClanName))+"@"+c.ServerID] = true
-		}
-	}
-
 	rawText := strings.TrimPrefix(req.RawText, "\uFEFF")
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
 	now := model.NowUnixMs()
 	added := 0
 	skipped := 0
-	var createdIDs []string
+	var candClans []model.ClanTarget
+	parsedSet := make(map[string]bool)
 
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -278,14 +289,14 @@ func (a *App) ImportManualClans(req ImportManualClansRequest) (ImportClansResult
 		}
 
 		key := strings.ToLower(name) + "@" + svID
-		if seen[key] {
+		if parsedSet[key] {
 			skipped++
 			continue
 		}
-		seen[key] = true
+		parsedSet[key] = true
 
 		id := newID("clan")
-		existing = append(existing, model.ClanTarget{
+		candClans = append(candClans, model.ClanTarget{
 			ID:        id,
 			Mode:      "manual_name",
 			ServerID:  svID,
@@ -294,14 +305,35 @@ func (a *App) ImportManualClans(req ImportManualClansRequest) (ImportClansResult
 			Status:    "ready",
 			UpdatedAt: now,
 		})
-		createdIDs = append(createdIDs, id)
-		added++
+	}
+
+	var createdIDs []string
+	if len(candClans) > 0 {
+		if err := a.store.MutateClansSlice(func(cur []model.ClanTarget) ([]model.ClanTarget, bool) {
+			seen := make(map[string]bool, len(cur))
+			for _, c := range cur {
+				if c.ClanName != "" {
+					seen[strings.ToLower(strings.TrimSpace(c.ClanName))+"@"+c.ServerID] = true
+				}
+			}
+			for _, cand := range candClans {
+				key := strings.ToLower(strings.TrimSpace(cand.ClanName)) + "@" + cand.ServerID
+				if seen[key] {
+					skipped++
+					continue
+				}
+				seen[key] = true
+				cur = append(cur, cand)
+				createdIDs = append(createdIDs, cand.ID)
+				added++
+			}
+			return cur, added > 0
+		}); err != nil {
+			return ImportClansResult{}, err
+		}
 	}
 
 	if added > 0 {
-		if err := a.store.SaveClans(existing); err != nil {
-			return ImportClansResult{}, err
-		}
 		go a.mgr.CoordinateClanPoolNow()
 		a.bumpAndEmitNow()
 	}
@@ -349,19 +381,18 @@ func (a *App) ResetClans(ids []string) error {
 	}); err != nil {
 		return err
 	}
-	accs := a.store.GetAccounts()
-	accDirty := false
-	for i := range accs {
-		if accs[i].AssignedClanKey != "" && (all || want[accs[i].AssignedClanKey]) {
-			accs[i].AssignedClanKey = ""
-			accs[i].AssignedClanName = ""
-			accs[i].AssignedClanID = 0
-			accDirty = true
+	_ = a.store.MutateAccounts(func(accs []model.Account) ([]model.Account, bool) {
+		accDirty := false
+		for i := range accs {
+			if accs[i].AssignedClanKey != "" && (all || want[accs[i].AssignedClanKey]) {
+				accs[i].AssignedClanKey = ""
+				accs[i].AssignedClanName = ""
+				accs[i].AssignedClanID = 0
+				accDirty = true
+			}
 		}
-	}
-	if accDirty {
-		_ = a.store.SaveAccounts(accs)
-	}
+		return accs, accDirty
+	})
 	a.mgr.SyncClanPipelineToConnectedClones()
 	a.bumpAndEmitNow()
 	return nil
@@ -403,7 +434,7 @@ func (a *App) AutoReplenishClanClones(req AutoReplenishClanRequest) (AutoRepleni
 		}
 	}
 	for _, acc := range accs {
-		if acc.AccountRole == "clan_leader" || acc.Done || acc.AssignedClanKey != "" {
+		if acc.AccountRole == "clan_leader" || acc.AccountRole == "gold_mule" || acc.Done || acc.AssignedClanKey != "" {
 			continue
 		}
 		if needBySv[acc.ServerID] > 0 {
@@ -418,6 +449,19 @@ func (a *App) AutoReplenishClanClones(req AutoReplenishClanRequest) (AutoRepleni
 	startMode := strings.TrimSpace(req.StartMode)
 	if startMode == "" {
 		startMode = "headless"
+	}
+
+	hasMissing := false
+	for _, missing := range needBySv {
+		if missing > 0 {
+			hasMissing = true
+			break
+		}
+	}
+	// Bật Dây Chuyền Bang TRƯỚC khi mở slot mới để launchSpec đọc đúng clan_join_mode="pipeline_wait"!
+	if hasMissing && !cfg.Enabled {
+		cfg.Enabled = true
+		_ = a.store.SaveClanConfig(cfg)
 	}
 
 	bySv := make(map[string]int)
@@ -444,9 +488,8 @@ func (a *App) AutoReplenishClanClones(req AutoReplenishClanRequest) (AutoRepleni
 		total += res.Created
 	}
 
-	if total > 0 && !cfg.Enabled {
-		cfg.Enabled = true
-		_ = a.store.SaveClanConfig(cfg)
+	if total > 0 {
+		a.mgr.SyncClanPipelineToConnectedClones()
 	}
 	msg := fmt.Sprintf("Đã tự sinh %d acc User (NV #12) để bơm đủ các Bang", total)
 	if total == 0 {

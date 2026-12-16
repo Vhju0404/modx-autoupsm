@@ -37,6 +37,11 @@ namespace Mod.UpSm
         private long giftcodeStartMs;
         private long giftcodeSubmittedMs;
         private int giftcodeTries;
+        private long capsuleOpenStartMs;
+        private int capsuleOpenTries;
+        private long capsuleLastUseMs;
+        private readonly HashSet<int> capsuleBlockedTids = new HashSet<int>();
+        public HashSet<int> CapsuleBlockedTids => capsuleBlockedTids;
 
         private long lastActionMs;
         private long lastNpcOpenMs;
@@ -68,17 +73,15 @@ namespace Mod.UpSm
             int taskMapId = GameScr.getTaskMapId();
             sbyte taskNpcId = GameScr.getTaskNpcId();
             bool isReport = taskNpcId >= 0
-                || subFold.Contains("xinphep", StringComparison.Ordinal)
-                || subFold.Contains("baocao", StringComparison.Ordinal)
-                || subFold.Contains("noichuyen", StringComparison.Ordinal);
-            bool isClanStep = !isReport && (subFold.Contains("banghoi", StringComparison.Ordinal) || subFold.Contains("gianhapbang", StringComparison.Ordinal));
+                || UpSmI18n.ContainsAny(subFold, "xinphep", "baocao", "noichuyen", "report", "talk", "askpermission", "mengobrol", "lapor", "bicara");
+            bool isClanStep = !isReport && UpSmI18n.IsClanQuestText(subFold, "");
             if (isClanStep && me.clan == null)
                 return false;
             long reqPow = UpSmQuestCatalog.ExtractPowerRequirement(subLow);
             if ((reqPow > 0 && me.cPower < reqPow) || (taskMapId == -3 && reqPow <= 0))
                 return false;
-            bool isBossBattle = (taskMapId == 46 || subFold.Contains("thanmeo", StringComparison.Ordinal) || subFold.Contains("karin", StringComparison.Ordinal) || subFold.Contains("pay", StringComparison.Ordinal))
-                && (subFold.Contains("thachdau", StringComparison.Ordinal) || subFold.Contains("tapluyen", StringComparison.Ordinal) || subFold.Contains("danhbai", StringComparison.Ordinal) || subFold.Contains("tieudiet", StringComparison.Ordinal));
+            bool isBossBattle = (taskMapId == 46 || UpSmI18n.ContainsAny(subFold, "thanmeo", "karin", "korin", "pay", "taopaipai"))
+                && UpSmI18n.ContainsAny(subFold, "thachdau", "tapluyen", "danhbai", "tieudiet", "challenge", "practice", "defeat", "kill", "train", "tantang", "latihan", "kalahkan", "habisi");
             if (isBossBattle && me.cPower < 95000L && curTask >= 8) return false;
             return true;
         }
@@ -102,6 +105,7 @@ namespace Mod.UpSm
             WasFightingQuestBoss = false; HoldArmorOffForPayPay = false;
             needReequipArmorAtKarin = false; payPayReequipLogged = false; payPayRemovedArmorId = -1;
             payPaySeenAtMs = 0; clanJoinAttempts = 0;
+            capsuleOpenStartMs = 0; capsuleOpenTries = 0; capsuleLastUseMs = 0; capsuleBlockedTids.Clear();
             lastStepSig = ""; stepEnteredAtMs = 0;
         }
 
@@ -155,6 +159,7 @@ namespace Mod.UpSm
             giftcodeStartMs = 0;
             giftcodeSubmittedMs = 0;
             giftcodeTries = 0;
+            capsuleOpenStartMs = 0; capsuleOpenTries = 0; capsuleLastUseMs = 0; capsuleBlockedTids.Clear();
             logEvent?.Invoke($"Kích hoạt về nhà nhập mã tân thủ ({StarterGiftcode})");
         }
 
@@ -193,8 +198,8 @@ namespace Mod.UpSm
             bool inHome = me != null && TileMap.mapID == me.cgender + 21;
             if (giftcodeSubmittedMs <= 0 && !inHome) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("maqua") || f.Contains("giftcode") || f.Contains("danhanqua") || f.Contains("hethan")
-                || (giftcodeSubmittedMs > 0 && (f.Contains("nhanduoc") || f.Contains("vuanhan"))))
+            if (UpSmI18n.ContainsAny(f, "maqua", "giftcode", "danhanqua", "hethan", "expired", "alreadyused", "alreadyreceived", "invalid", "kode", "kadaluarsa", "sudahdigunakan", "tidakvalid")
+                || (giftcodeSubmittedMs > 0 && UpSmI18n.IsReceivedGiftText(f)))
             {
                 giftcodeDone = true;
                 pendingGiftcode = null;
@@ -300,8 +305,8 @@ namespace Mod.UpSm
             int taskMapId = GameScr.getTaskMapId();
             sbyte taskNpcId = GameScr.getTaskNpcId();
 
-            bool isReport = taskNpcId >= 0 || subFold.Contains("xinphep") || subFold.Contains("baocao") || subFold.Contains("noichuyen");
-            bool isClanStep = !isReport && (subFold.Contains("banghoi") || subFold.Contains("gianhapbang"));
+            bool isReport = taskNpcId >= 0 || UpSmI18n.ContainsAny(subFold, "xinphep", "baocao", "noichuyen", "report", "talk", "askpermission", "mengobrol", "lapor", "bicara");
+            bool isClanStep = !isReport && UpSmI18n.IsClanQuestText(subFold, "");
             if (isClanStep || (prof.MilestoneMode == "moc_2_clan" && t.taskId > 12 && prof.AutoJoinClan && !string.IsNullOrEmpty(prof.TargetClanName) && me.clan == null))
             {
                 if (me.clan != null)
@@ -325,7 +330,7 @@ namespace Mod.UpSm
             long reqPow = UpSmQuestCatalog.ExtractPowerRequirement(subLow);
             if ((reqPow > 0 && me.cPower < reqPow) || (taskMapId == -3 && reqPow <= 0)) return false;
 
-            if (taskNpcId < 0 && subFold.Contains("ketban"))
+            if (taskNpcId < 0 && UpSmI18n.ContainsAny(subFold, "ketban", "makefriend", "addfriend", "friend", "berteman", "teman"))
             {
                 RunMakeFriend(me, subFold, nowMs, setStatus, requestSwitchZone);
                 return true;
@@ -348,8 +353,8 @@ namespace Mod.UpSm
                 return true;
             }
 
-            bool isBossBattle = (taskMapId == 46 || subFold.Contains("thanmeo") || subFold.Contains("karin") || subFold.Contains("pay"))
-                && (subFold.Contains("thachdau") || subFold.Contains("tapluyen") || subFold.Contains("danhbai") || subFold.Contains("tieudiet"));
+            bool isBossBattle = (taskMapId == 46 || UpSmI18n.ContainsAny(subFold, "thanmeo", "karin", "korin", "pay", "taopaipai"))
+                && UpSmI18n.ContainsAny(subFold, "thachdau", "tapluyen", "danhbai", "tieudiet", "challenge", "practice", "defeat", "kill", "train", "tantang", "latihan", "kalahkan", "habisi");
             if (isBossBattle && me.cPower < 95000L && t.taskId >= 8) { surv.SetBossPowerGate(140000L); return false; }
 
             int dstMap = UpSmQuestCatalog.ResolveEffectiveMapId(me, t, taskMapId, taskNpcId, subLow, subFold, nowMs, stepEnteredAtMs, surv);
@@ -357,7 +362,7 @@ namespace Mod.UpSm
 
             if (TileMap.mapID != dstMap)
             {
-                if ((TileMap.mapID == 46 || TileMap.mapID == 1) && dstMap == 47 && (subFold.Contains("pay") || (t.taskId >= 8 && t.taskId <= 11 && !subFold.Contains("thanmeo"))))
+                if ((TileMap.mapID == 46 || TileMap.mapID == 1) && dstMap == 47 && (UpSmI18n.ContainsAny(subFold, "pay", "taopaipai") || (t.taskId >= 8 && t.taskId <= 11 && !UpSmI18n.ContainsAny(subFold, "thanmeo", "karin", "korin"))))
                     if (TryUnequipArmorAtKarin(me, nowMs, setStatus, logEvent)) return true;
                 NavigateTo(dstMap, setStatus, $"Đi map {dstMap} làm NV");
                 return true;
@@ -413,7 +418,7 @@ namespace Mod.UpSm
         private void ConfigureMobFilter(Task t, int dstMap, string subLow, string subFold)
         {
             ClearMobFilter();
-            string kw = UpSmQuestCatalog.ExtractMobKeyword(subLow);
+            string kw = UpSmI18n.ExtractMobKeyword(subLow, t?.taskId ?? 0);
             if (kw.Length > 0)
             {
                 PreferredMobKeyword = kw;
@@ -421,7 +426,7 @@ namespace Mod.UpSm
                 PreferredMobTemplateIds = UpSmQuestCatalog.GetMobTemplateIds(kw);
                 return;
             }
-            if (subFold.Contains("7sao") || subFold.Contains("ngocrong") || (t.taskId == 8 && t.index == 1))
+            if (UpSmI18n.ContainsAny(subFold, "7sao", "ngocrong", "7star", "dragonball", "bintang7", "bolanaga") || (t.taskId == 8 && t.index == 1))
             {
                 PreferredMobTemplateIds = new[] { 10, 11, 12 };
                 PreferredMobKeyword = dstMap == 12 ? "phi long mẹ" : (dstMap == 18 ? "quỷ bay mẹ" : "thằn lằn mẹ");
@@ -464,12 +469,30 @@ namespace Mod.UpSm
 
         private bool RunGiftcodeStep(Char me, UpSmProfile prof, long nowMs, bool forceManual, Action<string, string> setStatus, Action<string> logEvent)
         {
-            if (UpSmPotentialAndGear.FindGiftCapsuleInBag(me) != null && GameOps.FreeBagSlots() >= 1)
+            Item cap = GameOps.FreeBagSlots() >= 1 ? UpSmPotentialAndGear.FindGiftCapsuleInBag(me, capsuleBlockedTids) : null;
+            if (cap != null)
             {
-                UpSmPotentialAndGear.TickAutoEquip(me, prof, nowMs, HoldArmorOffForPayPay, 0, logEvent, forceStarter: true);
-                setStatus?.Invoke("QUEST", "Đang mở Cap thời trang lấy Cải trang...");
-                return true;
+                if (capsuleOpenStartMs == 0) capsuleOpenStartMs = nowMs;
+                if (capsuleOpenTries >= 5 || nowMs - capsuleOpenStartMs >= 10_000L)
+                {
+                    capsuleBlockedTids.Add(cap.template.id);
+                    capsuleOpenStartMs = 0; capsuleOpenTries = 0;
+                    logEvent?.Invoke($"Bỏ qua [{cap.template.id}] {cap.template.name} sau 5 lần mở không mất — tiếp tục làm NV");
+                }
+                else
+                {
+                    if (GameCanvas.panel != null && GameCanvas.panel.isShow) GameCanvas.panel.hideNow();
+                    if ((capsuleLastUseMs == 0 || nowMs - capsuleLastUseMs >= 1500L) && ActionGate.TryPass(ActionChannel.Item, nowMs))
+                    {
+                        capsuleLastUseMs = nowMs; capsuleOpenTries++;
+                        logEvent?.Invoke($"Tự mở [{cap.template.id}] {cap.template.name} lấy Cải trang (lần {capsuleOpenTries}/5)");
+                        Service.gI().useItem(0, 1, (sbyte)cap.indexUI, -1);
+                    }
+                    setStatus?.Invoke("QUEST", "Đang mở Cap thời trang lấy Cải trang...");
+                    return true;
+                }
             }
+            else { capsuleOpenStartMs = 0; capsuleOpenTries = 0; }
             if (giftcodeSubmittedMs > 0 && nowMs - giftcodeSubmittedMs < 3500L)
             {
                 UpSmPotentialAndGear.TickAutoEquip(me, prof, nowMs, HoldArmorOffForPayPay, 0, logEvent, forceStarter: true);
@@ -496,14 +519,14 @@ namespace Mod.UpSm
             {
                 if (nowMs - lastMenuClickMs < 650L) return true;
                 if (UpSmQuestCatalog.IsPromoMenu(GameCanvas.menu.menuItems))
-                { if (GameOps.SelectMenuContains("tuchoi", "khong", "dong", "boqua")) { lastMenuClickMs = nowMs; lastNpcOpenMs = nowMs + 800L; } return true; }
-                int giftIdx = GameOps.FindMenuIndexContains("nhanqua", "nhapmatanthu", "matanthu", "gift", "code", "maqua", "quatang", "nhapma", "tanthu");
+                { if (GameOps.SelectMenuContains("tuchoi", "khong", "dong", "boqua", "no", "close", "cancel", "decline", "tidak", "tutup", "batal")) { lastMenuClickMs = nowMs; lastNpcOpenMs = nowMs + 800L; } return true; }
+                int giftIdx = GameOps.FindMenuIndexContains("nhanqua", "nhapmatanthu", "matanthu", "gift", "code", "maqua", "quatang", "nhapma", "tanthu", "hadiah", "kode", "redeem");
                 if (giftIdx >= 0)
                 { if (GameOps.SelectMenuIndex(giftIdx)) { lastMenuClickMs = nowMs; pendingGiftcode = StarterGiftcode; lastNpcOpenMs = nowMs + 3000L; } return true; }
-                if (GameCanvas.menu.menuItems.size() == 1 && GameOps.SelectMenuContains("ok", "dong")) { lastMenuClickMs = nowMs; return true; }
-                int subIdx = giftcodeTries < 3 ? GameOps.FindMenuIndexContains("noichuyen", "chucnang", "sukien", "khac") : -1;
+                if (GameCanvas.menu.menuItems.size() == 1 && GameOps.SelectMenuContains("ok", "dong", "close", "tutup")) { lastMenuClickMs = nowMs; return true; }
+                int subIdx = giftcodeTries < 3 ? GameOps.FindMenuIndexContains("noichuyen", "chucnang", "sukien", "khac", "chat", "talk", "event", "other", "mengobrol", "bicara", "acara", "lainnya") : -1;
                 if (subIdx >= 0) { if (GameOps.SelectMenuIndex(subIdx)) { lastMenuClickMs = nowMs; giftcodeTries++; } return true; }
-                if (GameOps.SelectMenuContains("tuchoi", "dong", "khong")) { lastMenuClickMs = nowMs; lastNpcOpenMs = nowMs + 800L; giftcodeTries++; return true; }
+                if (GameOps.SelectMenuContains("tuchoi", "dong", "khong", "no", "close", "cancel", "tidak", "tutup", "batal")) { lastMenuClickMs = nowMs; lastNpcOpenMs = nowMs + 800L; giftcodeTries++; return true; }
                 GameOps.CloseMenu(); lastMenuClickMs = nowMs; giftcodeTries += 2;
                 if (giftcodeTries >= 5) giftcodeDone = true;
                 return true;
@@ -554,7 +577,7 @@ namespace Mod.UpSm
         private void RunExploreAtMap(Char me, string subFold, long nowMs, Action<string, string> setStatus)
         {
             if (TileMap.mapID == 46 && nowMs - stepEnteredAtMs >= 1200L) { InteractNpc(me, 18, nowMs, setStatus); return; }
-            if ((TileMap.mapID == 42 || TileMap.mapID == 43 || TileMap.mapID == 44) && (subFold.Contains("saobang") || subFold.Contains("duabe") || GetCurrentTaskId(me) == 3))
+            if ((TileMap.mapID == 42 || TileMap.mapID == 43 || TileMap.mapID == 44) && (UpSmI18n.ContainsAny(subFold, "saobang", "duabe", "meteor", "star", "child", "baby", "bintangjatuh", "bocah", "bayi") || GetCurrentTaskId(me) == 3))
             {
                 int leftX = System.Math.Min(120, System.Math.Max(48, TileMap.pxw / 6));
                 int rightX = System.Math.Max(leftX + 120, TileMap.pxw - 110);

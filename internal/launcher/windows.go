@@ -103,6 +103,7 @@ type LaunchSpec struct {
 	DisplayAlias  string
 	TitlePrefix   string
 	ClanJoinMode  string
+	LaunchSeq     uint64
 	OnWindowReady func(pid int, hwnd uintptr)
 }
 
@@ -231,8 +232,10 @@ func BuildLaunchPayload(spec LaunchSpec, profilePath, winTitle string) ([]byte, 
 		fps = 12
 	}
 	spd := spec.Profile.GameSpeed
-	if spd < 1.0 || spd > 4.0 {
+	if spd < 1.0 {
 		spd = 2.0
+	} else if spd > 4.0 {
+		spd = 4.0
 	}
 
 	payload := map[string]interface{}{
@@ -323,11 +326,15 @@ func StartGame(spec LaunchSpec) (LaunchResult, error) {
 
 	winW := spec.WindowWidth
 	winH := spec.WindowHeight
-	if winW < 240 {
+	if winW <= 0 {
 		winW = 380
+	} else if winW < 160 {
+		winW = 160
 	}
-	if winH < 160 {
+	if winH <= 0 {
 		winH = 240
+	} else if winH < 120 {
+		winH = 120
 	}
 
 	args := []string{

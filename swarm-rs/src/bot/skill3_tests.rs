@@ -229,16 +229,29 @@ fn namek_team_heal_prioritizes_revive_aoe_cluster_and_pk_flag_safety() {
     });
     let mut eng = Skill3Engine::default();
     let mut pkts = Vec::new();
-    // Tick 1: move closer to AllyDead
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_000, &mut pkts).is_some());
-    assert!(pkts.iter().any(|p| p.cmd == -7), "must move within dx/dy before healing ally");
+    // Tick 1..N: move closer to AllyDead via bounded hops (never raw uncapped teleport > 96px)
+    let mut now = 10_000i64;
+    let mut moved_any = false;
+    let mut armed = false;
+    for _ in 0..8 {
+        pkts.clear();
+        let prev_x = nm.cx;
+        assert!(eng.tick_support(&mut nm, &prof, &world, false, false, now, &mut pkts).is_some());
+        assert!((nm.cx - prev_x).abs() <= 96, "namek ally approach must use bounded hops, jumped {}", (nm.cx - prev_x).abs());
+        if pkts.iter().any(|p| p.cmd == -7) {
+            moved_any = true;
+        }
+        if pkts.iter().any(|p| p.cmd == 34 && p.data == vec![0, 7]) {
+            armed = true;
+            break;
+        }
+        now += 250;
+    }
+    assert!(moved_any, "must move within dx/dy before healing ally");
+    assert!(armed, "must arm select_skill(7) after reaching ally range");
     pkts.clear();
-    // Tick 2: arm select_skill(7)
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_200, &mut pkts).is_some());
-    assert!(pkts.iter().any(|p| p.cmd == 34 && p.data == vec![0, 7]));
-    pkts.clear();
-    // Tick 3: after 500ms arm delay -> fire exact 4-byte cmd -60 targeting AllyDead (208)!
-    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, 10_800, &mut pkts).is_some());
+    // After 500ms arm delay -> fire exact 4-byte cmd -60 targeting AllyDead (208)!
+    assert!(eng.tick_support(&mut nm, &prof, &world, false, false, now + 600, &mut pkts).is_some());
     let hpkt = pkts.iter().find(|p| p.cmd == -60).expect("must send cmd -60 ally revive");
     assert_eq!(hpkt.data, 208i32.to_be_bytes().to_vec());
 

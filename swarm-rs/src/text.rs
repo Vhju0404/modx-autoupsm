@@ -104,20 +104,35 @@ pub fn extract_first_number(s: &str) -> Option<i32> {
     if found { Some(val) } else { None }
 }
 
-/// Mirror `SessionGuard.ClassifyMaintenanceNotice`.
+/// Mirror `SessionGuard.ClassifyMaintenanceNotice` (VN + EN + ID).
 pub fn classify_maintenance(raw: &str) -> MaintenanceKind {
     let f = fold_vi(raw);
-    if !f.contains("baotri") && !f.contains("maintenance") {
+    if !f.contains("baotri") && !f.contains("maintenance") && !f.contains("perbaikan") {
         return MaintenanceKind::None;
     }
-    if f.contains("dangbaotri") || f.contains("capnhat") || f.contains("dadong") || f.contains("tamngung") {
+    if f.contains("dangbaotri")
+        || f.contains("capnhat")
+        || f.contains("dadong")
+        || f.contains("tamngung")
+        || f.contains("undermaintenance")
+        || f.contains("serverisupdating")
+        || f.contains("sedangperbaikan")
+        || f.contains("sedangmaintenance")
+    {
         return MaintenanceKind::Active;
     }
-    if f.contains("sebaotri") || f.contains("baotrisau") || f.contains("sapbaotri") {
-        if f.contains("gio") {
+    if f.contains("sebaotri")
+        || f.contains("baotrisau")
+        || f.contains("sapbaotri")
+        || f.contains("willmaintain")
+        || f.contains("maintenancein")
+        || f.contains("akanperbaikan")
+        || f.contains("akanmaintenance")
+    {
+        if f.contains("gio") || f.contains("hour") || f.contains("jam") {
             return MaintenanceKind::AdvanceWarning;
         }
-        if f.contains("phut") {
+        if f.contains("phut") || f.contains("min") || f.contains("menit") {
             if let Some(mins) = extract_first_number(&f) {
                 return if mins > 1 {
                     MaintenanceKind::AdvanceWarning
@@ -126,14 +141,14 @@ pub fn classify_maintenance(raw: &str) -> MaintenanceKind {
                 };
             }
         }
-        if f.contains("giay") {
+        if f.contains("giay") || f.contains("sec") || f.contains("detik") {
             return MaintenanceKind::Imminent;
         }
     }
     MaintenanceKind::Active
 }
 
-/// Mirror `UpSmCreateChar.ClassifyCreateCharDialog`.
+/// Mirror `UpSmCreateChar.ClassifyCreateCharDialog` (VN + EN + ID).
 pub fn classify_create_char_dialog(raw: &str) -> CreateCharDialogAction {
     let f = fold_vi(raw);
     if f.is_empty() {
@@ -149,6 +164,19 @@ pub fn classify_create_char_dialog(raw: &str) -> CreateCharDialogAction {
         || f.contains("khongchinhxac")
         || f.contains("bikhoa")
         || f.contains("vinhvien")
+        || f.contains("wrongpassword")
+        || f.contains("wrongaccount")
+        || f.contains("incorrect")
+        || f.contains("invalidaccount")
+        || f.contains("invalidpassword")
+        || f.contains("accountlocked")
+        || f.contains("accountbanned")
+        || f.contains("banned")
+        || f.contains("akunsalah")
+        || f.contains("katasandisalah")
+        || f.contains("passwordsalah")
+        || f.contains("terkunci")
+        || f.contains("diblokir")
     {
         return CreateCharDialogAction::FatalAuth;
     }
@@ -156,27 +184,47 @@ pub fn classify_create_char_dialog(raw: &str) -> CreateCharDialogAction {
         || f.contains("nhanvatnaydatontai9")
         || f.contains("datontai6")
         || f.contains("datontai9")
+        || f.contains("alreadyexists6")
+        || f.contains("alreadyexists9")
+        || f.contains("sudahada6")
+        || f.contains("sudahada9")
+        || ((f.contains("alreadyexists") || f.contains("alreadyexist") || f.contains("sudahada") || f.contains("datontai"))
+            && (f.ends_with('6') || f.ends_with('9')))
     {
         return CreateCharDialogAction::IpLimitReopen;
     }
     if f.contains("daconhanvat")
         || f.contains("nhanvatnaydatontai")
         || f.contains("datontai2")
+        || f.contains("alreadyexists2")
+        || f.contains("alreadyexist2")
+        || f.contains("sudahada2")
+        || f.contains("alreadyhaveacharacter")
+        || f.contains("alreadyhasacharacter")
+        || f.contains("characteralreadyexists")
+        || f.contains("sudahmemilikikarakter")
+        || f.contains("sudahpunyakarakter")
+        || f.contains("karakterinisudahada")
         || f.contains("dongbo")
         || f.contains("matketnoi")
         || f.contains("xincho")
+        || f.contains("pleasewait")
+        || f.contains("silakantunggu")
+        || f.contains("tunggu")
+        || f.contains("disconnect")
     {
         return CreateCharDialogAction::DataSyncReopen;
     }
     CreateCharDialogAction::RetryName
 }
 
-/// True when TeaMobi blocks a Guest (-101 `User...`) account from changing maps at >= 1.5M SM:
-/// `"Hãy vào menu chọn đăng ký để bảo vệ tài khoản"`.
+/// True when TeaMobi blocks a Guest (-101 `User...`) account from changing maps at >= 1.5M SM (VN + EN + ID).
 pub fn is_guest_protect_wall_notice(text: &str) -> bool {
     let f = fold_vi(text);
     f.contains("dangkydebaovetaikhoan")
         || (f.contains("dangky") && f.contains("baovetaikhoan"))
+        || (f.contains("register") && f.contains("protect") && f.contains("account"))
+        || (f.contains("daftar") && f.contains("melindungi") && f.contains("akun"))
 }
 
 /// Generate clean `[a-z0-9]` 7-9 char name starting with letter, avoiding blocked tokens.
@@ -230,6 +278,12 @@ mod tests {
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (6)"), CreateCharDialogAction::IpLimitReopen);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (9)"), CreateCharDialogAction::IpLimitReopen);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (2)"), CreateCharDialogAction::DataSyncReopen);
+        assert_eq!(classify_create_char_dialog("This character already exists (6)"), CreateCharDialogAction::IpLimitReopen);
+        assert_eq!(classify_create_char_dialog("This character already exists (9)"), CreateCharDialogAction::IpLimitReopen);
+        assert_eq!(classify_create_char_dialog("This character already exists (2)"), CreateCharDialogAction::DataSyncReopen);
+        assert_eq!(classify_create_char_dialog("Karakter ini sudah ada (6)"), CreateCharDialogAction::IpLimitReopen);
+        assert_eq!(classify_create_char_dialog("Karakter ini sudah ada (9)"), CreateCharDialogAction::IpLimitReopen);
+        assert_eq!(classify_create_char_dialog("Karakter ini sudah ada (2)"), CreateCharDialogAction::DataSyncReopen);
         assert_eq!(classify_create_char_dialog("Tên nhân vật đã tồn tại"), CreateCharDialogAction::RetryName);
     }
 }

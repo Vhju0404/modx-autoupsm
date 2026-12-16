@@ -465,7 +465,7 @@ func runNativeDashboardThread() {
 			return 0
 		case wmNotify:
 			if lParam != 0 {
-				hdr := (*nmHdr)(unsafe.Pointer(lParam))
+				hdr := (*nmHdr)(*(*unsafe.Pointer)(unsafe.Pointer(&lParam)))
 				if hdr.hwndFrom == lvHwnd && hdr.code == nmDblClk && nativeDashCfg.OnPeekOrFocus != nil {
 					ids := getSelectedOrAllIDs(false)
 					if len(ids) > 0 {

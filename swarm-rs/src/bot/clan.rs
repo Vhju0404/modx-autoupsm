@@ -54,7 +54,10 @@ impl ClanCoordinator {
 
     pub fn promote_to_auto_leader(&mut self) {
         self.is_clan_leader = true;
+        self.assigned_clan_id = 0;
+        self.assigned_clan_name.clear();
         self.clan_join_mode.clear();
+        self.leader_world_entered_ms = 0;
         self.leader_info_sent = false;
         self.leader_last_info_ms = 0;
         self.leader_err_sent = false;
@@ -64,6 +67,8 @@ impl ClanCoordinator {
         self.is_clan_leader = false;
         self.leader_accept_all = false;
         self.leader_allowed_chars.clear();
+        self.leader_accepted_until_ms.clear();
+        self.leader_logged_msg_ids.clear();
     }
 
     pub fn is_clone_pipeline_active(&self) -> bool {
@@ -155,22 +160,32 @@ impl ClanCoordinator {
         }
         let f = fold_vi(text);
         if self.clone_req_sent
-            && (f.contains("banghoidaday")
-                || f.contains("bangday")
-                || f.contains("thanhvienday")
-                || f.contains("daduthanhvien")
-                || f.contains("banghoidadu")
-                || f.contains("sothanhvientoida"))
+            && [
+                "banghoidaday", "bangday", "thanhvienday", "daduthanhvien", "banghoidadu", "sothanhvientoida",
+                "clanfull", "clanisful", "maxmember", "fullmember", "clanpenuh", "klanpenuh", "anggotapenuh",
+            ]
+            .iter()
+            .any(|k| f.contains(k))
         {
             self.clone_feedback_full = true;
         } else if self.clone_req_sent
-            && (f.contains("daguiyeucau")
-                || f.contains("daxinvao")
-                || f.contains("chobangchu")
-                || f.contains("xinvaobang"))
+            && [
+                "daguiyeucau", "daxinvao", "chobangchu", "xinvaobang",
+                "requestsent", "sentrequest", "waitingleader", "permintaanterkirim", "menungguketua",
+            ]
+            .iter()
+            .any(|k| f.contains(k))
         {
             self.clone_feedback_sent = true;
-        } else if searching && (f.contains("khongtimthaybang") || f.contains("bangkhongtontai")) {
+        } else if searching
+            && [
+                "khongtimthaybang", "bangkhongtontai",
+                "cannotfindclan", "clannotfound", "clandoesnotexist",
+                "tidakbisamenemukanclan", "clantidakditemukan", "klantidakditemukan",
+            ]
+            .iter()
+            .any(|k| f.contains(k))
+        {
             self.clone_search_attempts = 99;
         }
     }

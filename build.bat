@@ -40,9 +40,15 @@ if errorlevel 1 (
     exit /b 1
 )
 copy /Y "target\release\nro-swarm.exe" "..\game\nro-swarm.exe" >nul
+if errorlevel 1 (
+    echo [ERROR] Khong the ghi de game\nro-swarm.exe — hay dong ModX_HTeam_AutoUpSM.exe / nro-swarm.exe dang chay!
+    popd
+    exit /b 1
+)
 popd
 
 echo === [3/5] Chay Unit + Cross-Process E2E Test Golang (%GO_BIN%) ===
+del /f /q rsrc_windows_*.syso >nul 2>&1
 "%GO_BIN%" test -count=1 ./...
 if errorlevel 1 exit /b 1
 
@@ -53,7 +59,10 @@ if not exist "%WINRES_BIN%" set WINRES_BIN=go-winres
 if errorlevel 1 exit /b 1
 
 echo === [5/5] Build ModX_HTeam_AutoUpSM.exe (trimpath + Go 1.20.14 - Win Server 2012 R2 den Win 11) ===
+set CGO_ENABLED=0
 "%GO_BIN%" build -trimpath -ldflags "-w -s -H windowsgui" -o ModX_HTeam_AutoUpSM.exe .
-if errorlevel 1 exit /b 1
+set "GOBUILDRC=%ERRORLEVEL%"
+del /f /q rsrc_windows_*.syso >nul 2>&1
+if not "%GOBUILDRC%"=="0" exit /b %GOBUILDRC%
 
 echo === HOAN TAT! Mo ModX_HTeam_AutoUpSM.exe de su dung ===

@@ -13,68 +13,137 @@ pub struct MobEntry {
 }
 
 pub const MOBS: &[MobEntry] = &[
+    // VN + EN + ID mob names (verified from live sv7/u1/naga UPDATE_MAP dumps)
     MobEntry { name_fold: "khunglongme", map_id: 2, template_id: 4 },
+    MobEntry { name_fold: "indukdinosaurus", map_id: 2, template_id: 4 },
+    MobEntry { name_fold: "mdinosaur", map_id: 2, template_id: 4 },
     MobEntry { name_fold: "lonloime", map_id: 9, template_id: 5 },
+    MobEntry { name_fold: "indukbabiliar", map_id: 9, template_id: 5 },
+    MobEntry { name_fold: "mwildboar", map_id: 9, template_id: 5 },
     MobEntry { name_fold: "quydatme", map_id: 16, template_id: 6 },
+    MobEntry { name_fold: "indukdirtdevil", map_id: 16, template_id: 6 },
+    MobEntry { name_fold: "mgroundevil", map_id: 16, template_id: 6 },
     MobEntry { name_fold: "khunglong", map_id: 1, template_id: 1 },
+    MobEntry { name_fold: "dinosaurus", map_id: 1, template_id: 1 },
+    MobEntry { name_fold: "dinosaur", map_id: 1, template_id: 1 },
     MobEntry { name_fold: "lonloi", map_id: 8, template_id: 2 },
+    MobEntry { name_fold: "wildboar", map_id: 8, template_id: 2 },
+    MobEntry { name_fold: "babiliar", map_id: 8, template_id: 2 },
     MobEntry { name_fold: "quydat", map_id: 15, template_id: 3 },
+    MobEntry { name_fold: "groundevil", map_id: 15, template_id: 3 },
+    MobEntry { name_fold: "dirtdevil", map_id: 15, template_id: 3 },
     MobEntry { name_fold: "thanlanme", map_id: 4, template_id: 10 },
+    MobEntry { name_fold: "indukpterosaurs", map_id: 4, template_id: 10 },
+    MobEntry { name_fold: "mpterosaurs", map_id: 4, template_id: 10 },
     MobEntry { name_fold: "philongme", map_id: 12, template_id: 11 },
+    MobEntry { name_fold: "induknagaterbang", map_id: 12, template_id: 11 },
+    MobEntry { name_fold: "mflyingdragon", map_id: 12, template_id: 11 },
     MobEntry { name_fold: "quybayme", map_id: 18, template_id: 12 },
+    MobEntry { name_fold: "indukiblisterbang", map_id: 18, template_id: 12 },
+    MobEntry { name_fold: "mflyingdevil", map_id: 18, template_id: 12 },
     MobEntry { name_fold: "thanlanbay", map_id: 3, template_id: 7 },
+    MobEntry { name_fold: "pterosaurs", map_id: 3, template_id: 7 },
     MobEntry { name_fold: "philong", map_id: 11, template_id: 8 },
+    MobEntry { name_fold: "flyingdragon", map_id: 11, template_id: 8 },
+    MobEntry { name_fold: "nagaterbang", map_id: 11, template_id: 8 },
     MobEntry { name_fold: "quybay", map_id: 17, template_id: 9 },
+    MobEntry { name_fold: "flyingdevil", map_id: 17, template_id: 9 },
+    MobEntry { name_fold: "iblisterbang", map_id: 17, template_id: 9 },
     MobEntry { name_fold: "ocmuonhon", map_id: 29, template_id: 13 },
+    MobEntry { name_fold: "hermitcrabs", map_id: 29, template_id: 13 },
     MobEntry { name_fold: "ocsen", map_id: 33, template_id: 14 },
+    MobEntry { name_fold: "snail", map_id: 33, template_id: 14 },
+    MobEntry { name_fold: "siput", map_id: 33, template_id: 14 },
     MobEntry { name_fold: "heoxaydame", map_id: 37, template_id: 15 },
+    MobEntry { name_fold: "indukbabisaiya", map_id: 37, template_id: 15 },
+    MobEntry { name_fold: "msaiyaboar", map_id: 37, template_id: 15 },
     MobEntry { name_fold: "heorungme", map_id: 28, template_id: 19 },
+    MobEntry { name_fold: "indukbabi", map_id: 28, template_id: 19 },
+    MobEntry { name_fold: "mboar", map_id: 28, template_id: 19 },
     MobEntry { name_fold: "heoxanhme", map_id: 32, template_id: 20 },
+    MobEntry { name_fold: "indukbabihijau", map_id: 32, template_id: 20 },
+    MobEntry { name_fold: "mgreenskinboar", map_id: 32, template_id: 20 },
     MobEntry { name_fold: "alien", map_id: 36, template_id: 21 },
     MobEntry { name_fold: "heorung", map_id: 27, template_id: 16 },
     MobEntry { name_fold: "heodaxanh", map_id: 31, template_id: 17 },
+    MobEntry { name_fold: "greenskinboar", map_id: 31, template_id: 17 },
+    MobEntry { name_fold: "babihijau", map_id: 31, template_id: 17 },
     MobEntry { name_fold: "heoxayda", map_id: 35, template_id: 18 },
+    MobEntry { name_fold: "saiyaboar", map_id: 35, template_id: 18 },
+    MobEntry { name_fold: "babisaiya", map_id: 35, template_id: 18 },
     MobEntry { name_fold: "bulon", map_id: 30, template_id: 22 },
     MobEntry { name_fold: "ukulele", map_id: 34, template_id: 23 },
     MobEntry { name_fold: "quymap", map_id: 38, template_id: 24 },
+    MobEntry { name_fold: "fatdevil", map_id: 38, template_id: 24 },
+    MobEntry { name_fold: "iblisgendut", map_id: 38, template_id: 24 },
     MobEntry { name_fold: "tambourine", map_id: 6, template_id: 25 },
     MobEntry { name_fold: "drum", map_id: 10, template_id: 26 },
     MobEntry { name_fold: "akkuman", map_id: 19, template_id: 27 },
     MobEntry { name_fold: "khongtac", map_id: 29, template_id: 31 },
+    MobEntry { name_fold: "hijack", map_id: 29, template_id: 31 },
     MobEntry { name_fold: "quydauto", map_id: 33, template_id: 32 },
+    MobEntry { name_fold: "bigheaddevil", map_id: 33, template_id: 32 },
     MobEntry { name_fold: "quydianguc", map_id: 37, template_id: 33 },
+    MobEntry { name_fold: "helldevil", map_id: 37, template_id: 33 },
     MobEntry { name_fold: "nappa", map_id: 68, template_id: 39 },
     MobEntry { name_fold: "soldier", map_id: 70, template_id: 40 },
     MobEntry { name_fold: "appule", map_id: 71, template_id: 41 },
     MobEntry { name_fold: "raspberry", map_id: 71, template_id: 42 },
     MobEntry { name_fold: "thanlanxanh", map_id: 72, template_id: 43 },
+    MobEntry { name_fold: "greenlizard", map_id: 72, template_id: 43 },
     MobEntry { name_fold: "quydaunhon", map_id: 64, template_id: 44 },
+    MobEntry { name_fold: "sharpheadevil", map_id: 64, template_id: 44 },
     MobEntry { name_fold: "quydauvang", map_id: 63, template_id: 45 },
+    MobEntry { name_fold: "yellowheadevil", map_id: 63, template_id: 45 },
     MobEntry { name_fold: "quydatim", map_id: 66, template_id: 46 },
+    MobEntry { name_fold: "purpleskinevil", map_id: 66, template_id: 46 },
     MobEntry { name_fold: "quygia", map_id: 67, template_id: 47 },
+    MobEntry { name_fold: "oldevil", map_id: 67, template_id: 47 },
     MobEntry { name_fold: "casau", map_id: 73, template_id: 48 },
+    MobEntry { name_fold: "crocodiles", map_id: 73, template_id: 48 },
     MobEntry { name_fold: "doidaxanh", map_id: 67, template_id: 49 },
+    MobEntry { name_fold: "blueskinbat", map_id: 67, template_id: 49 },
     MobEntry { name_fold: "quychim", map_id: 81, template_id: 50 },
+    MobEntry { name_fold: "evilbird", map_id: 81, template_id: 50 },
     MobEntry { name_fold: "linhdautroc", map_id: 74, template_id: 51 },
+    MobEntry { name_fold: "skinheadsoldier", map_id: 74, template_id: 51 },
     MobEntry { name_fold: "linhtaidai", map_id: 76, template_id: 52 },
+    MobEntry { name_fold: "longearssoldier", map_id: 76, template_id: 52 },
     MobEntry { name_fold: "linhvutru", map_id: 77, template_id: 53 },
+    MobEntry { name_fold: "spacesoldier", map_id: 77, template_id: 53 },
     MobEntry { name_fold: "khilongden", map_id: 82, template_id: 54 },
+    MobEntry { name_fold: "blackmonkey", map_id: 82, template_id: 54 },
     MobEntry { name_fold: "khigiapsat", map_id: 83, template_id: 55 },
+    MobEntry { name_fold: "ironmonkey", map_id: 83, template_id: 55 },
     MobEntry { name_fold: "khilongdo", map_id: 79, template_id: 56 },
+    MobEntry { name_fold: "redmonkey", map_id: 79, template_id: 56 },
     MobEntry { name_fold: "khilongvang", map_id: 80, template_id: 57 },
+    MobEntry { name_fold: "yellowmonkey", map_id: 80, template_id: 57 },
     MobEntry { name_fold: "xenconcap1", map_id: 92, template_id: 58 },
+    MobEntry { name_fold: "celljrlevel1", map_id: 92, template_id: 58 },
     MobEntry { name_fold: "xenconcap2", map_id: 93, template_id: 59 },
+    MobEntry { name_fold: "celljrlevel2", map_id: 93, template_id: 59 },
     MobEntry { name_fold: "xenconcap3", map_id: 94, template_id: 60 },
+    MobEntry { name_fold: "celljrlevel3", map_id: 94, template_id: 60 },
     MobEntry { name_fold: "xenconcap4", map_id: 96, template_id: 61 },
+    MobEntry { name_fold: "celljrlevel4", map_id: 96, template_id: 61 },
     MobEntry { name_fold: "xenconcap5", map_id: 97, template_id: 62 },
+    MobEntry { name_fold: "celljrlevel5", map_id: 97, template_id: 62 },
     MobEntry { name_fold: "xenconcap6", map_id: 98, template_id: 63 },
+    MobEntry { name_fold: "celljrlevel6", map_id: 98, template_id: 63 },
     MobEntry { name_fold: "xenconcap7", map_id: 99, template_id: 64 },
+    MobEntry { name_fold: "celljrlevel7", map_id: 99, template_id: 64 },
     MobEntry { name_fold: "xenconcap8", map_id: 100, template_id: 65 },
+    MobEntry { name_fold: "celljrlevel8", map_id: 100, template_id: 65 },
     MobEntry { name_fold: "taitim", map_id: 106, template_id: 66 },
+    MobEntry { name_fold: "purpleear", map_id: 106, template_id: 66 },
     MobEntry { name_fold: "abo", map_id: 107, template_id: 67 },
     MobEntry { name_fold: "kado", map_id: 109, template_id: 68 },
     MobEntry { name_fold: "daxanh", map_id: 110, template_id: 69 },
+    MobEntry { name_fold: "greenskin", map_id: 110, template_id: 69 },
     MobEntry { name_fold: "mocnhan", map_id: 14, template_id: 0 },
+    MobEntry { name_fold: "woodendummy", map_id: 14, template_id: 0 },
+    MobEntry { name_fold: "bonekakayu", map_id: 14, template_id: 0 },
 ];
 
 /// Minimum main quest ID required to enter `map_id` (mirrors `UpSmDailyDb.MinTaskForMap` 1-to-1).
@@ -136,14 +205,14 @@ pub fn is_daily_quest_message(folded: &str) -> bool {
     {
         return false;
     }
-    folded.contains("thoigiannhannhiemvu")
-        || folded.contains("nhiemvucapdo")
-        || folded.contains("nhiemvuhangngay")
-        || folded.contains("diadiem")
-        || folded.contains("antrom")
-        || folded.contains("hanguoi")
-        || folded.contains("nguoichoi")
-        || folded.contains("nhatvang")
+    [
+        "thoigiannhannhiemvu", "nhiemvucapdo", "nhiemvuhangngay", "diadiem",
+        "antrom", "hanguoi", "nguoichoi", "nhatvang",
+        "dailyquest", "questlevel", "location", "pickgold", "collectgold", "defeatplayer", "killplayer", "thief",
+        "misiharian", "tingkatmisi", "lokasi", "kumpulkanemas", "kalahkanpemain", "pencuri",
+    ]
+    .iter()
+    .any(|k| folded.contains(k))
         || (folded.contains("danhbai") && folded.contains("nguoi"))
 }
 
@@ -152,32 +221,45 @@ pub fn classify_quest_text(raw: &str) -> i32 {
     if folded.is_empty() {
         return T_NONE;
     }
-    let s = match folded.find("phanthuong") {
-        Some(cut) if cut > 0 => &folded[..cut],
-        _ => &folded,
-    };
-    if s.contains("antrom") || s.contains("tentrom") {
+    let s = ["phanthuong", "reward", "hadiah"]
+        .iter()
+        .filter_map(|k| folded.find(k))
+        .filter(|&c| c > 0)
+        .min()
+        .map(|cut| &folded[..cut])
+        .unwrap_or(&folded);
+    if ["antrom", "tentrom", "thief", "pencuri"].iter().any(|k| s.contains(k)) {
         return T_THIEF;
     }
-    if s.contains("diadiem") {
+    if ["diadiem", "location", "lokasi"].iter().any(|k| s.contains(k)) {
         return T_MOB;
     }
-    if (s.contains("nhat") && s.contains("vang")) || s.contains("nhatvang") {
+    if ((s.contains("nhat") || s.contains("pick") || s.contains("collect") || s.contains("kumpul") || s.contains("ambil"))
+        && ["vang", "gold", "emas"].iter().any(|k| s.contains(k)))
+        || ["nhatvang", "pickgold", "collectgold", "kumpulkanemas"].iter().any(|k| s.contains(k))
+    {
         return T_GOLD;
     }
     // NEVER match bare "nguoi": Vietnamese NPC greeting "Ngươi..." folds to "nguoi"!
-    if s.contains("hanguoi")
-        || s.contains("gietnguoi")
-        || s.contains("tieudietnguoi")
-        || s.contains("nguoichoi")
+    if [
+        "hanguoi", "gietnguoi", "tieudietnguoi", "nguoichoi",
+        "killplayer", "defeatplayer", "otherplayer", "players",
+        "kalahkanpemain", "bunuhpemain", "pemainlain",
+    ]
+    .iter()
+    .any(|k| s.contains(k))
         || (s.contains("danhbai") && s.contains("nguoi"))
     {
         return T_KILL;
     }
-    if s.contains("vang") && (s.contains("nhiemvu") || s.contains("nhat")) {
+    if ["vang", "gold", "emas"].iter().any(|k| s.contains(k))
+        && ["nhiemvu", "nhat", "quest", "misi"].iter().any(|k| s.contains(k))
+    {
         return T_GOLD;
     }
-    if s.contains("nhiemvuhangngay") && (s.contains("ha") || s.contains("tieudiet")) {
+    if ["nhiemvuhangngay", "dailyquest", "misiharian"].iter().any(|k| s.contains(k))
+        && ["ha", "tieudiet", "kill", "defeat", "habisi", "kalahkan"].iter().any(|k| s.contains(k))
+    {
         return T_MOB;
     }
     T_NONE
@@ -185,43 +267,60 @@ pub fn classify_quest_text(raw: &str) -> i32 {
 
 pub fn resolve_mob_quest(raw: &str) -> Option<(u16, i16, &'static str)> {
     let folded = fold_vi(raw);
-    let s = match folded.find("phanthuong") {
-        Some(cut) if cut > 0 => &folded[..cut],
-        _ => &folded,
-    };
+    let s = ["phanthuong", "reward", "hadiah"]
+        .iter()
+        .filter_map(|k| folded.find(k))
+        .filter(|&c| c > 0)
+        .min()
+        .map(|cut| &folded[..cut])
+        .unwrap_or(&folded);
+    let spaced = crate::text::fold_vi_spaces(raw);
     let mut best: Option<(usize, u16, i16, &'static str)> = None;
     for m in MOBS {
+        if m.name_fold == "drum" && !crate::bot::i18n::contains_word_phrase(&spaced, "drum") {
+            continue;
+        }
         if s.contains(m.name_fold) && best.map(|(bl, _, _, _)| m.name_fold.len() > bl).unwrap_or(true) {
             best = Some((m.name_fold.len(), m.map_id, m.template_id, m.name_fold));
+        }
+    }
+    if best.is_none() {
+        if crate::bot::i18n::contains_word_phrase(&spaced, "boar") || crate::bot::i18n::contains_word_phrase(&spaced, "babi") {
+            return Some((27, 16, "heorung"));
         }
     }
     best.map(|(_, map_id, tpl, name)| (map_id, tpl, name))
 }
 
 pub fn pick_level_menu_option(folded_opts: &[String], level: i32) -> Option<usize> {
-    let has_diff_menu = folded_opts
-        .iter()
-        .any(|f| f == "kho" || f.starts_with("kho") || f.contains("sieukho"));
+    let has_diff_menu = folded_opts.iter().any(|f| {
+        f == "kho" || f.starts_with("kho") || f.contains("sieukho")
+            || f == "hard" || f.contains("superhard") || f.contains("veryhard")
+            || f == "sulit" || f.contains("sangatsulit")
+    });
     if !has_diff_menu {
         return None;
     }
-    let want = match level {
-        2 => "sieukho",
-        1 => "kho",
-        _ => "de",
-    };
     for (i, f) in folded_opts.iter().enumerate() {
-        if want == "de" {
-            if f == "de" || f.starts_with("de") {
-                return Some(i);
+        match level {
+            2 => {
+                if ["sieukho", "superhard", "veryhard", "sangatsulit"].iter().any(|k| f.contains(k)) {
+                    return Some(i);
+                }
             }
-            continue;
-        }
-        if want == "kho" && f.contains("sieukho") {
-            continue;
-        }
-        if f.contains(want) {
-            return Some(i);
+            1 => {
+                if ["sieukho", "superhard", "veryhard", "sangatsulit"].iter().any(|k| f.contains(k)) {
+                    continue;
+                }
+                if f == "kho" || f.starts_with("kho") || f.contains("hard") || f.contains("sulit") {
+                    return Some(i);
+                }
+            }
+            _ => {
+                if f == "de" || f.starts_with("de") || f == "easy" || f.starts_with("easy") || f == "mudah" || f.starts_with("mudah") {
+                    return Some(i);
+                }
+            }
         }
     }
     None

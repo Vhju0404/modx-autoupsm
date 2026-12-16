@@ -398,6 +398,7 @@ window.MX.ProfilesTab = (function () {
             </div>
           </div>
         </div>
+        ${window.MX.ProfileLootUI.renderSection(p)}
         <div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
           <div class="form-grid">
             <div class="field" style="grid-column:span 2;">
@@ -547,7 +548,7 @@ window.MX.ProfilesTab = (function () {
                   </label>
                 </div>
               </div>
-              <div class="field"><label>Tốc độ game (TimeScale)</label><input type="number" step="0.5" id="p-gspeed" value="${p.game_speed || 2}" min="1" max="5" /></div>
+              <div class="field"><label>Tốc độ game (TimeScale)</label><input type="number" step="0.5" id="p-gspeed" value="${p.game_speed || 2}" min="1" max="4" /></div>
               <div class="field"><label>Tốc độ chạy (cspeed)</label><input type="number" id="p-cspeed" value="${p.char_speed || 7}" min="4" max="12" /></div>
               <div class="field"><label>Khóa FPS tab nền (6–30 · Tab bấm xem tự lên 30 FPS)</label><input type="number" id="p-fps" value="${p.target_fps || 12}" min="6" max="60" /></div>
             </div>
@@ -575,6 +576,7 @@ window.MX.ProfilesTab = (function () {
     window.MX.SkillLearnUI.bindCard(document.getElementById('p-skill-learn-card'), cur.learn_skill_plan || []);
     window.MX.ClanFarmUI.bindEvents(document.getElementById('p-clan-farm-box'));
     window.MX.ChallengeUI.bindEvents();
+    window.MX.ProfileLootUI.bindEvents();
     const sgSlotBox = document.getElementById('p-shopgear-slots');
     if (sgSlotBox) {
       const rawOrd = Array.isArray(cur.auto_shop_gear_slot_order) && cur.auto_shop_gear_slot_order.length
@@ -740,6 +742,7 @@ window.MX.ProfilesTab = (function () {
           auto_purple_grape: Math.max(0, intInput('p-grape', 10)),
           auto_store_house: document.getElementById('p-store').checked,
           auto_sell_trash: document.getElementById('p-sell').checked,
+          ...window.MX.ProfileLootUI.readValues(parseIntIdList),
           auto_ask_clan_bean: document.getElementById('p-askbean').checked,
           auto_donate_clan_bean: document.getElementById('p-donatebean').checked,
           auto_flag_type: Math.max(0, Math.min(8, intInput('p-autoflag', 0))),
@@ -758,7 +761,7 @@ window.MX.ProfilesTab = (function () {
           auto_learn_skills: document.getElementById('p-autolearn').checked,
           learn_skill_mode: document.getElementById('p-learnmode').value || 'excess_tn',
           learn_skill_plan: window.MX.SkillLearnUI.readPlan(document.getElementById('p-skill-learn-card')),
-          game_speed: parseFloat(document.getElementById('p-gspeed').value) || 2.0,
+          game_speed: Math.max(1, Math.min(4, parseFloat(document.getElementById('p-gspeed').value) || 2.0)),
           char_speed: intInput('p-cspeed', 7),
           target_fps: intInput('p-fps', 15),
           fast_attack_no_anim: document.getElementById('p-fastatk').checked,

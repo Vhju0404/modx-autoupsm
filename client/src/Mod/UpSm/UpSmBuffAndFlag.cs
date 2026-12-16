@@ -68,11 +68,7 @@ namespace Mod.UpSm
         {
             if (travelStartedAtMs <= 0 || string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("khongdungoc", StringComparison.Ordinal)
-                || f.Contains("thieungoc", StringComparison.Ordinal)
-                || f.Contains("khongduhongngoc", StringComparison.Ordinal)
-                || f.Contains("khongduluong", StringComparison.Ordinal)
-                || f.Contains("khongthemua", StringComparison.Ordinal))
+            if (UpSmI18n.IsNotEnoughGemNotice(f))
             {
                 lastFailedBuyGems = GetAvailableGems(me);
                 tdltBuyBackoffUntilMs = Environment.TickCount64 + 300000L;
@@ -170,7 +166,7 @@ namespace Mod.UpSm
                     ItemOption opt = item.itemOption[i];
                     if (opt?.optionTemplate == null) continue;
                     int oid = opt.optionTemplate.id;
-                    if (oid == 1 || oid == 9 || ModConfig.Fold(opt.optionTemplate.name ?? "").Contains("phut", StringComparison.Ordinal))
+                    if (oid == 1 || oid == 9 || UpSmI18n.ContainsAny(ModConfig.Fold(opt.optionTemplate.name ?? ""), "phut", "min", "menit"))
                         return System.Math.Max(0, opt.param);
                 }
             }
@@ -421,7 +417,7 @@ namespace Mod.UpSm
                 if (nowMs - lastShopNpcOpenMs >= 500L)
                 {
                     lastShopNpcOpenMs = nowMs;
-                    if (!GameOps.SelectMenuContains("cuahang", "shop", "mua"))
+                    if (!GameOps.SelectMenuContains("cuahang", "shop", "store", "mua", "buy", "toko", "beli"))
                         GameOps.SelectMenuIndex(0);
                 }
                 setStatus?.Invoke("BUFF", $"Mở {shopLabel} mua TĐLT...");

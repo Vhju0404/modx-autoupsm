@@ -3,6 +3,28 @@ using ModKit;
 
 namespace Mod.Core
 {
+    public enum ApproachMode { Ground = 0, FlyOver = 1, Unreachable = 2 }
+
+    public sealed class ApproachEscState
+    {
+        public int MobId = -1, Stage, BestDist, RpSeen, TopY;
+        public long SinceMs;
+        public void Reset() { MobId = -1; Stage = 0; BestDist = 0; SinceMs = 0; RpSeen = 0; TopY = 0; }
+        public ApproachMode Evaluate(int mobId, int dist, int rpCount, long nowMs)
+        {
+            if (MobId != mobId) { MobId = mobId; Stage = 0; BestDist = dist; SinceMs = nowMs; RpSeen = rpCount; TopY = 0; return ApproachMode.Ground; }
+            bool pulled = rpCount > RpSeen; RpSeen = rpCount;
+            if (!pulled && dist < BestDist - 20) { BestDist = dist; SinceMs = nowMs; return Stage == 0 ? ApproachMode.Ground : ApproachMode.FlyOver; }
+            long limit = Stage == 0 ? 3500L : 5500L;
+            if (pulled || (SinceMs > 0 && nowMs - SinceMs >= limit))
+            {
+                if (Stage == 0) { Stage = 1; SinceMs = nowMs; BestDist = dist; TopY = 0; return ApproachMode.FlyOver; }
+                Reset(); return ApproachMode.Unreachable;
+            }
+            return Stage == 0 ? ApproachMode.Ground : ApproachMode.FlyOver;
+        }
+    }
+
     public static partial class GameOps
     {
         public const int AirGlideStepPx = 30;
@@ -44,7 +66,11 @@ namespace Mod.Core
             if (!InGame || me == null) return false;
             long nowMs = Environment.TickCount64;
             if (!CanMoveNow(me.statusMe, nowMs)) return false;
-            int safeStep = System.Math.Clamp(maxStepPx, 24, 120);
+            bool offline = TileMap.isOfflineMap();
+            bool hasTdlt = GameScr.canAutoPlay;
+            int capUpper = offline ? 48 : (hasTdlt ? 120 : 48);
+            int safeStep = System.Math.Clamp(maxStepPx, 24, capUpper);
+            if (IsFastMovePaused(nowMs)) safeStep = System.Math.Min(safeStep, 36);
             int maxW = System.Math.Max(20, TileMap.pxw - 2);
             int maxH = System.Math.Max(20, TileMap.pxh - 2);
             int dstX = System.Math.Clamp(targetX, 2, maxW);
@@ -60,27 +86,31 @@ namespace Mod.Core
                 safeStep = System.Math.Min(safeStep, AirGlideStepPx);
                 if (nowMs - lastAirGlideAtMs < AirGlideGapMs) return false;
             }
+            else if (offline || !hasTdlt || IsFastMovePaused(nowMs))
+            {
+                if (nowMs - lastAirGlideAtMs < AirGlideGapMs) return false;
+            }
             if (!exact)
             {
                 if (IsWithinMoveTolerance(me.cx, me.cy, dstX, dstY))
                     return true;
                 bool reached = TeleportTo(dstX, dstY, snapFloor: false, maxHopPx: safeStep);
-                if (climbingAir) lastAirGlideAtMs = nowMs;
+                lastAirGlideAtMs = nowMs;
                 return reached || IsWithinMoveTolerance(me.cx, me.cy, dstX, dstY);
             }
             if (System.Math.Abs(me.cx - dstX) <= 2 && System.Math.Abs(me.cy - dstY) <= 2)
                 return true;
             if (IsFastMovePaused(nowMs))
-                safeStep = System.Math.Min(safeStep, climbingAir ? AirGlideStepPx : 64);
+                safeStep = System.Math.Min(safeStep, climbingAir ? AirGlideStepPx : 36);
             // Không bao giờ bỏ qua TilePathfinder BFS khi còn xa > 1 bước (tránh phóng xuyên vách đá Map 44 dính RP=61!)
             if (System.Math.Abs(me.cx - dstX) > safeStep || System.Math.Abs(me.cy - dstY) > safeStep)
             {
                 bool reachedBfs = TeleportTo(dstX, dstY, snapFloor: false, maxHopPx: safeStep);
-                if (climbingAir) lastAirGlideAtMs = nowMs;
+                lastAirGlideAtMs = nowMs;
                 return reachedBfs && System.Math.Abs(me.cx - dstX) <= 2 && System.Math.Abs(me.cy - dstY) <= 2;
             }
             if (!ActionGate.TryPass(ActionChannel.Move)) return false;
-            if (climbingAir) lastAirGlideAtMs = nowMs;
+            lastAirGlideAtMs = nowMs;
             me.currentMovePoint = null;
             me.cvx = 0;
             me.cvy = 0;
@@ -92,6 +122,40 @@ namespace Mod.Core
             else SuspendPhysicsFor(260L, nowMs);
             Service.gI().charMove();
             return true;
+        }
+
+        public static bool FlyOverStep(int dstX, int dstY, ref int topY, long nowMs)
+        {
+            Char me = Me;
+            if (!InGame || me == null || !CanMoveNow(me.statusMe, nowMs)) return false;
+            if (System.Math.Abs(me.cx - dstX) <= 24 && System.Math.Abs(me.cy - dstY) <= 24) return true;
+            if (nowMs - lastAirGlideAtMs < AirGlideGapMs) return false;
+            int maxW = System.Math.Max(24, TileMap.pxw - 2);
+            int maxH = System.Math.Max(24, TileMap.pxh - 2);
+            int tx = System.Math.Clamp(dstX, 2, maxW);
+            int ty = System.Math.Clamp(dstY, 2, maxH);
+            if (topY <= 0) topY = System.Math.Clamp(System.Math.Min(me.cy, ty) - 72, 36, maxH);
+            int nx, ny;
+            if (System.Math.Abs(me.cx - tx) > 40)
+            {
+                if (me.cy > topY + 12) { nx = me.cx; ny = System.Math.Max(topY, me.cy - AirGlideStepPx); }
+                else { nx = System.Math.Clamp(me.cx + System.Math.Clamp(tx - me.cx, -AirGlideStepPx, AirGlideStepPx), 2, maxW); ny = me.cy; }
+            }
+            else
+            {
+                nx = System.Math.Clamp(me.cx + System.Math.Clamp(tx - me.cx, -AirGlideStepPx, AirGlideStepPx), 2, maxW);
+                ny = System.Math.Clamp(me.cy + System.Math.Clamp(ty - me.cy, -AirGlideStepPx, AirGlideStepPx), 2, maxH);
+            }
+            if (!ActionGate.TryPass(ActionChannel.Move, nowMs)) return false;
+            lastAirGlideAtMs = nowMs;
+            me.currentMovePoint = null;
+            me.cvx = 0; me.cvy = 0;
+            me.cdir = nx >= me.cx ? 1 : -1;
+            me.cx = nx; me.cy = ny;
+            me.statusMe = 1;
+            SuspendPhysicsFor(450L, nowMs);
+            Service.gI().charMove();
+            return System.Math.Abs(me.cx - tx) <= 24 && System.Math.Abs(me.cy - ty) <= 24;
         }
 
         public static bool MoveTo(int targetX, int targetY, bool snapFloor = true)
@@ -239,13 +303,21 @@ namespace Mod.Core
             if (IsTdltBlinkPaused(now))
                 return MoveToward(targetX, targetY, snapFloor ? 96 : AirGlideStepPx, snapFloor, exact: true);
 
-            int maxW = System.Math.Max(20, TileMap.pxw - 2);
+            int maxW = System.Math.Max(24, TileMap.pxw - 25);
             int maxH = System.Math.Max(20, TileMap.pxh - 2);
-            int dstX = System.Math.Clamp(targetX, 2, maxW);
+            int dstX = System.Math.Clamp(targetX, 24, maxW);
             bool isAir = TileMap.isInAirMap();
             int dstY = (snapFloor && !isAir && TileMap.pxh > 48)
                 ? System.Math.Clamp(FindFloorY(dstX, targetY), 2, maxH)
                 : System.Math.Clamp(targetY, 2, maxH);
+            if (!isAir)
+            {
+                TilePathfinder.SanitizeOpenPoint(dstX, dstY, out int sx, out int sy);
+                dstX = sx;
+                dstY = (snapFloor && TileMap.pxh > 48)
+                    ? System.Math.Clamp(FindFloorY(dstX, sy), 2, maxH)
+                    : sy;
+            }
 
             me.currentMovePoint = null;
             me.endMovePointCommand = null;

@@ -93,8 +93,9 @@ namespace Mod.UpSm
         {
             if (taskId == 16 && taskIndex == 0) return true;
             if (string.IsNullOrEmpty(subFold)) return false;
-            if (subFold.Contains("thanmeo") || subFold.Contains("karin") || subFold.Contains("pay")) return false;
-            return subFold.Contains("thachdau") && (subFold.Contains("nguoi") || subFold.Contains("thang"));
+            if (UpSmI18n.ContainsAny(subFold, "thanmeo", "karin", "korin", "pay", "taopaipai")) return false;
+            return (subFold.Contains("thachdau") && (subFold.Contains("nguoi") || subFold.Contains("thang")))
+                || (UpSmI18n.ContainsAny(subFold, "challenge", "tantang", "duel") && UpSmI18n.ContainsAny(subFold, "player", "people", "win", "pemain", "orang", "menang"));
         }
 
         public static bool IsChallengeQuestStep(Char me)

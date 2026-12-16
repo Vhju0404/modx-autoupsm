@@ -106,36 +106,19 @@ namespace Mod.UpSm
         public override void OnDialog(string text)
         {
             if (!active || string.IsNullOrWhiteSpace(text)) return;
-            if (GameOps.InGame)
-            {
-                MaintenanceNoticeKind maint = SessionGuard.ClassifyMaintenanceNotice(text);
-                if (maint == MaintenanceNoticeKind.AdvanceWarning) bridge.SendEvent("maint_notice", text);
-                else if (maint == MaintenanceNoticeKind.Imminent) bridge.SendEvent("server_maintenance", "imminent|" + text);
-                else if (maint == MaintenanceNoticeKind.Active) bridge.SendEvent("server_maintenance", text);
-                else if (UpSmCreateChar.ClassifyCreateCharDialog(text) == CreateCharDialogAction.FatalAuth)
-                    bridge.SendEvent("fatal_error", text);
-                clanCoord.OnServerFeedback(text);
-                charm.OnServerFeedback(text);
-                clanCreate.OnServerFeedback(text);
-                long fbNow = Environment.TickCount64;
-                survival.OnServerFeedback(text, fbNow);
-                groupDrop.OnServerFeedback(text, fbNow);
-                clanBean.OnServerFeedback(text, fbNow);
-                skillLearn.OnServerFeedback(text, fbNow, msg => bridge.SendEvent("quest_info", msg));
-                shopGear.OnServerFeedback(text, fbNow);
-                daily.OnServerFeedback(text, fbNow, msg => bridge.SendEvent("quest_info", msg));
-            }
+            if (GameOps.InGame) HandleInGameNotice(text);
             else createChar.HandleDialog(text, Environment.TickCount64, bridge, SetState);
         }
 
         public override void OnServerInfo(string text)
         {
             if (!active || string.IsNullOrWhiteSpace(text)) return;
-            if (!GameOps.InGame)
-            {
-                createChar.HandleServerInfo(text, Environment.TickCount64, bridge, SetState);
-                return;
-            }
+            if (!GameOps.InGame) { createChar.HandleServerInfo(text, Environment.TickCount64, bridge, SetState); return; }
+            HandleInGameNotice(text);
+        }
+
+        private void HandleInGameNotice(string text)
+        {
             string f = ModConfig.Fold(text);
             MaintenanceNoticeKind maint = SessionGuard.ClassifyMaintenanceNotice(text);
             if (maint == MaintenanceNoticeKind.AdvanceWarning) { bridge.SendEvent("maint_notice", text); return; }
@@ -143,16 +126,14 @@ namespace Mod.UpSm
             if (maint == MaintenanceNoticeKind.Active) { bridge.SendEvent("server_maintenance", text); return; }
             if (IsGuestProtectWallNotice(text) && (GameOps.Me?.cPower ?? 0) >= 1_450_000L)
             { MapRouter.Instance.Cancel(); bridge.SendEvent("fatal_error", "Acc Guest (-101) đạt mốc 1.5M SM bị TeaMobi khóa chuyển map — cần đăng ký bảo vệ tài khoản hoặc dùng acc email/MK"); hostRef?.RequestQuit(); return; }
-            if (f.Contains("canitnhat") && f.Contains("tiemnang"))
-                UpSmPotentialAndGear.BackoffPotential(Environment.TickCount64, 10_000L);
-            if (f.Contains("khongthevao") || f.Contains("chuahoanthanhnhiemvu") || f.Contains("chuatheden"))
-                HandleLockedMapFeedback(Environment.TickCount64);
+            long infoNow = Environment.TickCount64;
+            if (UpSmI18n.IsNeedPotentialNotice(f)) UpSmPotentialAndGear.BackoffPotential(infoNow, 10_000L);
+            if (UpSmI18n.IsLockedMapNotice(f)) HandleLockedMapFeedback(infoNow);
             quest.OnServerInfo(text, GameOps.Me, msg => bridge.SendEvent("quest_info", msg));
             clanCoord.OnServerFeedback(text);
             charm.OnServerFeedback(text);
             buffFlag.OnServerFeedback(text, GameOps.Me);
             clanCreate.OnServerFeedback(text);
-            long infoNow = Environment.TickCount64;
             survival.OnServerFeedback(text, infoNow);
             groupDrop.OnServerFeedback(text, infoNow);
             clanBean.OnServerFeedback(text, infoNow);
@@ -168,7 +149,7 @@ namespace Mod.UpSm
             {
                 Char discMe = GameOps.Me;
                 if (discMe != null) { discMe.cFlag = 0; discMe.cTypePk = 0; }
-                ResetCaptchaTracking(); combat.ResetNoExpTimer(0L); clanCoord.OnReconnect(); buffFlag.OnDisconnected(); challenge.OnDisconnected(); charm.OnDisconnected(); skill3.OnDisconnected(); skillLearn.OnDisconnected(); shopGear.OnDisconnected(); UpSmPotentialAndGear.ResetPending();
+                ResetCaptchaTracking(); combat.ResetNoExpTimer(0L); combat.ResetStoreSellSession(); clanCoord.OnReconnect(); clanCreate.OnDisconnected(); buffFlag.OnDisconnected(); challenge.OnDisconnected(); charm.OnDisconnected(); skill3.OnDisconnected(); skillLearn.OnDisconnected(); shopGear.OnDisconnected(); UpSmPotentialAndGear.ResetPending();
             }
             if (GameOps.InGame) return;
             string scr = GameCanvas.currentScreen?.GetType().Name ?? "null";
@@ -382,7 +363,7 @@ namespace Mod.UpSm
             }
 
             UpSmPotentialAndGear.TickSmartPotential(me, profile, nowMs, reserveForPunchLv2: skillLearn.ShouldReservePotential(me, profile, nowMs));
-            UpSmPotentialAndGear.TickAutoEquip(me, profile, nowMs, quest.HoldArmorOffForPayPay, mapEnteredAtMs, msg => bridge.SendEvent("quest_info", msg));
+            UpSmPotentialAndGear.TickAutoEquip(me, profile, nowMs, quest.HoldArmorOffForPayPay, mapEnteredAtMs, msg => bridge.SendEvent("quest_info", msg), blockedCapsuleTids: quest.CapsuleBlockedTids);
             shopGear.TickPostPurchaseEquip(me, quest.HoldArmorOffForPayPay, nowMs);
 
             if (GameCanvas.menu != null && GameCanvas.menu.showMenu && GameCanvas.menu.menuItems != null
@@ -399,7 +380,17 @@ namespace Mod.UpSm
                     || popFold.Contains("thongbaokhan", StringComparison.Ordinal)
                     || popFold.Contains("ngocrongonline", StringComparison.Ordinal)
                     || popFold.Contains("matmatkhau", StringComparison.Ordinal)
-                    || popFold.Contains("phienbanhack", StringComparison.Ordinal))
+                    || popFold.Contains("phienbanhack", StringComparison.Ordinal)
+                    || popFold.Contains("verify", StringComparison.Ordinal)
+                    || popFold.Contains("phonenumber", StringComparison.Ordinal)
+                    || popFold.Contains("urgentnotice", StringComparison.Ordinal)
+                    || popFold.Contains("dragonballonline", StringComparison.Ordinal)
+                    || popFold.Contains("lostpassword", StringComparison.Ordinal)
+                    || popFold.Contains("hackversion", StringComparison.Ordinal)
+                    || popFold.Contains("verifikasi", StringComparison.Ordinal)
+                    || popFold.Contains("nomortelepon", StringComparison.Ordinal)
+                    || popFold.Contains("pengumumanpenting", StringComparison.Ordinal)
+                    || popFold.Contains("versihack", StringComparison.Ordinal))
                 {
                     if (nagPop.cmdMsg2 != null) nagPop.cmdMsg2.performAction();
                     else if (nagPop.cmdMsg1 != null && nagPop.cmdMsg1.idAction != 1000) nagPop.cmdMsg1.performAction();
@@ -472,7 +463,7 @@ namespace Mod.UpSm
             { MaybeSendTelemetry(nowMs); return; }
             if (activeMainQuest && daily.PvpRole == "hunter") { bridge?.SendEvent("daily_kill_done", "preempt"); daily.ClearPvpSparring(); }
             bool dailyGoldNeed = clanCreate.WantsDailyQuestForGold(me, profile, clanCoord.IsClonePipelineActive);
-            if (!quest.WasFightingQuestBoss && !challenge.IsActive && (!activeMainQuest || dailyGoldNeed) && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, activeMainQuest))
+            if (!quest.WasFightingQuestBoss && !challenge.IsActive && (!activeMainQuest || dailyGoldNeed) && daily.TickDaily(me, profile, survival, clanCreate, combat, clanCoord.IsClonePipelineActive, nowMs, bridge, SetState, activeMainQuest, hasThuHut: charm.IsCharmActive(219, UpSmCharm.NowUnixMs())))
             { MaybeSendTelemetry(nowMs); return; }
 
             if (!holdQuestForGroup && !quest.WasFightingQuestBoss && challenge.TickHunter(me, profile, nowMs, bridge, SetState))
@@ -518,7 +509,7 @@ namespace Mod.UpSm
         }
 
         public static bool IsGuestProtectWallNotice(string text)
-        { string f = ModConfig.Fold(text ?? ""); return f.Contains("dangkydebaovetaikhoan", StringComparison.Ordinal) || (f.Contains("dangky", StringComparison.Ordinal) && f.Contains("baovetaikhoan", StringComparison.Ordinal)); }
+        { string f = ModConfig.Fold(text ?? ""); return f.Contains("dangkydebaovetaikhoan", StringComparison.Ordinal) || (f.Contains("dangky", StringComparison.Ordinal) && f.Contains("baovetaikhoan", StringComparison.Ordinal)) || (f.Contains("register", StringComparison.Ordinal) && f.Contains("protect", StringComparison.Ordinal) && f.Contains("account", StringComparison.Ordinal)) || (f.Contains("daftar", StringComparison.Ordinal) && f.Contains("melindungi", StringComparison.Ordinal) && f.Contains("akun", StringComparison.Ordinal)); }
 
         private void HandleServerCmd(UpSmInboundCmd cmd, long nowMs)
         {
@@ -627,6 +618,10 @@ namespace Mod.UpSm
                     break;
                 case "gold_pump_ack":
                     clanCreate.ApplyGoldPumpAck();
+                    break;
+                case "gold_pump_cancel":
+                    clanCreate.ApplyGoldPumpCancel();
+                    MapRouter.Instance.Cancel();
                     break;
                 case "pvp_sparring_assign":
                     MapRouter.Instance.Cancel();

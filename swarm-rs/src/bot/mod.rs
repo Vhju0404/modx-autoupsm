@@ -5,11 +5,13 @@ pub mod clan;
 pub mod clan_bean;
 pub mod clan_create;
 pub mod combat;
+pub mod combat_bounce;
 pub mod combat_helper;
 pub mod daily;
 pub mod daily_db;
 pub mod fsm;
 pub mod group_drop;
+pub mod i18n;
 pub mod loot_pick;
 pub mod potential;
 pub mod profile;
@@ -35,3 +37,7 @@ mod loot_combat_invariants_tests;
 mod skill3_tests;
 #[cfg(test)]
 mod skill_learn_tests;
+#[cfg(test)]
+mod audit_regression_tests;
+#[cfg(test)]
+mod audit_v266_tests;

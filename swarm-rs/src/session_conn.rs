@@ -50,15 +50,16 @@ pub fn connect_backoff_duration(streak: u32) -> Duration {
     Duration::from_secs(base) + Duration::from_millis(jitter_ms)
 }
 
-/// Wait briefly for session #1 to populate `SharedWorld` static tables so 1K sessions don't re-download 1GB.
+/// Wait briefly for session #1 to populate `SharedWorld` static tables + `TILE_SET (-82)` so SLL sessions don't enter maps with all-zero `tile_types`.
 pub async fn wait_world_warmup(world: &Arc<SharedWorld>, stop_rx: &mut Option<oneshot::Receiver<()>>) -> bool {
-    let warm_until = Instant::now() + Duration::from_secs(5);
+    let warm_until = Instant::now() + Duration::from_secs(8);
     while Instant::now() < warm_until {
-        let warm = world
-            .meta
-            .read()
-            .map(|m| m.has_data && m.has_map && m.has_skill && m.has_item)
-            .unwrap_or(false);
+        let warm = world.has_tile_sets()
+            && world
+                .meta
+                .read()
+                .map(|m| m.has_data && m.has_map && m.has_skill && m.has_item)
+                .unwrap_or(false);
         if warm {
             return true;
         }
@@ -253,6 +254,7 @@ pub async fn apply_server_cmd(
     now_ms: i64,
     pending_reg_ack_user: &mut Option<String>,
     live_is_guest: &mut bool,
+    live_preferred_gender: &mut i8,
 ) -> bool {
     match cmd.cmd.as_str() {
         "pause" => fsm.paused = true,
@@ -283,6 +285,9 @@ pub async fn apply_server_cmd(
             }
             if let Some(zi) = cmd.data.get("zone_id").and_then(|v| v.as_i64()) {
                 fsm.override_zone_id = zi as i8;
+            }
+            if let Some(pg) = cmd.data.get("preferred_gender").and_then(|v| v.as_i64()) {
+                *live_preferred_gender = pg.clamp(-1, 2) as i8;
             }
             if let Some(ig) = cmd.data.get("is_guest_user").and_then(|v| v.as_bool()) {
                 *live_is_guest = ig;
@@ -328,6 +333,9 @@ pub async fn apply_server_cmd(
                 .unwrap_or_default();
             let promote = cmd.data.get("promote").and_then(|v| v.as_bool()).unwrap_or(false);
             fsm.clan.apply_leader_config(accept_all, allowed, promote);
+            if promote {
+                fsm.nav.cancel();
+            }
         }
         "clan_create_assign" => {
             let method = cmd.data.get("method").and_then(|v| v.as_str()).unwrap_or("gold_mule");
@@ -386,6 +394,10 @@ pub async fn apply_server_cmd(
         }
         "gold_pump_ack" => {
             fsm.clan_create.apply_gold_pump_ack();
+        }
+        "gold_pump_cancel" => {
+            fsm.clan_create.apply_gold_pump_cancel();
+            fsm.nav.cancel();
         }
         "pvp_sparring_assign" => {
             fsm.nav.cancel();

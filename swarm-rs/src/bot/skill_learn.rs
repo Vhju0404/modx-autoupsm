@@ -38,28 +38,28 @@ const TN_MID500M: [i64; 7] = [500_000_000, 600_000_000, 700_000_000, 800_000_000
 const TN_LATE10M: [i64; 7] = [10_000_000, 25_000_000, 50_000_000, 125_000_000, 625_000_000, 3_125_000_000, 15_625_000_000];
 
 pub const CATALOG: &[SkillMetaRow] = &[
-    SkillMetaRow { skill_id: 0, gender: 0, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damdragon"] },
+    SkillMetaRow { skill_id: 0, gender: 0, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damdragon", "bookofdragon", "bukudragon"] },
     SkillMetaRow { skill_id: 1, gender: 0, min_power: 0, tn_costs: &TN_BLAST, book_hints: &["kamejoko"] },
-    SkillMetaRow { skill_id: 6, gender: 0, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["thaiduonghasan"] },
+    SkillMetaRow { skill_id: 6, gender: 0, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["thaiduonghasan", "solarflare"] },
     SkillMetaRow { skill_id: 9, gender: 0, min_power: 10_000_000, tn_costs: &TN_MID150M, book_hints: &["kaioken"] },
-    SkillMetaRow { skill_id: 10, gender: 0, min_power: 10_000_000, tn_costs: &TN_MID500M, book_hints: &["quacaukenhkhi"] },
-    SkillMetaRow { skill_id: 20, gender: 0, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["dichchuyen"] },
-    SkillMetaRow { skill_id: 22, gender: 0, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["thoimien"] },
-    SkillMetaRow { skill_id: 2, gender: 1, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damdemon"] },
+    SkillMetaRow { skill_id: 10, gender: 0, min_power: 10_000_000, tn_costs: &TN_MID500M, book_hints: &["quacaukenhkhi", "genkidama"] },
+    SkillMetaRow { skill_id: 20, gender: 0, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["dichchuyen", "bookofjumper", "bukupelompat"] },
+    SkillMetaRow { skill_id: 22, gender: 0, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["thoimien", "hypnosis", "hipnosis"] },
+    SkillMetaRow { skill_id: 2, gender: 1, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damdemon", "bookofdemon", "bukudemon"] },
     SkillMetaRow { skill_id: 3, gender: 1, min_power: 0, tn_costs: &TN_BLAST, book_hints: &["masenko"] },
-    SkillMetaRow { skill_id: 7, gender: 1, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["trithuong"] },
+    SkillMetaRow { skill_id: 7, gender: 1, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["trithuong", "rescure", "rescue"] },
     SkillMetaRow { skill_id: 11, gender: 1, min_power: 10_000_000, tn_costs: &TN_MID150M, book_hints: &["makankosappo"] },
-    SkillMetaRow { skill_id: 12, gender: 1, min_power: 10_000_000, tn_costs: &TN_MID500M, book_hints: &["detrung"] },
-    SkillMetaRow { skill_id: 17, gender: 1, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["lienhoan"] },
-    SkillMetaRow { skill_id: 18, gender: 1, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["biensocola"] },
-    SkillMetaRow { skill_id: 4, gender: 2, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damgalick"] },
+    SkillMetaRow { skill_id: 12, gender: 1, min_power: 10_000_000, tn_costs: &TN_MID500M, book_hints: &["detrung", "summon"] },
+    SkillMetaRow { skill_id: 17, gender: 1, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["lienhoan", "newcombo", "combobaru"] },
+    SkillMetaRow { skill_id: 18, gender: 1, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["biensocola", "bookofchocolate", "bukucoklat"] },
+    SkillMetaRow { skill_id: 4, gender: 2, min_power: 1, tn_costs: &TN_PUNCH, book_hints: &["damgalick", "bookofgalick", "bukugalick"] },
     SkillMetaRow { skill_id: 5, gender: 2, min_power: 0, tn_costs: &TN_BLAST, book_hints: &["antomic"] },
-    SkillMetaRow { skill_id: 8, gender: 2, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["taitaonangluong"] },
-    SkillMetaRow { skill_id: 13, gender: 2, min_power: 10_000_000, tn_costs: &TN_MONKEY, book_hints: &["hoakhikhonglo", "bienhinh"] },
-    SkillMetaRow { skill_id: 14, gender: 2, min_power: 10_000_000, tn_costs: &TN_MID250M, book_hints: &["bomhisinh", "tuphatno"] },
-    SkillMetaRow { skill_id: 21, gender: 2, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["huytsao"] },
-    SkillMetaRow { skill_id: 23, gender: 2, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["sachtroi", "troi"] },
-    SkillMetaRow { skill_id: 19, gender: 3, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["khiennangluong"] },
+    SkillMetaRow { skill_id: 8, gender: 2, min_power: 0, tn_costs: &TN_SKILL3, book_hints: &["taitaonangluong", "bookofenergy", "bukuenergy"] },
+    SkillMetaRow { skill_id: 13, gender: 2, min_power: 10_000_000, tn_costs: &TN_MONKEY, book_hints: &["hoakhikhonglo", "bienhinh", "supermonkey"] },
+    SkillMetaRow { skill_id: 14, gender: 2, min_power: 10_000_000, tn_costs: &TN_MID250M, book_hints: &["bomhisinh", "tuphatno", "suicidebomb"] },
+    SkillMetaRow { skill_id: 21, gender: 2, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["huytsao", "whisle", "whistle"] },
+    SkillMetaRow { skill_id: 23, gender: 2, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["sachtroi", "troi", "bookoftie", "bukudasi"] },
+    SkillMetaRow { skill_id: 19, gender: 3, min_power: 150_000_000, tn_costs: &TN_LATE10M, book_hints: &["khiennangluong", "energyshield"] },
 ];
 
 const SESSION_TIMEOUT_MS: i64 = 60_000;
@@ -148,19 +148,15 @@ pub fn match_skill_book_item(item_name: &str, skill_id: i32, level: i32) -> bool
     extract_book_level(item_name) == level
 }
 
-/// Kiểm tra thoại xác nhận `cmd=32` đặt học skill: cấm tuyệt đối ngọc / lượng / cấp tốc (không nhầm "năng lượng").
+/// Kiểm tra thoại xác nhận `cmd=32` đặt học skill: cấm tuyệt đối ngọc / lượng / cấp tốc (VN + EN + ID).
 pub fn is_safe_learn_confirm_chat(chat: &str) -> bool {
     let f = fold_vi(chat);
-    let cur = f.replace("nangluong", "");
-    if f.is_empty()
-        || cur.contains("ngoc")
-        || cur.contains("luong")
-        || cur.contains("captoc")
-        || cur.contains("nhanh")
-    {
+    if f.is_empty() || crate::bot::i18n::is_gem_or_fast_word(&f) {
         return false;
     }
-    f.contains("tiemnang") || f.contains("muonhockynang")
+    ["tiemnang", "muonhockynang", "potential", "learnskill", "potensial", "belajarketerampilan", "pelajari"]
+        .iter()
+        .any(|k| f.contains(k))
 }
 
 pub fn skill_short_name(skill_id: i32) -> &'static str {
@@ -214,26 +210,17 @@ pub fn build_skill_label(skill_id: i32, level: i32, server_text: Option<&str>) -
 pub fn find_safe_confirm_index(options: &[String]) -> Option<usize> {
     for (i, raw) in options.iter().enumerate() {
         let f = fold_vi(raw);
-        if f.is_empty()
-            || f.contains("ngoc")
-            || f.contains("luong")
-            || f.contains("captoc")
-            || f.contains("nhanh")
-            || f == "tuchoi"
-            || f == "khong"
-            || f == "huy"
-            || f == "dong"
-        {
+        if f.is_empty() || crate::bot::i18n::is_gem_or_fast_word(&f) || crate::bot::i18n::is_decline_option(&f) {
             continue;
         }
-        if f.contains("dongy") || f == "ok" || f == "co" || f.contains("xacnhan") {
+        if crate::bot::i18n::is_agree_option(&f) {
             return Some(i);
         }
     }
     None
 }
 
-/// Giải mã thời gian học tiếng Việt TeaMobi (`"5 phút"`, `"1 ngày 2 giờ 30 phút"`, `"45 giây"`).
+/// Giải mã thời gian học TeaMobi (VN `ngày/giờ/phút/giây`, EN `day/hour/min/sec`, ID `hari/jam/menit/detik`).
 pub fn parse_vietnamese_duration_ms(text: &str, truncated_minutes: bool) -> i64 {
     let s = fold_vi_spaces(text);
     if s.is_empty() {
@@ -245,22 +232,16 @@ pub fn parse_vietnamese_duration_ms(text: &str, truncated_minutes: bool) -> i64 
     let mut saw_sec = false;
     for i in 0..toks.len().saturating_sub(1) {
         let Ok(val) = toks[i].parse::<i64>() else { continue };
-        if val < 0 {
-            continue;
-        }
+        if val < 0 { continue; }
         let u = toks[i + 1];
-        if u.starts_with("ngay") {
-            total_sec += val * 86_400;
-            saw_min_only = true;
-        } else if u.starts_with("gio") {
-            total_sec += val * 3_600;
-            saw_min_only = true;
-        } else if u.starts_with("phut") {
-            total_sec += val * 60;
-            saw_min_only = true;
-        } else if u.starts_with("giay") {
-            total_sec += val;
-            saw_sec = true;
+        if u.starts_with("ngay") || u.starts_with("day") || u.starts_with("hari") {
+            total_sec += val * 86_400; saw_min_only = true;
+        } else if u.starts_with("gio") || u.starts_with("hour") || u.starts_with("hr") || u.starts_with("jam") {
+            total_sec += val * 3_600; saw_min_only = true;
+        } else if u.starts_with("phut") || u.starts_with("min") || u.starts_with("menit") {
+            total_sec += val * 60; saw_min_only = true;
+        } else if u.starts_with("giay") || u.starts_with("sec") || u.starts_with("detik") {
+            total_sec += val; saw_sec = true;
         }
     }
     if total_sec <= 0 {
@@ -304,6 +285,7 @@ pub struct SkillLearnEngine {
     pub session_started_ms: i64,
     pub travel_started_ms: i64,
     pub last_action_ms: i64,
+    pub last_move_ms: i64,
     pub buy_sent_ms: i64,
     pub backoff_until_ms: i64,
     pub active_session: bool,
@@ -317,6 +299,10 @@ impl SkillLearnEngine {
         self.active_session = false;
     }
 
+    pub fn is_valid_master_pair(master_map: i32, master_npc: i32) -> bool {
+        matches!((master_map, master_npc), (5, 13) | (13, 14) | (20, 15))
+    }
+
     pub fn apply_synced_learn_state(&mut self, ready_unix_ms: i64, label: &str, master_map: i32, master_npc: i32) {
         if ready_unix_ms <= 0 {
             return;
@@ -326,10 +312,8 @@ impl SkillLearnEngine {
             if !label.trim().is_empty() {
                 self.learning_skill_label = label.trim().to_string();
             }
-            if master_map >= 0 {
+            if Self::is_valid_master_pair(master_map, master_npc) {
                 self.learning_master_map = Some(master_map as u16);
-            }
-            if master_npc >= 0 {
                 self.learning_master_npc = Some(master_npc as i16);
             }
         }
@@ -344,17 +328,19 @@ impl SkillLearnEngine {
         if f.is_empty() {
             return;
         }
-        if f.contains("khongdutiemnang") || f.contains("chuadutiemnang") {
+        if crate::bot::i18n::is_need_potential_notice(&f) || f.contains("khongdutiemnang") || f.contains("chuadutiemnang") {
             self.backoff_until_ms = self.backoff_until_ms.max(now_ms + 45_000);
             self.end_session();
-        } else if f.contains("danghockynang") {
+        } else if ["danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar"].iter().any(|k| f.contains(k)) {
             let rem = parse_vietnamese_duration_ms(text, true);
             self.learn_ready_unix_ms = crate::bot::charm::now_unix_ms() + if rem > 0 { rem } else { 120_000 };
             if self.learning_skill_label.is_empty() {
                 self.learning_skill_label = build_skill_label(self.learning_skill_id, 0, Some(text));
             }
             self.end_session();
-        } else if f.contains("chucmung") && f.contains("hocthanhcong") {
+        } else if ["chucmung", "congrat", "selamat"].iter().any(|k| f.contains(k))
+            && ["hocthanhcong", "learnt", "learned", "berhasil", "dipelajari"].iter().any(|k| f.contains(k))
+        {
             self.learn_ready_unix_ms = 0;
             self.learning_skill_id = -1;
             self.learning_skill_label.clear();
@@ -534,7 +520,9 @@ impl SkillLearnEngine {
         if st.menu.is_none() {
             if let Some((_, raw)) = st.popup_text.take() {
                 let f = fold_vi(&raw);
-                if f.contains("chucmung") && f.contains("hocthanhcong") {
+                if ["chucmung", "congrat", "selamat"].iter().any(|k| f.contains(k))
+                    && ["hocthanhcong", "learnt", "learned", "berhasil", "dipelajari"].iter().any(|k| f.contains(k))
+                {
                     self.learn_ready_unix_ms = 0;
                     self.learning_skill_id = -1;
                     self.learning_skill_label.clear();
@@ -543,7 +531,10 @@ impl SkillLearnEngine {
                     events.push(BotEvent::QuestInfo(format!("Đã nhận xong kỹ năng: {}", raw.trim())));
                     return Some("Đã nhận xong kỹ năng tại Sư Phụ!".into());
                 }
-                if f.contains("tasedaycon") || f.contains("trongvong") {
+                if ["tasedaycon", "trongvong", "willteach", "teachyou", "within", "akanmengajar", "dalamwaktu"]
+                    .iter()
+                    .any(|k| f.contains(k))
+                {
                     let dur = parse_vietnamese_duration_ms(&raw, false);
                     let eff = if dur > 0 { dur } else { 312_000 };
                     self.learn_ready_unix_ms = now_unix_ms + eff;
@@ -564,7 +555,7 @@ impl SkillLearnEngine {
                     self.end_session();
                     return None;
                 }
-                if f.contains("danghockynang") {
+                if ["danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar"].iter().any(|k| f.contains(k)) {
                     let rem = parse_vietnamese_duration_ms(&raw, true);
                     let eff = if rem > 0 { rem } else { 120_000 };
                     self.learn_ready_unix_ms = now_unix_ms + eff;
@@ -581,8 +572,16 @@ impl SkillLearnEngine {
         // 2. Xử lý menu Sư Phụ (cmd=32): phát hiện đang học (CẤM Cấp tốc ngọc) / xác nhận Đồng ý / mở Học Kỹ năng
         if let Some(menu) = st.menu.clone() {
             let chat_fold = fold_vi(&menu.chat);
-            let has_captoc = menu.options.iter().any(|o| fold_vi(o).contains("captoc"));
-            if chat_fold.contains("danghockynang") || has_captoc {
+            let chat_learning = ["danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar"]
+                .iter()
+                .any(|k| chat_fold.contains(k));
+            let has_captoc = menu.options.iter().any(|o| {
+                let of = fold_vi(o);
+                ["captoc", "fastlearn", "speedup", "belajarcepat", "kilat"]
+                    .iter()
+                    .any(|k| of.contains(k))
+            });
+            if chat_learning || has_captoc {
                 let rem = parse_vietnamese_duration_ms(&menu.chat, true);
                 let eff = if rem > 0 { rem } else { 120_000 };
                 self.learn_ready_unix_ms = now_unix_ms + eff;
@@ -616,8 +615,8 @@ impl SkillLearnEngine {
                 return Some("Chờ xác nhận học kỹ năng...".into());
             }
             if need_claim {
-                // Quy Lão (M5:13) bước 0 mở menu sự kiện ("Nói chuyện", ...) -> phải bấm "Nói chuyện" trước khi nhận skill!
-                if let Some(talk_idx) = menu.options.iter().position(|o| fold_vi(o).contains("noichuyen")) {
+                // Quy Lão (M5:13) bước 0 mở menu sự kiện ("Nói chuyện"/"Chat"/"Mengobrol") -> phải bấm trước khi nhận skill!
+                if let Some(talk_idx) = menu.options.iter().position(|o| crate::bot::i18n::is_talk_option(&fold_vi(o))) {
                     if now_ms - self.last_action_ms >= 450 {
                         self.last_action_ms = now_ms;
                         st.menu = None;
@@ -635,8 +634,13 @@ impl SkillLearnEngine {
                 let idx = menu
                     .options
                     .iter()
-                    .position(|o| fold_vi(o).contains("hockynang"))
-                    .or_else(|| menu.options.iter().position(|o| fold_vi(o).contains("noichuyen")));
+                    .position(|o| {
+                        let fo = fold_vi(o);
+                        ["hockynang", "learnskill", "belajarkemampuan", "belajarketerampilan", "belajarskill", "pelajari"]
+                            .iter()
+                            .any(|k| fo.contains(k))
+                    })
+                    .or_else(|| menu.options.iter().position(|o| crate::bot::i18n::is_talk_option(&fold_vi(o))));
                 if let Some(i) = idx {
                     self.last_action_ms = now_ms;
                     st.menu = None;
@@ -659,7 +663,10 @@ impl SkillLearnEngine {
                 }
                 let book = st.shop_items.iter().find(|it| {
                     let nm = world.item_name(it.template_id);
-                    match_skill_book_item(&nm, tgt.skill_id, tgt.next_level)
+                    let tid_ok = crate::bot::i18n::skill_id_from_book_template_id(it.template_id)
+                        .map(|sid| sid as i32 == tgt.skill_id && extract_book_level(&nm) == tgt.next_level)
+                        .unwrap_or(false);
+                    tid_ok || match_skill_book_item(&nm, tgt.skill_id, tgt.next_level)
                 }).cloned();
                 let Some(it) = book else {
                     self.backoff_until_ms = now_ms + 60_000;
@@ -699,19 +706,8 @@ impl SkillLearnEngine {
             self.end_session();
             return None;
         };
-        if (st.cx - npc.x).abs() > 80 || (st.cy - npc.y).abs() > 80 {
-            let fy = st
-                .map_grid
-                .as_ref()
-                .map(|g| g.find_floor_y(&st.tile_types, npc.x, npc.y))
-                .unwrap_or(npc.y);
-            st.cx = npc.x;
-            st.cy = fy;
-            st.cx_send = st.cx;
-            st.cy_send = st.cy;
-            out.push(tx::char_move(false, st.cx, Some(st.cy)));
-        }
-        if now_ms - self.last_action_ms >= 1_000 {
+        let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.last_move_ms, out);
+        if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 60) && now_ms - self.last_action_ms >= 1_000 {
             self.last_action_ms = now_ms;
             st.last_opened_npc_id = master_npc;
             out.push(tx::open_menu(master_npc));

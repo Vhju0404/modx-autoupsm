@@ -70,6 +70,7 @@ func (a *App) startup() {
 	if err != nil {
 		panic(err)
 	}
+	_, _ = st.RecoverBackupRegisteredUsers()
 	a.store = st
 	a.mgr = manager.New(st, a.scheduleUIEmit)
 	a.started.Store(true)
@@ -350,11 +351,6 @@ type BulkAddResult struct {
 func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 	rawText := strings.TrimPrefix(req.RawText, "\uFEFF")
 	lines := strings.Split(strings.ReplaceAll(rawText, "\r\n", "\n"), "\n")
-	existing := a.store.GetAccounts()
-	existingSet := make(map[string]bool, len(existing))
-	for _, acc := range existing {
-		existingSet[strings.ToLower(acc.Username)+"@"+acc.ServerID] = true
-	}
 
 	if prof, ok := a.store.GetProfileByID(req.ProfileID); ok {
 		req.ProfileID = prof.ID
@@ -377,7 +373,8 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 		req.ProxyID = "auto"
 	}
 
-	added := 0
+	parsed := make([]model.Account, 0, len(lines))
+	parsedSet := make(map[string]bool, len(lines))
 	skipped := 0
 	for _, rawLine := range lines {
 		line := strings.TrimSpace(rawLine)
@@ -432,12 +429,7 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 			}
 		} else {
 			if len(parts) >= 3 && strings.TrimSpace(parts[2]) != "" {
-				svRaw := strings.TrimSpace(parts[2])
-				if n, err := strconv.Atoi(svRaw); err == nil && n >= 1 && n <= 15 {
-					svID = fmt.Sprintf("sv%d", n)
-				} else {
-					svID = svRaw
-				}
+				svID = normalizeServerToken(parts[2], svID, a.store.GetServers())
 			}
 			if len(parts) >= 4 && strings.TrimSpace(parts[3]) != "" {
 				if m, err := strconv.Atoi(strings.TrimSpace(parts[3])); err == nil {
@@ -464,13 +456,13 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 		}
 
 		key := strings.ToLower(user) + "@" + svID
-		if existingSet[key] {
+		if parsedSet[key] {
 			skipped++
 			continue
 		}
-		existingSet[key] = true
+		parsedSet[key] = true
 
-		existing = append(existing, model.Account{
+		parsed = append(parsed, model.Account{
 			ID:              newID("acc"),
 			Tag:             tag,
 			Username:        user,
@@ -487,14 +479,32 @@ func (a *App) AddAccountsBulk(req BulkAddRequest) (BulkAddResult, error) {
 			AccountRole:     "clone",
 			CreatedAt:       model.NowUnixMs(),
 		})
-		added++
 	}
 
-	if added > 0 {
-		if err := a.store.SaveAccounts(existing); err != nil {
+	added := 0
+	if len(parsed) > 0 {
+		if err := a.store.MutateAccounts(func(cur []model.Account) ([]model.Account, bool) {
+			existingSet := make(map[string]bool, len(cur))
+			for _, acc := range cur {
+				existingSet[strings.ToLower(acc.Username)+"@"+acc.ServerID] = true
+			}
+			for _, cand := range parsed {
+				key := strings.ToLower(cand.Username) + "@" + cand.ServerID
+				if existingSet[key] {
+					skipped++
+					continue
+				}
+				existingSet[key] = true
+				cur = append(cur, cand)
+				added++
+			}
+			return cur, added > 0
+		}); err != nil {
 			return BulkAddResult{}, err
 		}
-		a.bumpAndEmitNow()
+		if added > 0 {
+			a.bumpAndEmitNow()
+		}
 	}
 	return BulkAddResult{Added: added, Skipped: skipped}, nil
 }
@@ -526,6 +536,20 @@ func (a *App) UpdateAccount(acc model.Account) error {
 	}
 
 	oldAcc, hadOld := a.store.GetAccountByID(acc.ID)
+	if hadOld && !oldAcc.PendingReg && oldAcc.IsGuestUser && strings.HasPrefix(strings.ToLower(oldAcc.Username), "user") &&
+		acc.PendingReg && strings.HasPrefix(strings.ToUpper(acc.Username), "AUTO_REG_") {
+		// Giữ nguyên acc User (-101) vừa reg xong nếu modal Edit mở trước lúc reg
+		acc.Username = oldAcc.Username
+		acc.Password = ""
+		acc.IsGuestUser = true
+		acc.PendingReg = false
+	}
+	if strings.TrimSpace(acc.Password) != "" {
+		acc.IsGuestUser = false
+		acc.PendingReg = false
+	} else if acc.PendingReg && !strings.HasPrefix(strings.ToUpper(acc.Username), "AUTO_REG_") {
+		acc.PendingReg = false
+	}
 	if acc.ID == "" {
 		acc.ID = newID("acc")
 		acc.CreatedAt = model.NowUnixMs()
@@ -538,8 +562,25 @@ func (a *App) UpdateAccount(acc model.Account) error {
 				acc.AssignedClanID = 0
 			}
 			acc.TitleName, acc.TitleExpiryMs = "", 0
+			acc.LastCharName, acc.LastPlanet = "", ""
+			acc.CharmExpiries = nil
+			acc.SkillLearnReadyAt, acc.SkillLearnLabel = 0, ""
+			acc.SkillLearnMasterMap, acc.SkillLearnMasterNpc = -1, -1
 			acc.ReachedPower, acc.ReachedTask = 0, 0
 			acc.Done, acc.DoneReason = false, ""
+		} else {
+			// Bảo toàn toàn bộ tiến độ/bang/bùa/skill live khi modal Edit giữ snapshot cũ
+			acc.ReachedPower, acc.ReachedTask = oldAcc.ReachedPower, oldAcc.ReachedTask
+			acc.Done, acc.DoneReason = oldAcc.Done, oldAcc.DoneReason
+			acc.LastCharName, acc.LastPlanet = oldAcc.LastCharName, oldAcc.LastPlanet
+			acc.AssignedClanKey, acc.AssignedClanName, acc.AssignedClanID = oldAcc.AssignedClanKey, oldAcc.AssignedClanName, oldAcc.AssignedClanID
+			acc.TitleName, acc.TitleExpiryMs = oldAcc.TitleName, oldAcc.TitleExpiryMs
+			acc.CharmExpiries = oldAcc.CharmExpiries
+			acc.SkillLearnReadyAt, acc.SkillLearnLabel = oldAcc.SkillLearnReadyAt, oldAcc.SkillLearnLabel
+			acc.SkillLearnMasterMap, acc.SkillLearnMasterNpc = oldAcc.SkillLearnMasterMap, oldAcc.SkillLearnMasterNpc
+			if oldAcc.CreatedAt > 0 {
+				acc.CreatedAt = oldAcc.CreatedAt
+			}
 		}
 	}
 	if err := a.store.UpdateAccount(acc); err != nil {
@@ -590,73 +631,80 @@ func (a *App) BulkAssignAccounts(req BulkAssignRequest) error {
 	for _, id := range req.IDs {
 		idSet[id] = true
 	}
-	list := a.store.GetAccounts()
 	prevServerAcc := make(map[string]model.Account)
-	for i := range list {
-		if !idSet[list[i].ID] {
-			continue
-		}
-		if req.SetTag {
-			list[i].Tag = strings.TrimSpace(req.Tag)
-		}
-		if req.SetServer && req.ServerID != "" {
-			if list[i].ServerID != req.ServerID {
-				prevServerAcc[list[i].ID] = list[i]
-				list[i].TitleName, list[i].TitleExpiryMs = "", 0
-				list[i].ReachedPower, list[i].ReachedTask = 0, 0
-				list[i].Done, list[i].DoneReason = false, ""
+	if err := a.store.MutateAccounts(func(list []model.Account) ([]model.Account, bool) {
+		dirty := false
+		for i := range list {
+			if !idSet[list[i].ID] {
+				continue
 			}
-			list[i].ServerID = req.ServerID
-		}
-		if req.SetProf && req.ProfileID != "" {
-			list[i].ProfileID = req.ProfileID
-			if !req.SetTargetTask {
-				list[i].TargetTaskOverride = 0
+			dirty = true
+			if req.SetTag {
+				list[i].Tag = strings.TrimSpace(req.Tag)
 			}
-		}
-		if req.SetTargetTask {
-			if req.TargetTaskOverride < 0 {
-				list[i].TargetTaskOverride = 0
-			} else {
-				list[i].TargetTaskOverride = req.TargetTaskOverride
+			if req.SetServer && req.ServerID != "" {
+				if list[i].ServerID != req.ServerID {
+					prevServerAcc[list[i].ID] = list[i]
+					list[i].TitleName, list[i].TitleExpiryMs = "", 0
+					list[i].LastCharName, list[i].LastPlanet = "", ""
+					list[i].CharmExpiries = nil
+					list[i].SkillLearnReadyAt, list[i].SkillLearnLabel = 0, ""
+					list[i].SkillLearnMasterMap, list[i].SkillLearnMasterNpc = -1, -1
+					list[i].ReachedPower, list[i].ReachedTask = 0, 0
+					list[i].Done, list[i].DoneReason = false, ""
+				}
+				list[i].ServerID = req.ServerID
 			}
-		}
-		if req.SetTargetPower {
-			if req.TargetPowerOverride < 0 {
-				list[i].TargetPowerOverride = 0
-			} else {
-				list[i].TargetPowerOverride = req.TargetPowerOverride
+			if req.SetProf && req.ProfileID != "" {
+				list[i].ProfileID = req.ProfileID
+				if !req.SetTargetTask {
+					list[i].TargetTaskOverride = 0
+				}
 			}
-		}
-		if req.SetGender {
-			list[i].PreferredGender = req.PreferredGender
-		}
-		if req.SetMap {
-			list[i].MapID = req.MapID
-		}
-		if req.SetZone {
-			if req.ZoneID < 0 {
-				req.ZoneID = 0
-			}
-			list[i].ZoneMode = req.ZoneMode
-			list[i].ZoneID = req.ZoneID
-		}
-		if req.SetProxy {
-			if customPrx != "" {
-				list[i].ProxyID = "custom"
-				list[i].CustomProxy = customPrx
-			} else if req.ProxyID != "" {
-				if req.ProxyID == "custom" {
-					list[i].ProxyID = "auto"
-					list[i].CustomProxy = ""
+			if req.SetTargetTask {
+				if req.TargetTaskOverride < 0 {
+					list[i].TargetTaskOverride = 0
 				} else {
-					list[i].ProxyID = req.ProxyID
-					list[i].CustomProxy = ""
+					list[i].TargetTaskOverride = req.TargetTaskOverride
+				}
+			}
+			if req.SetTargetPower {
+				if req.TargetPowerOverride < 0 {
+					list[i].TargetPowerOverride = 0
+				} else {
+					list[i].TargetPowerOverride = req.TargetPowerOverride
+				}
+			}
+			if req.SetGender {
+				list[i].PreferredGender = req.PreferredGender
+			}
+			if req.SetMap {
+				list[i].MapID = req.MapID
+			}
+			if req.SetZone {
+				if req.ZoneID < 0 {
+					req.ZoneID = 0
+				}
+				list[i].ZoneMode = req.ZoneMode
+				list[i].ZoneID = req.ZoneID
+			}
+			if req.SetProxy {
+				if customPrx != "" {
+					list[i].ProxyID = "custom"
+					list[i].CustomProxy = customPrx
+				} else if req.ProxyID != "" {
+					if req.ProxyID == "custom" {
+						list[i].ProxyID = "auto"
+						list[i].CustomProxy = ""
+					} else {
+						list[i].ProxyID = req.ProxyID
+						list[i].CustomProxy = ""
+					}
 				}
 			}
 		}
-	}
-	if err := a.store.SaveAccounts(list); err != nil {
+		return list, dirty
+	}); err != nil {
 		return err
 	}
 	if len(prevServerAcc) > 0 {
@@ -823,12 +871,7 @@ func (a *App) SaveProfile(prof model.FarmProfile) (model.FarmProfile, error) {
 	if prof.ID == "" {
 		prof.ID = newID("prof")
 	}
-	if prof.GameSpeed < 1.0 {
-		prof.GameSpeed = 1.0
-	}
-	if prof.TargetFPS < 6 {
-		prof.TargetFPS = 12
-	}
+	prof = store.NormalizeProfile(prof)
 	if err := a.store.SaveProfile(prof); err != nil {
 		return model.FarmProfile{}, err
 	}
@@ -887,18 +930,56 @@ func (a *App) CheckAllProxies() ([]model.ProxyItem, error) {
 	}
 	targetHost := "dragon1.teamobi.com"
 	targetPort := 14445
-	if svs := a.store.GetServers(); len(svs) > 0 {
+	svMap := make(map[string]model.ServerConfig)
+	svs := a.store.GetServers()
+	for _, sv := range svs {
+		svMap[sv.ID] = sv
+	}
+	pickedSv := false
+	for _, acc := range a.store.GetAccounts() {
+		if acc.Done {
+			continue
+		}
+		if sv, ok := svMap[acc.ServerID]; ok && sv.Host != "" {
+			targetHost = sv.Host
+			if sv.Port > 0 {
+				targetPort = sv.Port
+			}
+			pickedSv = true
+			break
+		}
+	}
+	if !pickedSv && len(svs) > 0 && svs[0].Host != "" {
 		targetHost = svs[0].Host
-		targetPort = svs[0].Port
+		if svs[0].Port > 0 {
+			targetPort = svs[0].Port
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
 	checked := proxy.CheckBatch(ctx, list, targetHost, targetPort, 16)
-	if err := a.store.SaveProxies(checked); err != nil {
+	byID := make(map[string]model.ProxyItem, len(checked))
+	for _, p := range checked {
+		byID[p.ID] = p
+	}
+	merged, err := a.store.MutateProxies(func(cur []model.ProxyItem) ([]model.ProxyItem, bool) {
+		dirty := false
+		for i := range cur {
+			if upd, ok := byID[cur[i].ID]; ok {
+				cur[i].Status = upd.Status
+				cur[i].PingMs = upd.PingMs
+				cur[i].Type = upd.Type
+				cur[i].LastCheckAt = upd.LastCheckAt
+				dirty = true
+			}
+		}
+		return cur, dirty
+	})
+	if err != nil {
 		return nil, err
 	}
 	a.scheduleUIEmit()
-	return checked, nil
+	return merged, nil
 }
 
 func (a *App) DeleteDeadProxies() (int, error) {

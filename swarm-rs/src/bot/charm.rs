@@ -8,7 +8,7 @@ use crate::proto::tx;
 use crate::state::{SessionState, ShopItem};
 use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
-use crate::world::xmap::{move_toward, Navigator};
+use crate::world::xmap::Navigator;
 
 pub const BA_HAT_MIT_NPC_ID: i16 = 21;
 pub const CHARM_TRAVEL_TIMEOUT_MS: i64 = 60_000;
@@ -129,27 +129,17 @@ pub fn build_charm_profile_key(prof: &FarmProfile) -> String {
 }
 
 pub fn detect_charm_id_from_text(folded: &str) -> i32 {
-    if !folded.contains("bua") { return 0; }
-    for (kw, id) in [
-        ("trituex4", 672), ("trituex3", 671), ("tritue", 213), ("manhme", 214),
-        ("datrau", 215), ("oaihung", 216), ("battu", 217), ("deodai", 218), ("thuhut", 219),
-    ] {
-        if folded.contains(kw) { return id; }
-    }
-    0
+    crate::bot::i18n::detect_charm_id_i18n(folded)
 }
 
 pub fn pick_free_charm_option(options: &[String]) -> Option<usize> {
     for (i, raw) in options.iter().enumerate() {
         let f = fold_vi(raw);
-        if f.is_empty() || f.contains("dong") || f.contains("tuchoi") {
-            continue;
-        }
-        if f.contains("bua")
-            && (f.contains("thuong")
-                || f.contains("mienphi")
-                || f.contains("ngaunhien")
-                || f.contains("nhan"))
+        if f.is_empty() || crate::bot::i18n::is_decline_option(&f) { continue; }
+        if crate::bot::i18n::is_charm_word(&f)
+            && ["thuong", "mienphi", "ngaunhien", "nhan", "free", "random", "reward", "gratis", "acak", "hadiah"]
+                .iter()
+                .any(|k| f.contains(k))
         {
             return Some(i);
         }
@@ -160,31 +150,22 @@ pub fn pick_free_charm_option(options: &[String]) -> Option<usize> {
 pub fn pick_charm_buy_option(options: &[String], duration: &str) -> Option<usize> {
     let dur = duration.trim().to_ascii_lowercase();
     let dur_keys: &[&str] = match dur.as_str() {
-        "8h" => &["8gio", "8h"],
-        "1m" => &["1thang", "30ngay"],
-        _ => &["1gio", "1h"],
+        "8h" => &["8gio", "8h", "8hour", "8jam"],
+        "1m" => &["1thang", "30ngay", "1month", "30day", "1bulan", "30hari"],
+        _ => &["1gio", "1h", "1hour", "1jam"],
     };
-
     for (i, raw) in options.iter().enumerate() {
         let f = fold_vi(raw);
-        if f.is_empty()
-            || f.contains("thuong")
-            || f.contains("mienphi")
-            || f.contains("ngaunhien")
-            || f.contains("dong")
-        {
-            continue;
-        }
-        if f.contains("bua") && dur_keys.iter().any(|k| f.contains(k)) {
-            return Some(i);
-        }
+        if f.is_empty() || crate::bot::i18n::is_decline_option(&f)
+            || ["thuong", "mienphi", "ngaunhien", "free", "random", "gratis", "acak"].iter().any(|k| f.contains(k))
+        { continue; }
+        if crate::bot::i18n::is_charm_word(&f) && dur_keys.iter().any(|k| f.contains(k)) { return Some(i); }
     }
-
     for (i, raw) in options.iter().enumerate() {
         let f = fold_vi(raw);
-        if f.contains("cuahangbua") || (f.contains("cuahang") && f.contains("bua")) {
-            return Some(i);
-        }
+        if crate::bot::i18n::is_charm_word(&f)
+            && ["cuahang", "shop", "store", "buy", "toko", "beli"].iter().any(|k| f.contains(k))
+        { return Some(i); }
     }
     None
 }
@@ -204,34 +185,10 @@ pub fn parse_charm_option_id_ms(opt_id: i32, param: i32) -> i64 {
 
 pub fn parse_charm_remain_text_ms(raw: &str) -> i64 {
     let f = fold_vi(raw);
-    let Some(pos) = f.find("conlai") else {
-        return 0;
-    };
-    let rest = &f[pos + 6..];
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && !bytes[i].is_ascii_digit() {
-        i += 1;
-    }
-    let mut j = i;
-    while j < bytes.len() && bytes[j].is_ascii_digit() {
-        j += 1;
-    }
-    if j == i {
-        return 3_600_000;
-    }
-    let n: i64 = rest[i..j.min(i + 9)].parse().unwrap_or(1).max(1);
-    let unit = &rest[j..];
-    let mul = if unit.starts_with("ngay") {
-        86_400_000
-    } else if unit.starts_with("phut") {
-        60_000
-    } else if unit.starts_with("giay") {
-        1_000
-    } else {
-        3_600_000
-    };
-    n.saturating_mul(mul)
+    let has_rem = ["conlai", "remain", "left", "tinggal", "sisa"].iter().any(|k| f.contains(k));
+    if !has_rem { return 0; }
+    let ms = crate::bot::i18n::parse_duration_ms_i18n(raw, false);
+    if ms > 0 { ms } else { 3_600_000 }
 }
 
 pub fn shop_item_charm_remain_ms(item: &ShopItem, world: &SharedWorld) -> i64 {
@@ -414,14 +371,20 @@ impl CharmEngine {
             let rem = shop_item_charm_remain_ms(it, world);
             if rem > 0 {
                 self.charm_expiry_unix_ms.insert(cid, now_unix.saturating_add(rem));
+            } else {
+                self.charm_expiry_unix_ms.remove(&cid);
             }
         }
     }
 
     pub fn on_server_notice(&mut self, text: &str) {
         let f = fold_vi(text);
-        if (f.contains("bua") && (f.contains("danhan") || f.contains("ngaunhien") || f.contains("thuong")))
-            || (f.contains("nhanduoc") && f.contains("bua"))
+        let is_charm = crate::bot::i18n::is_charm_word(&f);
+        if is_charm
+            && (crate::bot::i18n::is_received_gift_text(&f)
+                || ["danhan", "ngaunhien", "thuong", "free", "random", "gratis", "acak"]
+                    .iter()
+                    .any(|k| f.contains(k)))
         {
             self.free_done_day = current_day_bucket().max(1);
             self.free_start_ms = 0;
@@ -492,7 +455,7 @@ impl CharmEngine {
             return Some(("Kiểm tra Bùa 1h miễn phí...".into(), None));
         }
 
-        let arrived = move_toward(st, npc.x, npc.y, 180, true, now_ms, &mut self.buy_move_ms, out);
+        let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.buy_move_ms, out);
         if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 48)
             && now_ms - self.free_last_act_ms >= 1000
         {
@@ -607,8 +570,13 @@ impl CharmEngine {
             if self.buy_shop_opened_ms == 0 {
                 self.buy_shop_opened_ms = now_ms;
             }
-            if st.shop_items.is_empty() && now_ms - self.buy_shop_opened_ms < CHARM_SHOP_POPULATE_WAIT_MS {
-                return Some(("Chờ tải Cửa hàng Bùa...".into(), None));
+            if st.shop_items.is_empty() {
+                if now_ms - self.buy_shop_opened_ms < CHARM_SHOP_POPULATE_WAIT_MS {
+                    return Some(("Chờ tải Cửa hàng Bùa...".into(), None));
+                }
+                self.next_buy_check_ms = now_ms + 900_000;
+                self.finish_buy(st);
+                return Some(("Tạm dừng mua bùa".into(), Some("Cửa hàng Bùa trống sau 3.2s -> thử lại sau 15p".into())));
             }
             if self.buy_cursor == 0 {
                 let c218 = st.shop_items.iter().find(|i| i.template_id == 218).map(|i| i.buy_gold).unwrap_or(0);
@@ -699,7 +667,7 @@ impl CharmEngine {
             }
             if let Some(bidx) = pick_charm_buy_option(&menu.options, &prof.charm_duration) {
                 let opt_fold = fold_vi(&menu.options[bidx]);
-                if opt_fold.contains("gio") || opt_fold.contains("thang") {
+                if ["gio", "thang", "hour", "month", "jam", "bulan", "1h", "8h"].iter().any(|k| opt_fold.contains(k)) {
                     st.shop_open = false;
                     st.shop_items.clear();
                 }
@@ -716,7 +684,7 @@ impl CharmEngine {
         }
 
         if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == BA_HAT_MIT_NPC_ID).cloned() {
-            let arrived = move_toward(st, npc.x, npc.y, 180, true, now_ms, &mut self.buy_move_ms, out);
+            let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.buy_move_ms, out);
             if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 48)
                 && now_ms - self.buy_last_act_ms >= 1000
             {

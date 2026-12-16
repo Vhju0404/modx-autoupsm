@@ -9,18 +9,42 @@ pub fn parse_tile_set(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Resu
     let n_tile = rd.read_u8()? as usize;
     let mut sets = Vec::with_capacity(n_tile);
     for _ in 0..n_tile {
-        let n_type = rd.read_u8()? as usize;
-        let mut rules = Vec::with_capacity(n_type);
-        for _ in 0..n_type {
-            let mask = rd.read_i32()?;
-            let n_idx = rd.read_u8()? as usize;
-            let indices = rd.read_bytes(n_idx)?.to_vec();
-            rules.push((mask, indices));
+        // TeaMobi v250 sends n_tile=37 with only 36 sets (1670B), hitting EOF at tile=36.
+        // Official Controller.cs mutates TileMap.tileType[0..35] in-place before catching EOF,
+        // so we commit all complete sets parsed before EOF instead of discarding the entire table.
+        let Ok(n_type_raw) = rd.read_i8() else { break };
+        if n_type_raw < 0 {
+            break;
         }
-        sets.push(rules);
+        let n_type = n_type_raw as usize;
+        let mut rules = Vec::with_capacity(n_type);
+        let mut eof = false;
+        for _ in 0..n_type {
+            let (Ok(mask), Ok(n_idx_raw)) = (rd.read_i32(), rd.read_i8()) else {
+                eof = true;
+                break;
+            };
+            if n_idx_raw < 0 {
+                eof = true;
+                break;
+            }
+            let Ok(indices) = rd.read_bytes(n_idx_raw as usize) else {
+                eof = true;
+                break;
+            };
+            rules.push((mask, indices.to_vec()));
+        }
+        if !rules.is_empty() || !eof {
+            sets.push(rules);
+        }
+        if eof {
+            break;
+        }
     }
-    if let Ok(mut w) = world.tile_sets.write() {
-        w.sets = sets;
+    if !sets.is_empty() {
+        if let Ok(mut w) = world.tile_sets.write() {
+            w.sets = sets;
+        }
     }
     Ok(())
 }

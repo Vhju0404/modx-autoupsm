@@ -50,65 +50,74 @@ namespace Mod.UpSm
             string raw = (ch.cName ?? "").Trim();
             if (raw.Length == 0) return false;
             string fn = ModConfig.Fold(raw);
-            if (raw.StartsWith("$") || raw.StartsWith("#") || fn.Contains("detu") || fn.Contains("trongtai")
-                || fn.Contains("antrom") || fn.Contains("trom") || fn.Contains("odo") || fn.Contains("virut")
-                || fn.Contains("virus") || fn.Contains("broly"))
+            if (raw.StartsWith("$") || raw.StartsWith("#") || UpSmI18n.ContainsAny(fn,
+                "detu", "disciple", "murid", "trongtai", "referee", "wasit",
+                "antrom", "trom", "thief", "pencuri", "odo", "virut", "virus", "broly"))
                 return false;
 
             string sub = ModConfig.Fold(GetCurrentSubNameLower(me));
             int tid = GetCurrentTaskId(me);
             if (TileMap.mapID == 46)
-                return (fn.Contains("karin") || fn.Contains("thanmeo") || fn.Contains("yajir"))
-                    && (tid >= 10 || sub.Contains("thachdau") || sub.Contains("tapluyen") || sub.Contains("danhbai") || sub.Contains("tieudiet") || sub.Contains("ha"));
+                return UpSmI18n.ContainsAny(fn, "karin", "korin", "thanmeo", "yajir")
+                    && (tid >= 10 || UpSmI18n.ContainsAny(sub, "thachdau", "tapluyen", "danhbai", "tieudiet", "ha",
+                        "challenge", "practice", "defeat", "kill", "train", "tantang", "latihan", "kalahkan", "habisi"));
             if (TileMap.mapID == 47)
-                return fn.Contains("pay")
+                return UpSmI18n.ContainsAny(fn, "pay", "taopaipai", "mercenarytao")
                     && tid >= 10
-                    && !sub.Contains("bochay") && !sub.Contains("dungdo") && !sub.Contains("thapkarin") && !sub.Contains("noichuyen");
+                    && !UpSmI18n.ContainsAny(sub, "bochay", "dungdo", "thapkarin", "noichuyen",
+                        "runaway", "flee", "escape", "encounter", "karintower", "talk", "chat", "lari", "kabur", "menarakarin", "mengobrol");
 
             if (sub.Length == 0) return false;
-            bool kill = sub.Contains("tieudiet") || sub.Contains("danhbai") || sub.Contains("thachdau") || sub.Contains("khieuchien") || sub.Contains("ha");
+            bool kill = UpSmI18n.ContainsAny(sub, "tieudiet", "danhbai", "thachdau", "khieuchien", "ha",
+                "kill", "defeat", "knockout", "beat", "challenge", "fight", "habisi", "kalahkan", "bunuh", "tantang", "lawan");
             if (!kill) return false;
             if (fn.Length >= 3 && sub.Contains(fn)) return true;
             return (sub.Contains("kuku") && fn.Contains("kuku"))
                 || ((sub.Contains("mapdaudinh") || sub.Contains("daudinh")) && (fn.Contains("mapdaudinh") || fn.Contains("daudinh")))
                 || (sub.Contains("rambo") && fn.Contains("rambo"))
-                || (sub.Contains("fide") && fn.Contains("fide"))
-                || ((sub.Contains("tieudoisatthu") || sub.Contains("so4") || sub.Contains("so3") || sub.Contains("so2") || sub.Contains("so1"))
-                    && (fn.Contains("so4") || fn.Contains("so3") || fn.Contains("so2") || fn.Contains("so1") || fn.Contains("tieudoitruong")));
+                || (UpSmI18n.ContainsAny(sub, "fide", "frieza") && UpSmI18n.ContainsAny(fn, "fide", "frieza"))
+                || (UpSmI18n.ContainsAny(sub, "tieudoisatthu", "ginyu", "so4", "so3", "so2", "so1")
+                    && UpSmI18n.ContainsAny(fn, "so4", "so3", "so2", "so1", "tieudoitruong", "ginyu"));
         }
 
         public static bool IsPayPayEncounterStep(Task t, string subFold)
-            => t != null && ((subFold.Contains("dungdo") && (subFold.Contains("pay") || subFold.Contains("77") || t.taskId == 9))
-                || (t.taskId == 9 && t.index == 1 && (subFold.Contains("pay") || subFold.Contains("tau"))));
+        {
+            if (t == null) return false;
+            bool hasPay = UpSmI18n.ContainsAny(subFold, "pay", "77", "tau", "mercenarytao");
+            return (UpSmI18n.ContainsAny(subFold, "dungdo", "encounter", "meet", "bertemu") && (hasPay || t.taskId == 9))
+                || (t.taskId == 9 && t.index == 1 && (hasPay || UpSmI18n.ContainsAny(subFold, "bora", "bomong")));
+        }
 
         public static int ResolveEffectiveMapId(Char me, Task t, int taskMapId, sbyte taskNpcId,
             string subLow, string subFold, long nowMs, long stepEnteredAtMs, UpSmSurvival surv)
         {
-            if (subFold.Contains("heorung") && !subFold.Contains("heorungme") && taskMapId == 28 && !surv.IsMapLocked(27, t.taskId))
+            string kw = ExtractMobKeyword(subLow, t?.taskId ?? 0);
+            if (kw == "heo rừng" && taskMapId == 28 && !surv.IsMapLocked(27, t.taskId))
                 return 27;
 
             if (taskMapId >= 0)
             {
-                if (t.taskId >= 11 && taskMapId >= 21 && taskMapId <= 23 && !subFold.Contains("ong")
-                    && (subFold.Contains("baocao") || subFold.Contains("quylao") || subFold.Contains("guru") || subFold.Contains("vegeta")))
+                if (t.taskId >= 11 && taskMapId >= 21 && taskMapId <= 23
+                    && !UpSmI18n.ContainsAny(subFold, "ong", "gohan", "moori", "paragus")
+                    && UpSmI18n.ContainsAny(subFold, "baocao", "report", "lapor", "quylao", "masterroshi", "roshi", "guru", "vegeta"))
                     return me.cgender == 1 ? 13 : (me.cgender == 2 ? 20 : 5);
 
-                if (taskMapId == 47 && taskNpcId < 0 && (subFold.Contains("thapkarin") || subFold.Contains("timthap")))
+                if (taskMapId == 47 && taskNpcId < 0
+                    && UpSmI18n.ContainsAny(subFold, "thapkarin", "timthap", "karintower", "korintower", "menarakarin", "climb"))
                     return (TileMap.mapID == 46 || (TileMap.mapID == 47 && stepEnteredAtMs > 0 && nowMs - stepEnteredAtMs >= 2200L)) ? 46 : 47;
 
                 return taskMapId;
             }
 
-            string kw = ExtractMobKeyword(subLow);
             if (kw.Length > 0) { int hm = GetHintMapForMob(kw, me.cgender); if (hm >= 0) return hm; }
-            if (subFold.Contains("truyen") || subFold.Contains("doremon")) return me.cgender == 1 ? 13 : (me.cgender == 2 ? 20 : 5);
-            if (subFold.Contains("thanmeo") || subFold.Contains("thapkarin")) return 46;
-            if (subFold.Contains("rungkarin") || subFold.Contains("bomong") || subFold.Contains("pay")) return 47;
-            if (subFold.Contains("thandien")) return 45;
-            if (subFold.Contains("venha") || subFold.Contains("gohan") || subFold.Contains("paragus")) return me.cgender + 21;
-            if (subFold.Contains("quylao") || subFold.Contains("daokame")) return 5;
-            if (subFold.Contains("daoguru")) return 13;
-            if (subFold.Contains("vuavegeta")) return 20;
+            if (UpSmI18n.ContainsAny(subFold, "truyen", "doremon", "comic", "komik")) return me.cgender == 1 ? 13 : (me.cgender == 2 ? 20 : 5);
+            if (UpSmI18n.ContainsAny(subFold, "thanmeo", "thapkarin", "karintower", "karinsama", "korin", "menarakarin")) return 46;
+            if (UpSmI18n.ContainsAny(subFold, "rungkarin", "karinforest", "hutankarin", "bomong", "bora", "pay", "taopaipai")) return 47;
+            if (UpSmI18n.ContainsAny(subFold, "thandien", "kamipalace", "lookout")) return 45;
+            if (UpSmI18n.ContainsAny(subFold, "venha", "gohome", "pulang", "gohan", "paragus", "moori")) return me.cgender + 21;
+            if (UpSmI18n.ContainsAny(subFold, "quylao", "daokame", "kameisland", "pulaukame", "masterroshi", "roshi")) return 5;
+            if (UpSmI18n.ContainsAny(subFold, "daoguru", "guruisland", "pulauguru", "guruelder")) return 13;
+            if (UpSmI18n.ContainsAny(subFold, "vuavegeta", "vegetaking", "rajavegeta")) return 20;
             if (subFold.Contains("kuku") || subFold.Contains("thunglungnappa")) return 68;
             if (subFold.Contains("mapdaudinh") || subFold.Contains("vucnappa")) return 69;
             if (subFold.Contains("rambo") || subFold.Contains("nuinappa")) return 70;
@@ -126,22 +135,17 @@ namespace Mod.UpSm
         {
             if (dstMap == 46 || dstMap == 47) return false;
             if (subCount > 1) return true;
-            if (!string.IsNullOrEmpty(subFold) && (subFold.Contains("ngocrong") || subFold.Contains("7sao")
-                || subFold.Contains("tieudiet") || subFold.Contains("danhbai") || subFold.Contains("danhbon")
-                || subFold.Contains("laytruyen") || subFold.Contains("danhquai") || subFold.Contains("giet")))
+            if (!string.IsNullOrEmpty(subFold) && UpSmI18n.ContainsAny(subFold,
+                "ngocrong", "7sao", "dragonball", "7star", "bolanaga", "7bintang",
+                "tieudiet", "danhbai", "danhbon", "laytruyen", "danhquai", "giet",
+                "kill", "defeat", "knockout", "beat", "gather", "collect", "hunt", "comic",
+                "habisi", "kalahkan", "bunuh", "kumpulkan", "komik"))
                 return true;
             return taskId == 8 && index == 1;
         }
 
-        public static string ExtractMobKeyword(string subLow)
-        {
-            string[] mobs = { "mộc nhân", "khủng long mẹ", "khủng long", "lợn lòi mẹ", "lợn lòi", "quỷ đất mẹ", "quỷ đất",
-                "thằn lằn mẹ", "thằn lằn bay", "phi long mẹ", "phi long", "quỷ bay mẹ", "quỷ bay",
-                "ốc mượn hồn", "ốc sên", "heo xayda mẹ", "heo rừng mẹ", "heo rừng", "heo da xanh", "heo xayda",
-                "bulon", "ukulele", "quỷ mập", "tambourine", "drum", "akkuman" };
-            for (int i = 0; i < mobs.Length; i++) if (subLow.Contains(mobs[i], StringComparison.Ordinal)) return mobs[i];
-            return "";
-        }
+        public static string ExtractMobKeyword(string subLow, int taskId = 0)
+            => UpSmI18n.ExtractMobKeyword(subLow, taskId);
 
         public static int[] GetMobTemplateIds(string kw) => kw switch
         {
@@ -171,22 +175,12 @@ namespace Mod.UpSm
         };
 
         public static long ExtractPowerRequirement(string subLow)
-        {
-            string f = ModConfig.Fold(subLow);
-            if (!f.Contains("sucmanh")) return 0;
-            Match m = NumRegex.Match(subLow);
-            if (!m.Success) return 0;
-            string digits = m.Groups[1].Value.Replace(".", "").Replace(",", "");
-            if (!long.TryParse(digits, out long val) || val < 1000L) return 0;
-            if (f.Contains("trieu")) val *= 1000000L;
-            else if (f.Contains("nghin") || f.Contains("ngan")) val *= 1000L;
-            return val;
-        }
+            => UpSmI18n.ExtractPowerRequirement(subLow);
 
         public static bool IsPromoMenu(MyVector items)
         {
             if (items == null) return false;
-            string[] promo = { "goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
+            string[] promo = { "goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone", "promotion", "promo" };
             for (int i = 0; i < items.size(); i++)
             {
                 string f = ModConfig.Fold(GameOps.GetCommandText(items.elementAt(i) as Command));
@@ -199,28 +193,35 @@ namespace Mod.UpSm
         {
             string f = ModConfig.Fold((title ?? "") + " " + (firstFieldName ?? ""));
             if (f.Length == 0) return false;
-            return f.Contains("matanthu", StringComparison.Ordinal)
-                || f.Contains("tanthunro", StringComparison.Ordinal)
-                || f.Contains("giftcode", StringComparison.Ordinal)
-                || f.Contains("maqua", StringComparison.Ordinal)
-                || f.Contains("nhapma", StringComparison.Ordinal);
+            return UpSmI18n.ContainsAny(f, "matanthu", "tanthunro", "giftcode", "maqua", "nhapma", "entercode", "code", "gift", "kode", "hadiah");
         }
 
         private static bool IsAvoidQuestMenuOption(string f)
         {
-            if (f.Length == 0) return true;
-            if (f == "dong" || f == "khong" || f == "donglai" || f == "dongmenu" || f == "dongcua"
-                || f.StartsWith("khongdong", StringComparison.Ordinal) || f.Contains("khongcamon", StringComparison.Ordinal))
-                return true;
-            string[] avoid = { "tuchoi", "huy", "cuahang", "shop", "nap", "matkhau", "xoa", "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh", "giaitan", "nhiemvukol", "kol", "nhiemvubang", "conghien", "tanghoptra", "doidiem", "kiemtralai", "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
+            if (f.Length == 0 || UpSmI18n.IsDeclineOption(f)) return true;
+            string[] avoid = {
+                "cuahang", "shop", "store", "toko", "nap", "topup", "recharge", "matkhau", "password", "xoa", "delete",
+                "hangngay", "daily", "harian", "thanhtich", "achievement", "prestasi", "bxh", "rank", "peringkat",
+                "sukien", "event", "acara", "vip", "ngoc", "gem", "ruby", "permata",
+                "nangcap", "upgrade", "tingkatkan", "kethatnhanh", "fast", "quick", "cepat", "giaitan", "disband",
+                "nhiemvukol", "kol", "nhiemvubang", "clanquest", "conghien", "donate", "tanghoptra", "doidiem", "exchange",
+                "kiemtralai", "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone"
+            };
             return ContainsAny(f, avoid);
         }
 
         public static int ChooseQuestMenuIndex(MyVector items)
         {
-            string[] prio = { "thachdau", "tapluyen", "truyentranh", "duatruyen", "giaotruyen", "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh", "thuhoach", "baisu", "gianhap", "dongy", "ok", "noichuyen", "tieptuc", "hoc" };
-            string[] promo = { "goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone" };
-            string[] decline = { "tuchoi", "khong", "boqua", "huy" };
+            string[] prio = {
+                "thachdau", "challenge", "tantang", "tapluyen", "practice", "latihan", "train",
+                "truyentranh", "duatruyen", "giaotruyen", "comic", "komik",
+                "nhannhiemvu", "nhiemvu", "quest", "mission", "misi", "task",
+                "baocao", "report", "lapor", "hoanthanh", "complete", "finish", "selesai",
+                "thuhoach", "harvest", "panen", "baisu", "gianhap", "join", "gabung",
+                "dongy", "agree", "accept", "yes", "ok", "ya", "setuju", "terima",
+                "noichuyen", "chat", "talk", "mengobrol", "bicara", "tieptuc", "continue", "lanjut", "hoc", "learn", "belajar"
+            };
+            string[] promo = { "goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone", "promotion", "promo" };
             for (int p = 0; p < prio.Length; p++)
             {
                 for (int i = 0; i < items.size(); i++)
@@ -238,7 +239,7 @@ namespace Mod.UpSm
                 string f = ModConfig.Fold(GameOps.GetCommandText(items.elementAt(i) as Command));
                 if (f.Length == 0) continue;
                 if (ContainsAny(f, promo)) hasPromo = true;
-                if (declineIdx < 0 && (f == "dong" || ContainsAny(f, decline))) declineIdx = i;
+                if (declineIdx < 0 && UpSmI18n.IsDeclineOption(f)) declineIdx = i;
             }
             if (hasPromo && declineIdx >= 0) return declineIdx;
             for (int i = 0; i < items.size(); i++)

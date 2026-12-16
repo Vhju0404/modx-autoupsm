@@ -62,7 +62,7 @@ func normalizeClanConfig(cfg model.ClanPipelineConfig) model.ClanPipelineConfig 
 	if cfg.AutoCreateGoldNeed <= 0 {
 		cfg.AutoCreateGoldNeed = 10000
 	}
-	if cfg.GoldMuleSpotMap == 0 {
+	if cfg.GoldMuleSpotMap < -1 {
 		cfg.GoldMuleSpotMap = -1
 	}
 	if cfg.GoldMuleZoneID < -1 {
@@ -177,6 +177,18 @@ func (s *Store) MutateClans(fn func([]model.ClanTarget) bool) error {
 	if !fn(s.Clans) {
 		return nil
 	}
+	return writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
+}
+
+// MutateClansSlice biến đổi nguyên tử (thêm/xóa/sửa) toàn bộ danh sách Clans dưới Store.mu, tránh lost-update.
+func (s *Store) MutateClansSlice(fn func([]model.ClanTarget) ([]model.ClanTarget, bool)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next, changed := fn(s.Clans)
+	if !changed {
+		return nil
+	}
+	s.Clans = next
 	return writeJSONAtomic(filepath.Join(s.dataDir, "clans.json"), s.Clans)
 }
 

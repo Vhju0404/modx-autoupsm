@@ -40,35 +40,39 @@ impl ClanBeanEngine {
 
     pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
         let f = fold_vi(text);
-        if f.contains("dau")
-            && (f.contains("khongco")
-                || f.contains("het")
-                || f.contains("khongdu")
-                || f.contains("khongtimthay")
-                || f.contains("ruong"))
+        let is_bean = ["dau", "bean", "senzu", "kacang"].iter().any(|k| f.contains(k));
+        if is_bean
+            && [
+                "khongco", "het", "khongdu", "khongtimthay", "ruong",
+                "noban", "nobean", "outof", "notenough", "chest", "box",
+                "tidakada", "habis", "tidakcukup", "peti",
+            ]
+            .iter()
+            .any(|k| f.contains(k))
         {
             self.box_confirmed_empty = true;
             self.donate_backoff_until_ms = now_ms + 900_000;
             return;
         }
-        if (f.contains("xindau") || f.contains("daunhan"))
-            && (f.contains("phut") || f.contains("giay") || f.contains("cho") || f.contains("doi"))
-        {
+        let is_wait = ["phut", "giay", "cho", "doi", "min", "sec", "wait", "menit", "detik", "tunggu"]
+            .iter()
+            .any(|k| f.contains(k));
+        if (is_bean || f.contains("xindau") || f.contains("daunhan") || f.contains("askbean") || f.contains("mintakacang")) && is_wait {
             self.last_ask_ms = now_ms;
             return;
         }
         if self.last_donated_msg_id > 0
-            && (f.contains("dadu") || f.contains("khongthecho") || (f.contains("dau") && f.contains("du")))
+            && (["dadu", "khongthecho", "alreadyfull", "cannotdonate", "sudahcukup", "tidakbisamemberi"]
+                .iter()
+                .any(|k| f.contains(k))
+                || (is_bean && ["du", "full", "cukup"].iter().any(|k| f.contains(k))))
         {
             self.msg_cooldown_until
                 .insert(self.last_donated_msg_id, now_ms + 120_000);
             self.donate_backoff_until_ms = now_ms + 8_000;
             return;
         }
-        if self.last_donate_ms > 0
-            && now_ms - self.last_donate_ms < 4000
-            && (f.contains("giay") || f.contains("cho") || f.contains("doi"))
-        {
+        if self.last_donate_ms > 0 && now_ms - self.last_donate_ms < 4000 && is_wait {
             self.donate_backoff_until_ms = now_ms + 10_000;
         }
     }

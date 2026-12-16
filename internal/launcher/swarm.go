@@ -19,19 +19,20 @@ import (
 // SwarmDaemon quản lý 1 tiến trình Rust IOCP duy nhất (nro-swarm.exe --daemon)
 // gánh hàng trăm/nghìn tài khoản treo ngầm (~45 KB RAM/acc, 0 cửa sổ, 0 GDI).
 type SwarmDaemon struct {
-	mu       sync.Mutex
-	cmd      *exec.Cmd
-	stdin    io.WriteCloser
-	pid      int
-	running  bool
-	active   map[string]bool
-	onExit   func(accountID, reason string)
-	readyCh  chan struct{}
+	mu      sync.Mutex
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	pid     int
+	running bool
+	active  map[string]uint64
+	nextGen uint64
+	onExit  func(accountID, reason string)
+	readyCh chan struct{}
 }
 
 func NewSwarmDaemon(onAccountExit func(accountID, reason string)) *SwarmDaemon {
 	return &SwarmDaemon{
-		active: make(map[string]bool),
+		active: make(map[string]uint64),
 		onExit: onAccountExit,
 	}
 }
@@ -67,7 +68,11 @@ func IsSwarmAvailable(gameExePath string) bool {
 func (d *SwarmDaemon) IsAccountActive(accountID string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.running && d.active[accountID]
+	if !d.running {
+		return false
+	}
+	_, ok := d.active[accountID]
+	return ok
 }
 
 func (d *SwarmDaemon) PID() int {
@@ -114,13 +119,34 @@ func (d *SwarmDaemon) ensureStartedLocked(gameExePath string) error {
 		return err
 	}
 
+	oldStdin := d.stdin
+	var orphaned []string
+	if len(d.active) > 0 {
+		orphaned = make([]string, 0, len(d.active))
+		for id := range d.active {
+			orphaned = append(orphaned, id)
+		}
+	}
+	cb := d.onExit
+
 	d.cmd = cmd
 	d.stdin = stdin
 	d.pid = cmd.Process.Pid
 	d.running = true
-	d.active = make(map[string]bool)
+	d.active = make(map[string]uint64)
 	ready := make(chan struct{})
 	d.readyCh = ready
+
+	if oldStdin != nil {
+		_ = oldStdin.Close()
+	}
+	if len(orphaned) > 0 && cb != nil {
+		go func(ids []string) {
+			for _, id := range ids {
+				cb(id, "swarm daemon exited")
+			}
+		}(orphaned)
+	}
 
 	go d.readLoop(cmd, stdout, ready)
 	return nil
@@ -130,7 +156,22 @@ type daemonEventMsg struct {
 	Ev        string `json:"ev"`
 	PID       int    `json:"pid"`
 	AccountID string `json:"account_id"`
+	LaunchSeq uint64 `json:"launch_seq"`
 	Reason    string `json:"reason"`
+}
+
+func (d *SwarmDaemon) handleStoppedEvent(accountID string, launchSeq uint64, reason string) {
+	d.mu.Lock()
+	curSeq, wasActive := d.active[accountID]
+	matched := wasActive && (launchSeq == 0 || curSeq == 0 || curSeq == launchSeq)
+	if matched {
+		delete(d.active, accountID)
+	}
+	cb := d.onExit
+	d.mu.Unlock()
+	if matched && cb != nil {
+		cb(accountID, reason)
+	}
 }
 
 func (d *SwarmDaemon) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, ready chan struct{}) {
@@ -157,14 +198,7 @@ func (d *SwarmDaemon) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, ready chan s
 		case "ready":
 			closeReady()
 		case "stopped":
-			d.mu.Lock()
-			wasActive := d.active[ev.AccountID]
-			delete(d.active, ev.AccountID)
-			cb := d.onExit
-			d.mu.Unlock()
-			if wasActive && cb != nil {
-				cb(ev.AccountID, ev.Reason)
-			}
+			d.handleStoppedEvent(ev.AccountID, ev.LaunchSeq, ev.Reason)
 		}
 	}
 	closeReady()
@@ -176,7 +210,7 @@ func (d *SwarmDaemon) readLoop(cmd *exec.Cmd, stdout io.ReadCloser, ready chan s
 		for id := range d.active {
 			orphaned = append(orphaned, id)
 		}
-		d.active = make(map[string]bool)
+		d.active = make(map[string]uint64)
 		d.running = false
 		d.pid = 0
 		d.cmd = nil
@@ -215,6 +249,16 @@ func (d *SwarmDaemon) StartAccount(spec LaunchSpec) (int, error) {
 		zoneID = spec.Profile.FixedZoneID
 	}
 
+	d.mu.Lock()
+	mySeq := spec.LaunchSeq
+	if mySeq == 0 {
+		d.nextGen++
+		mySeq = d.nextGen
+	} else if mySeq > d.nextGen {
+		d.nextGen = mySeq
+	}
+	d.mu.Unlock()
+
 	req := map[string]interface{}{
 		"op":                    "start",
 		"account_id":            spec.Account.ID,
@@ -237,6 +281,7 @@ func (d *SwarmDaemon) StartAccount(spec LaunchSpec) (int, error) {
 		"assigned_clan_id":      spec.Account.AssignedClanID,
 		"assigned_clan_name":    spec.Account.AssignedClanName,
 		"clan_join_mode":        spec.ClanJoinMode,
+		"launch_seq":            mySeq,
 		"profile":               spec.Profile,
 	}
 	b, err := json.Marshal(req)
@@ -253,27 +298,36 @@ func (d *SwarmDaemon) StartAccount(spec LaunchSpec) (int, error) {
 	if _, err := d.stdin.Write(b); err != nil {
 		return 0, fmt.Errorf("ghi lệnh swarm thất bại: %w", err)
 	}
-	d.active[spec.Account.ID] = true
+	d.active[spec.Account.ID] = mySeq
 	return d.pid, nil
 }
 
 func (d *SwarmDaemon) StopAccount(accountID string) {
-	req := map[string]string{
+	d.StopAccountWithSeq(accountID, 0)
+}
+
+func (d *SwarmDaemon) StopAccountWithSeq(accountID string, launchSeq uint64) {
+	req := map[string]interface{}{
 		"op":         "stop",
 		"account_id": accountID,
+		"launch_seq": launchSeq,
 	}
 	b, _ := json.Marshal(req)
 	b = append(b, '\n')
 
 	d.mu.Lock()
-	delete(d.active, accountID)
-	stdin := d.stdin
-	running := d.running
-	d.mu.Unlock()
-
-	if running && stdin != nil {
-		_, _ = stdin.Write(b)
+	if curSeq, ok := d.active[accountID]; ok {
+		if launchSeq == 0 || curSeq == 0 || curSeq == launchSeq {
+			delete(d.active, accountID)
+		} else {
+			d.mu.Unlock()
+			return
+		}
 	}
+	if d.running && d.stdin != nil {
+		_, _ = d.stdin.Write(b)
+	}
+	d.mu.Unlock()
 }
 
 func (d *SwarmDaemon) Shutdown() {
@@ -281,17 +335,17 @@ func (d *SwarmDaemon) Shutdown() {
 	stdin := d.stdin
 	pid := d.pid
 	running := d.running
-	d.active = make(map[string]bool)
+	d.active = make(map[string]uint64)
 	d.running = false
 	d.stdin = nil
 	d.cmd = nil
 	d.pid = 0
-	d.mu.Unlock()
-
 	if running && stdin != nil {
 		_, _ = stdin.Write([]byte("{\"op\":\"shutdown\"}\n"))
 		_ = stdin.Close()
 	}
+	d.mu.Unlock()
+
 	if pid > 0 {
 		for waited := 0; waited < 600 && IsProcessAlive(pid); waited += 50 {
 			time.Sleep(50 * time.Millisecond)

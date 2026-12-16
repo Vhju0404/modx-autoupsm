@@ -670,8 +670,63 @@ namespace Mod.UpSm
                 && !UpSmShopGear.ShouldSkipEmptyShopTripPure(false, 0L, true)
                 && !UpSmShopGear.ShouldSkipEmptyShopTripPure(true, 1_000L, false);
 
-            check("Hoi quy v263: TDLT + AIMD + Bua + Bo Mong + Tao Bang + Skill 3 + Hoc Skill Su Phu + Namek Buff Team + MapGate + ZeroConflictZone + BagView + ShopGear + AuditFix + ChallengeNV16 + Pass14 + Pass23 + Pass25",
-                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && ecoLiteCleanOk && tunerOk && charmOk && charmStateOk && dailyOk && payPayGateOk && skillPickOk && zoneOk && cdFastOk && skill3Ok && groupDropOk && homePeaOk && clanBeanOk && nv14CombatOk && mapGateOk && skillLearnOk && nmTeamHealOk && zeroConflictZoneOk && bagViewOk && shopGearOk && map44FixOk && auditFixOk && challengeOk && zoneDeathLockOk && pass14Ok && pass23Ok && pass25Ok);
+            // Pass 27: T_CENTER block + inward portal goal + ApproachEscState + seeded zone rotation
+            int[] tcTypes = new int[40 * 20];
+            for (int x = 0; x < 40; x++) tcTypes[15 * 40 + x] = TileMap.T_TOP;
+            for (int y = 4; y < 20; y++) tcTypes[y * 40 + 39] = TileMap.T_SOLIDGROUND;
+            tcTypes[14 * 40 + 18] = TileMap.T_CENTER;
+            bool tcWallOk = Mod.Core.TilePathfinder.TryComputeNextHop(40, 20, tcTypes, 420, 360, 468, 360, 48, out int tcx, out int tcy, out _)
+                && !(tcx == 444 && tcy == 360);
+            bool tcGoalOk = Mod.Core.TilePathfinder.TryComputeNextHop(40, 20, tcTypes, 120, 360, 956, 360, 48, out int tgx, out int tgy, out _)
+                && tgx > 120 && tgy <= 360 && tgy >= 312;
+            var esc = new Mod.Core.ApproachEscState();
+            bool escOk = esc.Evaluate(5, 200, 0, 1000) == Mod.Core.ApproachMode.Ground
+                && esc.Evaluate(5, 200, 1, 1500) == Mod.Core.ApproachMode.FlyOver
+                && esc.Evaluate(5, 180, 2, 2600) == Mod.Core.ApproachMode.Unreachable;
+            var eqZones = new List<(int zoneId, int numPlayers, int cap, bool blacklisted)>();
+            for (int z = 0; z < 15; z++) eqZones.Add((z, 0, 15, false));
+            int zs1 = UpSmCombatHelper.PickSafeBestZoneSeededPure(0, 3, 4, true, eqZones, 101);
+            int zs2 = UpSmCombatHelper.PickSafeBestZoneSeededPure(0, 3, 4, true, eqZones, 102);
+            bool pass27Ok = tcWallOk && tcGoalOk && escOk && zs1 >= 0 && zs2 >= 0 && zs1 != zs2;
+
+            // Audit regression: custom profile parity + Store/Sell slot blacklist & 5-try unstorable cap
+            var custProf = new UpSmProfile { MilestoneMode = "custom", TargetPower = 0, TargetTaskID = 15, DoMainQuest = false };
+            var custProfQ = new UpSmProfile { MilestoneMode = "custom", TargetPower = 0, TargetTaskID = 15, DoMainQuest = true };
+            var m1m5Prof = new UpSmProfile { MilestoneMode = "moc_3_1m5", TargetPower = 0 };
+            var czGuard = new UpSmCombatAndZone();
+            czGuard.MarkUnsellableSlot(0, 10, 10_000L);
+            bool unsellGuardOk = czGuard.IsUnsellableSlot(0, 10, 20_000L)
+                && !czGuard.IsUnsellableSlot(0, 11, 20_000L)
+                && !czGuard.IsUnsellableSlot(0, 10, 620_000L);
+            bool storeCapOk = true;
+            for (int attempt = 1; attempt <= 5; attempt++) storeCapOk &= !czGuard.RecordStoreAttempt(2, 20, 10_000L + attempt * 1000L);
+            storeCapOk &= czGuard.RecordStoreAttempt(2, 20, 20_000L) && czGuard.IsUnstorableSlot(2, 20, 25_000L);
+            var tplA = new ItemTemplate(10, 0, 0, "Ao", "", 0, 0, 0, 0, false);
+            var tplB = new ItemTemplate(11, 0, 0, "Ao2", "", 0, 0, 0, 0, false);
+            var bagChar = new Char
+            {
+                cgender = 0,
+                cPower = 1000,
+                arrItemBody = new[] { new Item { template = tplA, itemOption = new[] { new ItemOption { optionTemplate = new ItemOptionTemplate { id = 47, name = "" }, param = 999 } } } },
+                arrItemBag = new[]
+                {
+                    new Item { indexUI = 0, template = tplA, itemOption = new[] { new ItemOption { optionTemplate = new ItemOptionTemplate { id = 107, name = "" }, param = 4 } } },
+                    new Item { indexUI = 1, template = tplB, itemOption = new[] { new ItemOption { optionTemplate = new ItemOptionTemplate { id = 107, name = "" }, param = 4 } } },
+                }
+            };
+            var ssProf = new UpSmProfile { KeepAllSKH = false, MinKeepStars = 3 };
+            int storableFiltered = UpSmCombatHelper.FindStorableLootBagIndex(bagChar, ssProf, (s, t) => s == 0 && t == 10);
+            var trashProf = new UpSmProfile { KeepAllSKH = false, MinKeepStars = 99 };
+            int trashFiltered = UpSmCombatHelper.FindTrashBagIndex(bagChar, trashProf, (s, t) => czGuard.IsUnsellableSlot(s, t, 20_000L));
+            bool auditV264Ok = custProf.GetEffectiveTargetPower() == 0L
+                && custProf.GetEffectiveTargetTaskId() == 0
+                && custProfQ.GetEffectiveTargetTaskId() == 15
+                && m1m5Prof.GetEffectiveTargetPower() == 1_500_000L
+                && unsellGuardOk && storeCapOk
+                && storableFiltered == 1 && trashFiltered == 1;
+
+            check("Hoi quy v263: TDLT + AIMD + Bua + Bo Mong + Tao Bang + Skill 3 + Hoc Skill Su Phu + Namek Buff Team + MapGate + ZeroConflictZone + BagView + ShopGear + AuditFix + ChallengeNV16 + Pass14 + Pass23 + Pass25 + Pass27 + AuditV264",
+                rangeOk && hoverFixOk && clusterOk && respawnAliveOk && tdltExactOk && ecoLiteCleanOk && tunerOk && charmOk && charmStateOk && dailyOk && payPayGateOk && skillPickOk && zoneOk && cdFastOk && skill3Ok && groupDropOk && homePeaOk && clanBeanOk && nv14CombatOk && mapGateOk && skillLearnOk && nmTeamHealOk && zeroConflictZoneOk && bagViewOk && shopGearOk && map44FixOk && auditFixOk && challengeOk && zoneDeathLockOk && pass14Ok && pass23Ok && pass25Ok && pass27Ok && auditV264Ok);
         }
     }
 }

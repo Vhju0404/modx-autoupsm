@@ -477,8 +477,8 @@ public sealed class Win32Host
 
     public void ResizeWindow(int w, int h)
     {
-        w = System.Math.Clamp(w, 280, 1600);
-        h = System.Math.Clamp(h, 180, 1000);
+        w = System.Math.Clamp(w, 160, 1600);
+        h = System.Math.Clamp(h, 120, 1000);
         if (window == IntPtr.Zero || (w == clientW && h == clientH)) return;
         RECT rect = new RECT { left = 0, top = 0, right = w, bottom = h };
         AdjustWindowRectEx(ref rect, WindowStyle, false, 0);

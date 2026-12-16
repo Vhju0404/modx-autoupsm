@@ -32,8 +32,79 @@ func (m *Manager) ensureSquadMapsLocked() {
 	if m.squadActiveFounder == nil {
 		m.squadActiveFounder = make(map[string]string)
 	}
+	if m.squadExtraFounders == nil {
+		m.squadExtraFounders = make(map[string][]string)
+	}
 	if m.dailyExhaustedDay == nil {
 		m.dailyExhaustedDay = make(map[string]string)
+	}
+}
+
+func (m *Manager) removeSquadFounderLocked(svID, accID string) bool {
+	removed := false
+	if m.squadActiveFounder[svID] == accID {
+		delete(m.squadActiveFounder, svID)
+		removed = true
+	}
+	extras := m.squadExtraFounders[svID]
+	if len(extras) > 0 {
+		kept := extras[:0]
+		for _, id := range extras {
+			if id == accID {
+				removed = true
+			} else {
+				kept = append(kept, id)
+			}
+		}
+		if len(kept) == 0 {
+			delete(m.squadExtraFounders, svID)
+		} else {
+			m.squadExtraFounders[svID] = kept
+		}
+	}
+	if m.squadActiveFounder[svID] == "" && len(m.squadExtraFounders[svID]) > 0 {
+		m.squadActiveFounder[svID] = m.squadExtraFounders[svID][0]
+		if len(m.squadExtraFounders[svID]) == 1 {
+			delete(m.squadExtraFounders, svID)
+		} else {
+			m.squadExtraFounders[svID] = m.squadExtraFounders[svID][1:]
+		}
+	}
+	return removed
+}
+
+func (m *Manager) isAnySquadFounderLocked(svID, accID string) bool {
+	if accID == "" {
+		return false
+	}
+	if m.squadActiveFounder[svID] == accID {
+		return true
+	}
+	for _, id := range m.squadExtraFounders[svID] {
+		if id == accID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) allSquadFoundersLocked(svID string) []string {
+	var out []string
+	if f := m.squadActiveFounder[svID]; f != "" {
+		out = append(out, f)
+	}
+	out = append(out, m.squadExtraFounders[svID]...)
+	return out
+}
+
+func (m *Manager) addSquadFounderLocked(svID, accID string) {
+	if accID == "" || m.isAnySquadFounderLocked(svID, accID) {
+		return
+	}
+	if m.squadActiveFounder[svID] == "" {
+		m.squadActiveFounder[svID] = accID
+	} else {
+		m.squadExtraFounders[svID] = append(m.squadExtraFounders[svID], accID)
 	}
 }
 
@@ -43,6 +114,76 @@ func todayVNDateKey() string {
 
 func isSquadAutoCreateMode(mode string) bool {
 	return mode == "auto_create_daily" || mode == "auto_create_gold_mule" || mode == "auto_create_farm"
+}
+
+func buildAutoCreateClanAssignCmd(
+	method string,
+	goldNeed int64,
+	namePrefix string,
+	sllPipeline bool,
+	squadLeader bool,
+	dailyLevel int,
+	doMob, doGold, doKill, doThief bool,
+) protocol.ServerCmd {
+	return protocol.ServerCmd{
+		Cmd: "clan_create_assign",
+		Data: map[string]interface{}{
+			"method":         method,
+			"gold_need":      goldNeed,
+			"name_prefix":    namePrefix,
+			"daily_level":    dailyLevel,
+			"daily_do_mob":   doMob,
+			"daily_do_gold":  doGold,
+			"daily_do_kill":  doKill,
+			"daily_do_thief": doThief,
+			"sll_pipeline":   sllPipeline,
+			"squad_leader":   squadLeader,
+		},
+	}
+}
+
+func (m *Manager) sendPipelineAutoCreateAssign(accID string, cfg model.ClanPipelineConfig) error {
+	return m.hub.SendTo(accID, buildAutoCreateClanAssignCmd(
+		cfg.AutoCreateMode,
+		cfg.AutoCreateGoldNeed,
+		cfg.AutoCreateNamePrefix,
+		true,
+		false,
+		cfg.DailyLevel,
+		cfg.DailyDoMob,
+		cfg.DailyDoGold,
+		cfg.DailyDoKill,
+		cfg.DailyDoThief,
+	))
+}
+
+func resolveSquadFounderMethod(profileClanMode string, allExhausted bool) string {
+	switch profileClanMode {
+	case "auto_create_gold_mule":
+		return "gold_mule"
+	case "auto_create_farm":
+		return "farm"
+	default:
+		if allExhausted {
+			return "farm"
+		}
+		return "daily_quest"
+	}
+}
+
+func (m *Manager) touchSquadActivity(accID string) {
+	if accID == "" {
+		return
+	}
+	nowMs := model.NowUnixMs()
+	m.mu.Lock()
+	m.ensureSquadMapsLocked()
+	for _, sc := range m.squadClans {
+		if !sc.LeaderReleased && (sc.LeaderID == accID || sc.AssignedMembers[accID]) {
+			sc.LastActivityAt = nowMs
+		}
+	}
+	m.mu.Unlock()
 }
 
 func isSquadClanEligible(rt *model.AccountRuntime) bool {
@@ -56,7 +197,8 @@ func isSquadClanEligible(rt *model.AccountRuntime) bool {
 		return false
 	}
 	low := strings.ToLower(rt.TaskTitle)
-	return strings.Contains(low, "bang hội") || strings.Contains(low, "vào 1 bang") || strings.Contains(low, "gia nhập bang")
+	return strings.Contains(low, "bang hội") || strings.Contains(low, "vào 1 bang") || strings.Contains(low, "gia nhập bang") ||
+		strings.Contains(low, "clan") || strings.Contains(low, "klan") || strings.Contains(low, "guild")
 }
 
 // registerSquadClanOnCreated tạo 1 phòng Bang đội hình 10 acc (1 Chủ Bang + tối đa 9 thành viên)
@@ -76,9 +218,7 @@ func (m *Manager) registerSquadClanOnCreated(acc model.Account, cid int, cname s
 
 	m.mu.Lock()
 	m.ensureSquadMapsLocked()
-	if m.squadActiveFounder[acc.ServerID] == acc.ID {
-		delete(m.squadActiveFounder, acc.ServerID)
-	}
+	m.removeSquadFounderLocked(acc.ServerID, acc.ID)
 	if rt := m.runtimes[acc.ID]; rt != nil {
 		rt.HasClan = true
 		rt.ClanID = cid
@@ -114,8 +254,7 @@ func (m *Manager) onDailyGoldFailed(acc model.Account, msg string) {
 	m.mu.Lock()
 	m.ensureSquadMapsLocked()
 	m.dailyExhaustedDay[acc.ID] = today
-	if m.squadActiveFounder[acc.ServerID] == acc.ID {
-		delete(m.squadActiveFounder, acc.ServerID)
+	if m.removeSquadFounderLocked(acc.ServerID, acc.ID) {
 		clearCmd = true
 	}
 	m.mu.Unlock()
@@ -133,7 +272,7 @@ func (m *Manager) onDailyGoldFailed(acc model.Account, msg string) {
 // 3) Khi cả đội đã vào đủ (hoặc full 10/10) -> thả Chủ Bang khỏi trạng thái trực duyệt để cả 10 acc đi cày & làm NV Bang chung!
 func (m *Manager) tickSquadClanRelay() {
 	cfg := m.store.GetClanConfig()
-	if cfg.Enabled && cfg.AutoCreateMode != "off" {
+	if cfg.Enabled {
 		return
 	}
 
@@ -164,7 +303,7 @@ func (m *Manager) tickSquadClanRelay() {
 	// Gom danh sách acc thuộc chế độ auto_create_* theo từng server (bỏ qua Mốc 2 NV#12 vì đến NV vào bang là ngưng, không tạo bang)
 	squadBySv := make(map[string][]model.Account)
 	for _, a := range accs {
-		if isAuxRole(a.AccountRole) {
+		if isAuxRole(a.AccountRole) || a.AssignedClanKey != "" {
 			continue
 		}
 		p, ok := profMap[a.ProfileID]
@@ -252,10 +391,17 @@ func (m *Manager) tickSquadClanRelay() {
 	// Pha 1: Cập nhật các Bang đội hình đang mở, kéo tối đa 9 thành viên vào và giải phóng Chủ Bang khi đủ
 	for key, sc := range m.squadClans {
 		if sc.LeaderReleased {
+			if nowMs-sc.LastActivityAt > 1_800_000 {
+				delete(m.squadClans, key)
+			}
 			continue
 		}
 		assignedElsewhere[sc.LeaderID] = true
 		if nowMs-sc.CreatedAt > 900_000 {
+			outCmds = append(outCmds, cmdOut{
+				accID: sc.LeaderID,
+				cmd:   protocol.ServerCmd{Cmd: "clan_leader_release"},
+			})
 			delete(m.squadClans, key)
 			continue
 		}
@@ -272,13 +418,18 @@ func (m *Manager) tickSquadClanRelay() {
 		allAssignedJoined := true
 		allowedChars := make([]string, 0, len(sc.AssignedMembers))
 		for mid := range sc.AssignedMembers {
-			assignedElsewhere[mid] = true
 			mrt := m.runtimes[mid]
 			if mrt != nil && mrt.HasClan {
+				assignedElsewhere[mid] = true
 				joinedCnt++
-			} else if mrt != nil && mrt.Running && mrt.Connected {
+			} else if mrt == nil || !mrt.Running {
+				// Member đã tắt tab trước khi kịp vào Bang -> gỡ phân công để giải phóng slot cho đồng đội khác.
+				delete(sc.AssignedMembers, mid)
+				sc.LastActivityAt = nowMs
+			} else {
+				assignedElsewhere[mid] = true
 				allAssignedJoined = false
-				if mrt.CharName != "" {
+				if mrt.Connected && mrt.CharName != "" {
 					allowedChars = append(allowedChars, mrt.CharName)
 				}
 			}
@@ -293,7 +444,7 @@ func (m *Manager) tickSquadClanRelay() {
 		// Kéo thêm thành viên NV #12 chưa có bang cùng server cho tới đủ MaxMember (10 = 1 chủ + 9 mem)
 		pendingCnt := 0
 		for mid := range sc.AssignedMembers {
-			if mrt := m.runtimes[mid]; mrt != nil && mrt.Running && mrt.Connected && !mrt.HasClan {
+			if mrt := m.runtimes[mid]; mrt != nil && mrt.Running && !mrt.HasClan {
 				pendingCnt++
 			}
 		}
@@ -375,50 +526,30 @@ func (m *Manager) tickSquadClanRelay() {
 		}
 	}
 
-	// Pha 2: Với mỗi server CHƯA có Bang đội hình còn chỗ -> bầu đúng 1 Founder gom 10k vàng
+	// Pha 2: Với mỗi server tính số lượng acc NV #12 dư vượt slot Bang đang mở -> bầu tối đa 4 Founder song song (1/10 acc)
 	for svID, list := range squadBySv {
-		hasExistingLeaderWithRoom := false
+		openSlots := 0
+		for _, sc := range m.squadClans {
+			if sc.ServerID != svID || sc.LeaderReleased {
+				continue
+			}
+			pCnt := 0
+			for mid := range sc.AssignedMembers {
+				if mrt := m.runtimes[mid]; mrt != nil && mrt.Running && !mrt.HasClan {
+					pCnt++
+				}
+			}
+			if rem := sc.MaxMember - (sc.CurrMember + pCnt); rem > 0 {
+				openSlots += rem
+			}
+		}
 		for _, a := range list {
 			if rt := m.runtimes[a.ID]; rt != nil && rt.Running && rt.Connected && rt.HasClan && rt.ClanRole == 0 && rt.ClanMax > 1 && rt.ClanCurr < rt.ClanMax {
-				hasExistingLeaderWithRoom = true
-				break
-			}
-		}
-		if openSquadBySv[svID] != nil || hasExistingLeaderWithRoom {
-			// Đang có Bang còn chỗ -> thu hồi Founder cũ (nếu có) để nó xin vào Bang luôn!
-			if fid := m.squadActiveFounder[svID]; fid != "" {
-				delete(m.squadActiveFounder, svID)
-				outCmds = append(outCmds, cmdOut{accID: fid, cmd: protocol.ServerCmd{Cmd: "clan_create_clear"}})
-			}
-			continue
-		}
-
-		curFounder := m.squadActiveFounder[svID]
-		if curFounder != "" {
-			frt := m.runtimes[curFounder]
-			// Nếu trong đội có acc khác đã cán mốc >= 10k vàng trước trong khi Founder hiện tại chưa đủ -> chuyển gậy ngay để lập Bang tức thì!
-			fasterRichID := ""
-			if frt != nil && frt.Gold < 10_000 {
-				for _, a := range list {
-					if a.ID == curFounder || assignedElsewhere[a.ID] {
-						continue
-					}
-					if crt := m.runtimes[a.ID]; isSquadClanEligible(crt) && crt.Gold >= 10_000 {
-						fasterRichID = a.ID
-						break
-					}
+				key := fmt.Sprintf("%s:%d", svID, rt.ClanID)
+				if sc, ok := m.squadClans[key]; !ok || sc.LeaderReleased {
+					openSlots += rt.ClanMax - rt.ClanCurr
 				}
 			}
-			if !isSquadClanEligible(frt) || assignedElsewhere[curFounder] || fasterRichID != "" {
-				delete(m.squadActiveFounder, svID)
-				if frt != nil && frt.Connected {
-					outCmds = append(outCmds, cmdOut{accID: curFounder, cmd: protocol.ServerCmd{Cmd: "clan_create_clear"}})
-				}
-				curFounder = ""
-			}
-		}
-		if curFounder != "" {
-			continue
 		}
 
 		// Tập hợp ứng viên NV #12 chưa có bang, chưa được gán Bang nào
@@ -437,75 +568,136 @@ func (m *Manager) tickSquadClanRelay() {
 				fresh = append(fresh, a)
 			}
 		}
-		pool := fresh
-		allExhausted := false
-		if len(pool) == 0 {
-			pool = exhausted
-			allExhausted = true
+		totalEligible := len(fresh) + len(exhausted)
+		excessClanless := totalEligible - openSlots
+		if openSquadBySv[svID] != nil && excessClanless <= 0 {
+			excessClanless = 0
 		}
-		if len(pool) == 0 {
+		if excessClanless <= 0 {
+			for _, fid := range m.allSquadFoundersLocked(svID) {
+				m.removeSquadFounderLocked(svID, fid)
+				outCmds = append(outCmds, cmdOut{accID: fid, cmd: protocol.ServerCmd{Cmd: "clan_create_clear"}})
+			}
 			continue
 		}
-		// Ưu tiên acc đang nhiều vàng nhất (acc >= 10k lập Bang ngay trong vài giây!)
-		sort.Slice(pool, func(i, j int) bool {
-			gi := int64(0)
-			gj := int64(0)
-			if r := m.runtimes[pool[i].ID]; r != nil {
-				gi = r.Gold
-			}
-			if r := m.runtimes[pool[j].ID]; r != nil {
-				gj = r.Gold
-			}
-			if gi != gj {
-				return gi > gj
-			}
-			return pool[i].ID < pool[j].ID
-		})
 
-		best := pool[0]
-		prof := profMap[best.ProfileID]
-		method := "daily_quest"
-		switch prof.ProfileClanMode {
-		case "auto_create_gold_mule":
-			method = "gold_mule"
-		case "auto_create_farm":
-			method = "farm"
-		default:
-			if allExhausted {
-				method = "farm"
+		desiredFounders := (excessClanless + 9) / 10
+		if desiredFounders < 1 {
+			desiredFounders = 1
+		}
+		if desiredFounders > 4 {
+			desiredFounders = 4
+		}
+
+		// Lọc bỏ Founder không còn hợp lệ hoặc chậm hơn acc khác đang >= 10k vàng
+		richNonFounder := false
+		for _, a := range list {
+			if assignedElsewhere[a.ID] || m.isAnySquadFounderLocked(svID, a.ID) {
+				continue
+			}
+			if crt := m.runtimes[a.ID]; isSquadClanEligible(crt) && crt.Gold >= 10_000 {
+				richNonFounder = true
+				break
 			}
 		}
-		m.squadActiveFounder[svID] = best.ID
-		goldNow := int64(0)
-		charNow := best.LastCharName
-		if r := m.runtimes[best.ID]; r != nil {
-			goldNow = r.Gold
-			if r.CharName != "" {
-				charNow = r.CharName
+		for _, fid := range m.allSquadFoundersLocked(svID) {
+			frt := m.runtimes[fid]
+			if !isSquadClanEligible(frt) || assignedElsewhere[fid] || (richNonFounder && frt != nil && frt.Gold < 10_000) {
+				m.removeSquadFounderLocked(svID, fid)
+				if frt != nil && frt.Connected {
+					outCmds = append(outCmds, cmdOut{accID: fid, cmd: protocol.ServerCmd{Cmd: "clan_create_clear"}})
+				}
+				richNonFounder = false
 			}
 		}
-		outCmds = append(outCmds, cmdOut{
-			accID: best.ID,
-			cmd: protocol.ServerCmd{
-				Cmd: "clan_create_assign",
-				Data: map[string]interface{}{
-					"method":         method,
-					"gold_need":      int64(10000),
-					"name_prefix":    "",
-					"sll_pipeline":   false,
-					"squad_leader":   true,
-					"daily_level":    prof.DailyLevel,
-					"daily_do_mob":   prof.DailyDoMob,
-					"daily_do_gold":  prof.DailyDoGold,
-					"daily_do_kill":  prof.DailyDoKill,
-					"daily_do_thief": prof.DailyDoThief,
-				},
-			},
-		})
-		logs = append(logs, struct{ lvl, acc, msg string }{
-			"INFO", best.Username,
-			fmt.Sprintf("🏰 Đội hình 10 acc (%s): bầu %s (%s vàng) làm Chủ Bang gom 10k (%s), các acc còn lại đợi vào chung 1 Bang!", svID, charNow, strconv.FormatInt(goldNow, 10), method),
-		})
+		// Nếu số Founder hiện có vượt desiredFounders (vd nhiều acc vừa vào bang), thu hồi bớt phần dư
+		for len(m.allSquadFoundersLocked(svID)) > desiredFounders {
+			cur := m.allSquadFoundersLocked(svID)
+			dropID := cur[len(cur)-1]
+			m.removeSquadFounderLocked(svID, dropID)
+			if frt := m.runtimes[dropID]; frt != nil && frt.Connected {
+				outCmds = append(outCmds, cmdOut{accID: dropID, cmd: protocol.ServerCmd{Cmd: "clan_create_clear"}})
+			}
+		}
+		needMore := desiredFounders - len(m.allSquadFoundersLocked(svID))
+		if needMore <= 0 {
+			continue
+		}
+
+		sortByGold := func(s []model.Account) {
+			sort.Slice(s, func(i, j int) bool {
+				gi, gj := int64(0), int64(0)
+				if r := m.runtimes[s[i].ID]; r != nil {
+					gi = r.Gold
+				}
+				if r := m.runtimes[s[j].ID]; r != nil {
+					gj = r.Gold
+				}
+				if gi != gj {
+					return gi > gj
+				}
+				return s[i].ID < s[j].ID
+			})
+		}
+		sortByGold(fresh)
+		sortByGold(exhausted)
+
+		pickPool := make([]struct {
+			acc model.Account
+			exh bool
+		}, 0, len(fresh)+len(exhausted))
+		for _, a := range fresh {
+			if !m.isAnySquadFounderLocked(svID, a.ID) {
+				pickPool = append(pickPool, struct {
+					acc model.Account
+					exh bool
+				}{a, false})
+			}
+		}
+		for _, a := range exhausted {
+			if !m.isAnySquadFounderLocked(svID, a.ID) {
+				pickPool = append(pickPool, struct {
+					acc model.Account
+					exh bool
+				}{a, true})
+			}
+		}
+
+		for i := 0; i < len(pickPool) && needMore > 0; i++ {
+			best := pickPool[i].acc
+			allExhausted := pickPool[i].exh
+			prof := profMap[best.ProfileID]
+			method := resolveSquadFounderMethod(prof.ProfileClanMode, allExhausted)
+			m.addSquadFounderLocked(svID, best.ID)
+			needMore--
+			goldNow := int64(0)
+			charNow := best.LastCharName
+			if r := m.runtimes[best.ID]; r != nil {
+				goldNow = r.Gold
+				if r.CharName != "" {
+					charNow = r.CharName
+				}
+			}
+			outCmds = append(outCmds, cmdOut{
+				accID: best.ID,
+				cmd: buildAutoCreateClanAssignCmd(
+					method,
+					10000,
+					"",
+					false,
+					true,
+					prof.DailyLevel,
+					prof.DailyDoMob,
+					prof.DailyDoGold,
+					prof.DailyDoKill,
+					prof.DailyDoThief,
+				),
+			})
+			logs = append(logs, struct{ lvl, acc, msg string }{
+				"INFO", best.Username,
+				fmt.Sprintf("🏰 Đội hình 10 acc (%s): bầu %s (%s vàng) làm Chủ Bang gom 10k (%s, %d/%d founder song song)!", svID, charNow, strconv.FormatInt(goldNow, 10), method, len(m.allSquadFoundersLocked(svID)), desiredFounders),
+			})
+		}
 	}
 	m.mu.Unlock()
 
@@ -514,7 +706,15 @@ func (m *Manager) tickSquadClanRelay() {
 	}
 	for _, c := range outCmds {
 		if m.hub.IsConnected(c.accID) {
-			_ = m.hub.SendTo(c.accID, c.cmd)
+			if err := m.hub.SendTo(c.accID, c.cmd); err != nil && c.cmd.Cmd == "clan_assign" {
+				m.mu.Lock()
+				for _, sc := range m.squadClans {
+					if !sc.LeaderReleased {
+						delete(sc.AssignedMembers, c.accID)
+					}
+				}
+				m.mu.Unlock()
+			}
 		}
 	}
 }

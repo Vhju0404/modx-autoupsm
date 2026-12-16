@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -20,6 +21,23 @@ use crate::text::{
 };
 use crate::world::graph::MapGraph;
 use crate::world::shared::SharedWorld;
+
+pub(crate) fn is_kyc_wait_notice(f: &str) -> bool {
+    f.contains("xincho")
+        || f.contains("pleasewait")
+        || f.contains("harapmenunggu")
+        || f.contains("silakantunggu")
+        || f.contains("tunggu")
+}
+
+pub(crate) fn is_kyc_rejection_notice(f: &str) -> bool {
+    [
+        "khonghople", "vuilongdien", "chuadaydu",
+        "invalid", "pleasefill", "tidakvalid", "tidaklengkap",
+    ]
+    .iter()
+    .any(|k| f.contains(k))
+}
 
 /// Bench / probe helper: connect -> login -> optional KYC -> optional CreateChar -> hold in world.
 pub async fn run_to_world(cfg: &SessionConfig, world: Arc<SharedWorld>, verbose: bool) -> SessionOutcome {
@@ -83,6 +101,7 @@ async fn run_session_inner(
 
     let mut live_auto_reg = cfg.auto_reg;
     let mut live_is_guest = cfg.is_guest_user;
+    let mut live_preferred_gender = cfg.preferred_gender;
     let mut live_username = cfg.cred.username.clone();
     let mut live_password = cfg.cred.password.clone();
     let mut pending_reg_ack_user: Option<String> = None;
@@ -96,9 +115,8 @@ async fn run_session_inner(
 
     let mut created_new = false;
     let mut kyc_filled = false;
-    let mut create_attempts: u32 = 0;
     let mut conn_err_streak: u32 = 0;
-    let mut last_login_hb_at = Instant::now() - Duration::from_secs(30);
+    let mut last_login_hb_at: Option<Instant> = None;
     let max_attempts: u32 = if farm_enabled && cfg.farm_max_secs == 0 { u32::MAX } else { 8 };
     let mut attempt: u32 = 0;
 
@@ -106,10 +124,12 @@ async fn run_session_inner(
         attempt += 1;
         if let Some(rx_s) = stop_rx.as_mut() {
             if rx_s.try_recv().is_ok() {
+                if let Some(b) = bridge.take() { b.flush_and_close().await; }
                 return SessionOutcome::StoppedByControl;
             }
         }
         if farm_enabled && cfg.farm_max_secs > 0 && start_epoch.elapsed().as_secs() >= cfg.farm_max_secs {
+            if let Some(b) = bridge.take() { b.flush_and_close().await; }
             return SessionOutcome::StoppedByControl;
         }
 
@@ -120,14 +140,25 @@ async fn run_session_inner(
         };
         let proxy_label = active_proxy.masked_label();
         fsm.set_state("LOGIN", &format!("Kết nối {}:{}...", cfg.server.host, cfg.server.port));
-        if last_login_hb_at.elapsed() >= Duration::from_secs(10) {
-            last_login_hb_at = Instant::now();
+        if last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+            last_login_hb_at = Some(Instant::now());
             if let Some(b) = bridge.as_ref() {
                 b.send_event("login_heartbeat", &fsm.status_text);
             }
         }
 
-        let mut conn = match LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob).await {
+        let connect_res = if let Some(rx_s) = stop_rx.as_mut() {
+            tokio::select! {
+                _ = rx_s => {
+                    if let Some(b) = bridge.take() { b.flush_and_close().await; }
+                    return SessionOutcome::StoppedByControl;
+                }
+                res = LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob) => res,
+            }
+        } else {
+            LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob).await
+        };
+        let mut conn = match connect_res {
             Ok(c) => {
                 conn_err_streak = 0;
                 c
@@ -141,8 +172,8 @@ async fn run_session_inner(
                 }
                 let wait_dur = connect_backoff_duration(conn_err_streak);
                 conn_err_streak = conn_err_streak.saturating_add(1);
-                if last_login_hb_at.elapsed() >= Duration::from_secs(10) {
-                    last_login_hb_at = Instant::now();
+                if last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+                    last_login_hb_at = Some(Instant::now());
                     let short = format!("Chờ proxy ({}, thử lại {}s)", e.kind(), wait_dur.as_secs());
                     fsm.set_state("LOGIN", &short);
                     if let Some(b) = bridge.as_ref() {
@@ -150,6 +181,7 @@ async fn run_session_inner(
                     }
                 }
                 if sleep_or_stop(&mut stop_rx, wait_dur).await {
+                    if let Some(b) = bridge.take() { b.flush_and_close().await; }
                     return SessionOutcome::StoppedByControl;
                 }
                 continue;
@@ -165,6 +197,7 @@ async fn run_session_inner(
         let mut login_sent = false;
         let mut kyc_sent_at: Option<Instant> = None;
         let mut create_sent_at: Option<Instant> = None;
+        let mut create_attempts: u32 = 0;
         let mut choose_sent = false;
         let mut need_reconnect_delay: Option<Duration> = None;
         let mut rotate_sticky_on_reconnect = false;
@@ -181,6 +214,7 @@ async fn run_session_inner(
             if let Some(rx_s) = stop_rx.as_mut() {
                 if rx_s.try_recv().is_ok() {
                     conn.shutdown().await;
+                    if let Some(b) = bridge.take() { b.flush_and_close().await; }
                     return SessionOutcome::StoppedByControl;
                 }
             }
@@ -202,8 +236,17 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest).await {
+                    if apply_server_cmd(
+                        cmd,
+                        &mut fsm,
+                        &mut conn,
+                        now_ms(),
+                        &mut pending_reg_ack_user,
+                        &mut live_is_guest,
+                        &mut live_preferred_gender,
+                    ).await {
                         conn.shutdown().await;
+                        if let Some(b) = bridge.take() { b.flush_and_close().await; }
                         return SessionOutcome::StoppedByControl;
                     }
                 }
@@ -222,6 +265,19 @@ async fn run_session_inner(
                 Ok(Some(pkt)) => {
                     last_rx_at = Instant::now();
                     let replies = rx::handle_packet(&pkt, &mut st, &world, now_ms());
+                    // Lưu NGAY acc User (-101) trước khi gửi reply/drain để EOF cùng burst không bao giờ làm mất acc!
+                    commit_registered_user_if_any(
+                        &mut st,
+                        cfg,
+                        bridge.as_ref(),
+                        &mut live_auto_reg,
+                        &mut live_is_guest,
+                        &mut live_username,
+                        &mut live_password,
+                        &mut pending_reg_ack_user,
+                        &mut last_reg_ack_emit,
+                        &mut last_rx_at,
+                    );
                     if !replies.is_empty() && conn.send_all(&replies).await.is_err() {
                         need_reconnect_delay = Some(Duration::from_secs(4));
                         break;
@@ -231,6 +287,18 @@ async fn run_session_inner(
                             Ok(Some(p2)) => {
                                 last_rx_at = Instant::now();
                                 let r2 = rx::handle_packet(&p2, &mut st, &world, now_ms());
+                                commit_registered_user_if_any(
+                                    &mut st,
+                                    cfg,
+                                    bridge.as_ref(),
+                                    &mut live_auto_reg,
+                                    &mut live_is_guest,
+                                    &mut live_username,
+                                    &mut live_password,
+                                    &mut pending_reg_ack_user,
+                                    &mut last_reg_ack_emit,
+                                    &mut last_rx_at,
+                                );
                                 if !r2.is_empty() && conn.send_all(&r2).await.is_err() {
                                     need_reconnect_delay = Some(Duration::from_secs(4));
                                     break;
@@ -257,22 +325,18 @@ async fn run_session_inner(
                 }
             }
 
-            if let Some(real_user) = st.registered_user.take() {
-                live_auto_reg = false;
-                live_is_guest = true;
-                live_username = real_user.clone();
-                live_password.clear();
-                last_rx_at = Instant::now();
-                pending_reg_ack_user = Some(real_user.clone());
-                last_reg_ack_emit = Instant::now();
-                if let Some(b) = bridge.as_ref() {
-                    b.set_username(&real_user);
-                    b.send_event("user_registered", &real_user);
-                }
-                if cfg.account_role != "pvp_dummy" {
-                    backup_registered_user(real_user, cfg.server.id.clone());
-                }
-            }
+            commit_registered_user_if_any(
+                &mut st,
+                cfg,
+                bridge.as_ref(),
+                &mut live_auto_reg,
+                &mut live_is_guest,
+                &mut live_username,
+                &mut live_password,
+                &mut pending_reg_ack_user,
+                &mut last_reg_ack_emit,
+                &mut last_rx_at,
+            );
 
             let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
                 42
@@ -309,10 +373,19 @@ async fn run_session_inner(
                     .collect();
                 for notice in notices {
                     let f = crate::text::fold_vi(&notice);
-                    if st.phase == ScreenPhase::RegisterKyc && kyc_sent_at.is_some() {
-                        continue;
+                    if st.phase == ScreenPhase::RegisterKyc {
+                        if kyc_sent_at.is_some() && is_kyc_wait_notice(&f) {
+                            continue;
+                        }
+                        if is_kyc_rejection_notice(&f) {
+                            kyc_sent_at = None;
+                            if let Some(b) = bridge.as_ref() {
+                                b.send_event("login_status", &format!("Khai báo 18+: {}", notice));
+                            }
+                            continue;
+                        }
                     }
-                    if f.contains("xincho") && f.contains("giay") {
+                    if crate::bot::i18n::is_wait_cooldown_notice(&f) {
                         let wait_s = crate::text::extract_first_number(&f).unwrap_or(15).clamp(5, 38) as u64;
                         let msg = format!("Chờ cooldown đăng nhập ({}s)...", wait_s);
                         fsm.set_state("LOGIN", &msg);
@@ -324,34 +397,57 @@ async fn run_session_inner(
                     }
                     match classify_create_char_dialog(&notice) {
                         CreateCharDialogAction::FatalAuth => {
-                            if let Some(b) = bridge.as_ref() { b.send_event("fatal_error", &notice); }
+                            if let Some(b) = bridge.take() {
+                                b.send_event("fatal_error", &notice);
+                                b.flush_and_close().await;
+                            }
                             conn.shutdown().await;
                             return SessionOutcome::FatalAuth(notice);
                         }
                         CreateCharDialogAction::Maintenance => {
-                            if let Some(b) = bridge.as_ref() { b.send_event("server_maintenance", &notice); }
+                            if let Some(b) = bridge.take() {
+                                b.send_event("server_maintenance", &notice);
+                                b.flush_and_close().await;
+                            }
                             conn.shutdown().await;
                             return SessionOutcome::Maintenance(notice);
                         }
                         CreateCharDialogAction::IpLimitReopen => {
                             if let Some(b) = bridge.as_ref() { b.send_event("create_char_ip_limit", &notice); }
                             if cfg.base_proxy.is_sticky_template() {
-                                rotate_sticky_on_reconnect = true;
-                                need_reconnect_delay = Some(Duration::from_secs(6));
+                                if bridge.is_some() {
+                                    // Go QLTK điều phối xoay session + mở lại sạch (tránh 2 bên tự xoay đâm nhau)
+                                    need_reconnect_delay = Some(Duration::from_secs(12));
+                                    rotate_sticky_on_reconnect = true;
+                                } else {
+                                    rotate_sticky_on_reconnect = true;
+                                    need_reconnect_delay = Some(Duration::from_secs(6));
+                                }
                                 break;
                             } else {
+                                if let Some(b) = bridge.take() { b.flush_and_close().await; }
                                 conn.shutdown().await;
                                 return SessionOutcome::Error(format!("IP limit (6/9): {}", notice));
                             }
                         }
                         CreateCharDialogAction::DataSyncReopen => {
-                            if let Some(b) = bridge.as_ref() { b.send_event("create_char_data_sync", &notice); }
+                            let benign_wait_only = is_kyc_wait_notice(&f)
+                                && !f.contains("matketnoi")
+                                && !f.contains("disconnect")
+                                && !f.contains("dongbo")
+                                && !f.contains("datontai")
+                                && !f.contains("alreadyexist")
+                                && !f.contains("sudahada");
+                            if st.phase != ScreenPhase::CreateChar && benign_wait_only {
+                                continue;
+                            }
+                            if let Some(b) = bridge.as_ref() { b.send_event("data_sync_reopen", &notice); }
                             need_reconnect_delay = Some(Duration::from_secs(18));
                             break;
                         }
                         CreateCharDialogAction::RetryName => {
                             if st.phase == ScreenPhase::CreateChar {
-                                create_sent_at = Some(Instant::now() - Duration::from_secs(33));
+                                create_sent_at = Instant::now().checked_sub(Duration::from_secs(33));
                             }
                         }
                         CreateCharDialogAction::Ignore => {}
@@ -384,11 +480,11 @@ async fn run_session_inner(
                             break;
                         }
                         sleep(Duration::from_millis(850)).await;
-                        let gender = if (0..=2).contains(&cfg.preferred_gender) {
-                            cfg.preferred_gender
+                        let gender = if (0..=2).contains(&live_preferred_gender) {
+                            live_preferred_gender
                         } else {
-                            let h: usize = cfg.cred.username.bytes().map(|b| b as usize).sum();
-                            ((h + create_attempts as usize) % 3) as i8
+                            static NEXT_AUTO_GENDER: AtomicUsize = AtomicUsize::new(0);
+                            (NEXT_AUTO_GENDER.fetch_add(1, Ordering::Relaxed) % 3) as i8
                         };
                         let hair = HAIR_IDS[gender as usize][((create_attempts - 1) % 3) as usize];
                         let cname = generate_clean_char_name(&cfg.char_name_prefix, create_attempts);
@@ -485,7 +581,10 @@ async fn run_session_inner(
                                     if let Some(b) = bridge.as_ref() { b.send_event("maint_notice", &m); }
                                 }
                                 BotEvent::ServerMaintenance(m) => {
-                                    if let Some(b) = bridge.as_ref() { b.send_event("server_maintenance", &m); }
+                                    if let Some(b) = bridge.take() {
+                                        b.send_event("server_maintenance", &m);
+                                        b.flush_and_close().await;
+                                    }
                                     conn.shutdown().await;
                                     return SessionOutcome::Maintenance(m);
                                 }
@@ -504,9 +603,20 @@ async fn run_session_inner(
                                 BotEvent::Custom(kind, m) => {
                                     if let Some(b) = bridge.as_ref() { b.send_event(&kind, &m); }
                                 }
-                                BotEvent::RequestExit => {
-                                    if let Some(b) = bridge.as_ref() {
+                                BotEvent::FatalExit(m) => {
+                                    fsm.set_state("ERROR", &m);
+                                    if let Some(b) = bridge.take() {
                                         b.send_telemetry(&st, &mut fsm, &world, &proxy_label, tms);
+                                        b.send_event("fatal_error", &m);
+                                        b.flush_and_close().await;
+                                    }
+                                    conn.shutdown().await;
+                                    return SessionOutcome::FatalAuth(m);
+                                }
+                                BotEvent::RequestExit => {
+                                    if let Some(b) = bridge.take() {
+                                        b.send_telemetry(&st, &mut fsm, &world, &proxy_label, tms);
+                                        b.flush_and_close().await;
                                     }
                                     conn.shutdown().await;
                                     return SessionOutcome::MilestoneReached {
@@ -545,6 +655,7 @@ async fn run_session_inner(
             sticky_sid = random_session_id();
         }
         if sleep_or_stop(&mut stop_rx, need_reconnect_delay.unwrap_or(Duration::from_secs(5))).await {
+            if let Some(b) = bridge.take() { b.flush_and_close().await; }
             return SessionOutcome::StoppedByControl;
         }
     }
@@ -560,6 +671,37 @@ async fn sleep_or_stop(stop_rx: &mut Option<oneshot::Receiver<()>>, dur: Duratio
     tokio::select! {
         _ = sleep(dur) => false,
         _ = rx => true,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_registered_user_if_any(
+    st: &mut SessionState,
+    cfg: &SessionConfig,
+    bridge: Option<&HubBridge>,
+    live_auto_reg: &mut bool,
+    live_is_guest: &mut bool,
+    live_username: &mut String,
+    live_password: &mut String,
+    pending_reg_ack_user: &mut Option<String>,
+    last_reg_ack_emit: &mut Instant,
+    last_rx_at: &mut Instant,
+) {
+    if let Some(real_user) = st.registered_user.take() {
+        *live_auto_reg = false;
+        *live_is_guest = true;
+        *live_username = real_user.clone();
+        live_password.clear();
+        *last_rx_at = Instant::now();
+        *pending_reg_ack_user = Some(real_user.clone());
+        *last_reg_ack_emit = Instant::now();
+        if let Some(b) = bridge {
+            b.set_username(&real_user);
+            b.send_event("user_registered", &real_user);
+        }
+        if cfg.account_role != "pvp_dummy" {
+            backup_registered_user(real_user, cfg.server.id.clone());
+        }
     }
 }
 
@@ -581,4 +723,19 @@ fn backup_registered_user(real_user: String, server_id: String) {
             let _ = writeln!(f, "{}||{}", real_user.trim(), server_id.trim());
         }
     });
+}
+
+#[cfg(test)]
+mod kyc_notice_tests {
+    use super::{is_kyc_rejection_notice, is_kyc_wait_notice};
+    use crate::text::{classify_create_char_dialog, fold_vi, CreateCharDialogAction};
+
+    #[test]
+    fn register_kyc_never_swallows_fatal_or_rejection_dialogs() {
+        assert_eq!(classify_create_char_dialog("Tài khoản hoặc mật khẩu không chính xác"), CreateCharDialogAction::FatalAuth);
+        assert_eq!(classify_create_char_dialog("Server đang bảo trì"), CreateCharDialogAction::Maintenance);
+        assert!(is_kyc_wait_notice(&fold_vi("Xin chờ giây lát...")));
+        assert!(!is_kyc_wait_notice(&fold_vi("Tài khoản không chính xác")));
+        assert!(is_kyc_rejection_notice(&fold_vi("Thông tin chưa đầy đủ hoặc không hợp lệ")));
+    }
 }

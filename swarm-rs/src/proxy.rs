@@ -128,11 +128,18 @@ impl ProxyConfig {
             let auth = &rest[..at];
             let hp = &rest[at + 1..];
             let (host, port_s) = hp.rsplit_once(':').ok_or("missing proxy port")?;
+            let host_t = host.trim();
+            if host_t.is_empty() {
+                return Err("empty proxy host".into());
+            }
             let port: u16 = port_s.parse().map_err(|_| "invalid proxy port")?;
+            if port == 0 {
+                return Err("invalid proxy port".into());
+            }
             let (user, pass) = auth.split_once(':').unwrap_or((auth, ""));
             return Ok(Self {
                 kind,
-                host: host.trim().to_string(),
+                host: host_t.to_string(),
                 port,
                 username: user.to_string(),
                 password: pass.to_string(),
@@ -141,20 +148,34 @@ impl ProxyConfig {
 
         let parts: Vec<&str> = rest.split(':').collect();
         if parts.len() == 2 {
+            let host_t = parts[0].trim();
+            if host_t.is_empty() {
+                return Err("empty proxy host".into());
+            }
             let port: u16 = parts[1].parse().map_err(|_| "invalid proxy port")?;
+            if port == 0 {
+                return Err("invalid proxy port".into());
+            }
             return Ok(Self {
                 kind,
-                host: parts[0].trim().to_string(),
+                host: host_t.to_string(),
                 port,
                 username: String::new(),
                 password: String::new(),
             });
         }
         if parts.len() >= 4 {
+            let host_t = parts[0].trim();
+            if host_t.is_empty() {
+                return Err("empty proxy host".into());
+            }
             let port: u16 = parts[1].parse().map_err(|_| "invalid proxy port")?;
+            if port == 0 {
+                return Err("invalid proxy port".into());
+            }
             return Ok(Self {
                 kind,
-                host: parts[0].trim().to_string(),
+                host: host_t.to_string(),
                 port,
                 username: parts[2].to_string(),
                 password: parts[3..].join(":"),
@@ -401,6 +422,17 @@ mod tests {
         assert_eq!(r.username, "user1-country-VN-time-60-session-abcd9876");
         assert_eq!(r.password, "pw123");
         assert_eq!(r.masked_label(), "proxy.example.com:9696 [s:abcd]");
+    }
+
+    #[test]
+    fn rejects_empty_host_and_zero_port() {
+        assert!(ProxyConfig::parse(":8080").is_err());
+        assert!(ProxyConfig::parse("socks5://:8080").is_err());
+        assert!(ProxyConfig::parse("user:pass@:8080").is_err());
+        assert!(ProxyConfig::parse("1.2.3.4:0").is_err());
+        assert!(ProxyConfig::parse("1.2.3.4:0:u:p").is_err());
+        assert!(ProxyConfig::parse("user:pass@1.2.3.4:0").is_err());
+        assert!(ProxyConfig::parse("1.2.3.4:8080").is_ok());
     }
 
     #[tokio::test]

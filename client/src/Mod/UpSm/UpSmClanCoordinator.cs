@@ -56,6 +56,9 @@ namespace Mod.UpSm
         public void PromoteToAutoLeader()
         {
             IsClanLeader = true;
+            ClanJoinMode = "";
+            AssignedClanId = 0;
+            AssignedClanName = "";
             leaderWorldEnteredMs = 0;
             leaderInfoSent = false;
             leaderErrSent = false;
@@ -165,23 +168,22 @@ namespace Mod.UpSm
         {
             if (!IsClonePipelineActive || string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (cloneReqSent && (f.Contains("bang") || f.Contains("duyet") || f.Contains("yeucau") || f.Contains("day"))
+            if (cloneReqSent && UpSmI18n.ContainsAny(f, "bang", "duyet", "yeucau", "day", "clan", "klan", "guild", "full", "request", "penuh", "permintaan")
                 && !string.Equals(text, lastLoggedFeedback, StringComparison.Ordinal))
                 pendingFeedbackLog = text;
             bool searching = AssignedClanId <= 0 && !string.IsNullOrEmpty(AssignedClanName) && cloneSearchAttempts > 0;
             if (!cloneReqSent && !searching) return;
-            if (cloneReqSent && (f.Contains("banghoidaday") || f.Contains("bangday")
-                || f.Contains("thanhvienday") || f.Contains("daduthanhvien")
-                || f.Contains("banghoidadu") || f.Contains("sothanhvientoida")))
+            if (cloneReqSent && UpSmI18n.ContainsAny(f, "banghoidaday", "bangday", "thanhvienday", "daduthanhvien", "banghoidadu", "sothanhvientoida",
+                "clanisfull", "clanfull", "maxmember", "memberfull", "klanpenuh", "clanpenuh", "anggotapenuh", "maksimalanggota"))
             {
                 cloneFeedbackFull = true;
             }
-            else if (cloneReqSent && (f.Contains("daguiyeucau") || f.Contains("daxinvao")
-                || f.Contains("chobangchu") || f.Contains("xinvaobang")))
+            else if (cloneReqSent && UpSmI18n.ContainsAny(f, "daguiyeucau", "daxinvao", "chobangchu", "xinvaobang",
+                "requestsent", "sentrequest", "waitingleader", "pendingapproval", "permintaandikirim", "menungguketua"))
             {
                 cloneFeedbackSent = true;
             }
-            else if (searching && (f.Contains("khongtimthaybang") || f.Contains("bangkhongtontai")))
+            else if (searching && UpSmI18n.ContainsAny(f, "khongtimthaybang", "bangkhongtontai", "clannotfound", "notfound", "doesnotexist", "tidakditemukan", "tidakada"))
             {
                 cloneSearchAttempts = 99;
             }

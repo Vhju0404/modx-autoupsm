@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,7 +39,6 @@ func (t *TelegramClient) Send(token, chatID, dedupKey string, cooldown time.Dura
 			t.mu.Unlock()
 			return nil
 		}
-		t.lastSent[dedupKey] = time.Now()
 		t.mu.Unlock()
 	}
 
@@ -58,10 +58,18 @@ func (t *TelegramClient) Send(token, chatID, dedupKey string, cooldown time.Dura
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+	}()
 
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("telegram trả về mã %d", resp.StatusCode)
+	}
+	if dedupKey != "" && cooldown > 0 {
+		t.mu.Lock()
+		t.lastSent[dedupKey] = time.Now()
+		t.mu.Unlock()
 	}
 	return nil
 }

@@ -106,8 +106,8 @@ impl MapGraph {
         g.add_edge(RouteEdge::portal(46, 45, 12, PortalSide::Center));
         g.add_edge(RouteEdge::drop(46, 47, 100, 576));
         g.add_edge(RouteEdge::drop(45, 46, 100, 576));
-        g.add_edge(RouteEdge::npc(45, 48, 19, &["denkaio", "gotokaio"], 3, -1));
-        g.add_edge(RouteEdge::npc(48, 45, 20, &["vethandien", "dichuyen", "palace"], 3, -1));
+        g.add_edge(RouteEdge::npc(45, 48, 19, &["denkaio", "gotokaio", "kaio"], 3, -1));
+        g.add_edge(RouteEdge::npc(48, 45, 20, &["vethandien", "dichuyen", "palace", "kami", "move", "pindah"], 3, -1));
 
         // Namếc
         g.add_chain(&[43, 7, 8, 9, 11, 12, 13, 10], 10);
@@ -123,23 +123,23 @@ impl MapGraph {
         g.add_bidir(20, 37, 10);
         g.add_bidir(16, 26, 10);
 
-        // Liên hành tinh qua Trạm tàu vũ trụ (24/25/26) & Siêu thị (84)
+        // Liên hành tinh qua Trạm tàu vũ trụ (24/25/26) & Siêu thị (84) — hỗ trợ VN / EN (u1) / ID (naga)
         g.add_edge(RouteEdge::npc(24, 25, 10, &["namek", "namec"], 0, -1));
-        g.add_edge(RouteEdge::npc(24, 26, 10, &["xayda"], 1, -1));
-        g.add_edge(RouteEdge::npc(24, 84, 10, &["sieuthi"], 2, -1));
-        g.add_edge(RouteEdge::npc(25, 24, 11, &["traidat"], 0, -1));
-        g.add_edge(RouteEdge::npc(25, 26, 11, &["xayda"], 1, -1));
-        g.add_edge(RouteEdge::npc(25, 84, 11, &["sieuthi"], 2, -1));
-        g.add_edge(RouteEdge::npc(26, 24, 12, &["traidat"], 0, -1));
+        g.add_edge(RouteEdge::npc(24, 26, 10, &["xayda", "saiya", "saiyan"], 1, -1));
+        g.add_edge(RouteEdge::npc(24, 84, 10, &["sieuthi", "supermarket", "market"], 2, -1));
+        g.add_edge(RouteEdge::npc(25, 24, 11, &["traidat", "earth", "bumi"], 0, -1));
+        g.add_edge(RouteEdge::npc(25, 26, 11, &["xayda", "saiya", "saiyan"], 1, -1));
+        g.add_edge(RouteEdge::npc(25, 84, 11, &["sieuthi", "supermarket", "market"], 2, -1));
+        g.add_edge(RouteEdge::npc(26, 24, 12, &["traidat", "earth", "bumi"], 0, -1));
         g.add_edge(RouteEdge::npc(26, 25, 12, &["namek", "namec"], 1, -1));
-        g.add_edge(RouteEdge::npc(26, 84, 12, &["sieuthi"], 2, -1));
-        g.add_edge(RouteEdge::npc(84, 24, 10, &["traidat", "ve"], 0, 0));
-        g.add_edge(RouteEdge::npc(84, 25, 10, &["namek", "namec", "ve"], 0, 1));
-        g.add_edge(RouteEdge::npc(84, 26, 10, &["xayda", "ve"], 0, 2));
+        g.add_edge(RouteEdge::npc(26, 84, 12, &["sieuthi", "supermarket", "market"], 2, -1));
+        g.add_edge(RouteEdge::npc(84, 24, 10, &["traidat", "earth", "bumi", "ve", "back", "return", "kembali"], 0, 0));
+        g.add_edge(RouteEdge::npc(84, 25, 10, &["namek", "namec", "ve", "back", "return", "kembali"], 0, 1));
+        g.add_edge(RouteEdge::npc(84, 26, 10, &["xayda", "saiya", "saiyan", "ve", "back", "return", "kembali"], 0, 2));
 
         // Nappa & Cold
         g.add_edge(RouteEdge::npc(19, 68, 12, &["nappa"], 1, -1));
-        g.add_edge(RouteEdge::npc(68, 19, 12, &["vegeta", "xayda", "ve"], 0, -1));
+        g.add_edge(RouteEdge::npc(68, 19, 12, &["vegeta", "xayda", "saiya", "ve", "back", "kembali"], 0, -1));
         g.add_chain(&[68, 69, 70, 71, 72, 64, 65, 63, 66, 67, 73, 74, 75, 76, 77, 81, 82, 83, 79, 80], 10);
         g.add_edge(RouteEdge::npc(19, 109, 12, &["cold"], 0, -1));
         g.add_chain(&[109, 108, 107, 110, 106], 10);

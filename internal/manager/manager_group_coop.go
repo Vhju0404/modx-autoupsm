@@ -1,10 +1,69 @@
 package manager
 
 import (
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"hteam/modx-autoskh/internal/model"
 )
+
+var groupPowerNumRe = regexp.MustCompile(`(\d[\d\.,]*)([kmb])?`)
+
+// extractGroupQuestPowerReq trích mốc Sức Mạnh yêu cầu từ TaskTitle (khớp UpSmI18n.ExtractPowerRequirement VN/EN/ID).
+func extractGroupQuestPowerReq(title string) int64 {
+	low := strings.ToLower(title)
+	if !strings.Contains(low, "sức mạnh") && !strings.Contains(low, "suc manh") && !strings.Contains(low, "sucmanh") &&
+		!strings.Contains(low, "power") && !strings.Contains(low, "kekuatan") {
+		return 0
+	}
+	if colon := strings.IndexByte(low, ':'); colon >= 0 && colon+1 < len(low) {
+		low = low[colon+1:]
+	}
+	m := groupPowerNumRe.FindStringSubmatch(low)
+	if len(m) < 2 {
+		return 0
+	}
+	token := strings.TrimRight(m[1], ".,")
+	suffix := ""
+	if len(m) >= 3 {
+		suffix = m[2]
+	}
+	mult := int64(1)
+	if suffix == "b" || strings.Contains(low, "billion") || strings.Contains(low, "miliar") || strings.Contains(low, "milyar") || strings.Contains(low, " tỷ") || strings.Contains(low, " tỉ") {
+		mult = 1_000_000_000
+	} else if suffix == "m" || strings.Contains(low, "triệu") || strings.Contains(low, "trieu") || strings.Contains(low, "million") || strings.Contains(low, "juta") || strings.Contains(low, " mil") {
+		mult = 1_000_000
+	} else if suffix == "k" || strings.Contains(low, "nghìn") || strings.Contains(low, "ngàn") || strings.Contains(low, "nghin") || strings.Contains(low, "ngan") || strings.Contains(low, "thousand") || strings.Contains(low, "ribu") {
+		mult = 1_000
+	}
+	sepCount := strings.Count(token, ".") + strings.Count(token, ",")
+	if mult > 1 && sepCount == 1 {
+		norm := strings.ReplaceAll(token, ",", ".")
+		if dot := strings.IndexByte(norm, '.'); dot > 0 && len(norm)-dot-1 >= 1 && len(norm)-dot-1 <= 2 {
+			if dv, err := strconv.ParseFloat(norm, 64); err == nil {
+				out := int64(math.Round(dv * float64(mult)))
+				if out >= 1000 {
+					return out
+				}
+				return 0
+			}
+		}
+	}
+	digits := strings.ReplaceAll(strings.ReplaceAll(token, ".", ""), ",", "")
+	val, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil || val <= 0 {
+		return 0
+	}
+	if mult > 1 && val < 1000 {
+		val *= mult
+	}
+	if val < 1000 {
+		return 0
+	}
+	return val
+}
 
 const (
 	defaultMoc3PostQuestMapID = 10 // Thung lũng Namếc (Namec · mở ngay sau NV #16)
@@ -152,7 +211,7 @@ func clanCoopQuestMapForMember(mem groupFarmMember) int {
 		if strings.Contains(low, "ukulele") {
 			return 34
 		}
-		if strings.Contains(low, "quỷ mập") || strings.Contains(low, "quy map") {
+		if strings.Contains(low, "quỷ mập") || strings.Contains(low, "quy map") || strings.Contains(low, "fat devil") || strings.Contains(low, "iblis gendut") {
 			return 38
 		}
 	}

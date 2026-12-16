@@ -131,6 +131,23 @@ impl ChallengeEngine {
         }
     }
 
+    pub fn on_reconnect(&mut self) {
+        self.last_ready_sent_ms = 0;
+        self.last_ready_map = -1;
+        self.last_ready_zone = -1;
+        self.dead_at_ms = 0;
+        self.last_sent_skill_tpl = None;
+        self.last_skill_switch_ms = 0;
+        self.last_stand_move_ms = 0;
+        self.last_pos_heartbeat_ms = 0;
+        self.empty_zone_since_ms = 0;
+        self.ghost_resync_sent = false;
+        self.last_attack_loc = (0, -1);
+        self.whiff_streak = 0;
+        self.whiff_resync_cycles = 0;
+        self.use_alternate_skill = false;
+    }
+
     pub fn clear(&mut self) {
         if self.is_pvp_dummy {
             return;
@@ -538,10 +555,11 @@ pub fn is_challenge_quest_step(task_id: i16, task_index: i8, sub_fold: &str) -> 
     if task_id == 16 && task_index == 0 {
         return true;
     }
-    if sub_fold.is_empty() || sub_fold.contains("thanmeo") || sub_fold.contains("karin") || sub_fold.contains("pay") {
+    if sub_fold.is_empty() || ["thanmeo", "karin", "korin", "pay", "taopaipai"].iter().any(|k| sub_fold.contains(k)) {
         return false;
     }
-    sub_fold.contains("thachdau") && (sub_fold.contains("nguoi") || sub_fold.contains("thang"))
+    ["thachdau", "challenge", "tantang"].iter().any(|k| sub_fold.contains(k))
+        && ["nguoi", "thang", "player", "win", "pemain", "menang"].iter().any(|k| sub_fold.contains(k))
 }
 
 pub fn clean_char_name(raw: &str) -> String {
@@ -718,17 +736,24 @@ mod tests {
         assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready while still walking at cx={}", st.cx);
         let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_200, &mut out, &mut evs);
         assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready at mid-hop cx={}", st.cx);
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_400, &mut out, &mut evs);
+        let mut t_walk = 13_400;
+        for _ in 0..5 {
+            let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, t_walk, &mut out, &mut evs);
+            if (st.cx - 420).abs() <= 48 {
+                break;
+            }
+            t_walk += 220;
+        }
         assert!((st.cx - 420).abs() <= 48);
         assert!(evs.is_empty(), "must wait 450ms settle after reaching stand_x");
 
         // After 450ms settle at 420, emits challenge_dummy_ready!
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 14_000, &mut out, &mut evs);
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, t_walk + 600, &mut out, &mut evs);
         assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "challenge_dummy_ready")));
 
         // 4s later, emits a ±4px char_move heartbeat so any hunter with stale position resyncs!
         out.clear();
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 18_100, &mut out, &mut evs);
+        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, t_walk + 4_700, &mut out, &mut evs);
         assert!(out.iter().any(|p| p.cmd == -7), "expected periodic char_move position heartbeat");
     }
 

@@ -14,7 +14,7 @@ namespace Mod.UpSm
     /// Bộ kiểm chứng Contract + DST cho Mod.UpSm (FNV-1a sig 1-1 với Go QLTK, UpSmProfile JSON,
     /// Potential x100/x10/x1, Dynamic Power Map Ladder, 3 Mốc hoàn thành, Tạo tên sạch &amp; Loopback TCP Bridge).
     /// </summary>
-    public static class UpSmSelfTest
+    public static partial class UpSmSelfTest
     {
         public static void Run(Action<string, bool> check)
         {
@@ -357,11 +357,31 @@ namespace Mod.UpSm
                 UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (6)") == CreateCharDialogAction.IpLimitReopen
                 && UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (9)") == CreateCharDialogAction.IpLimitReopen
                 && UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (2)") == CreateCharDialogAction.DataSyncReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("This character already exists (6)") == CreateCharDialogAction.IpLimitReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("This character already exists (9)") == CreateCharDialogAction.IpLimitReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("This character already exists (2)") == CreateCharDialogAction.DataSyncReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("Karakter ini sudah ada (6)") == CreateCharDialogAction.IpLimitReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("Karakter ini sudah ada (9)") == CreateCharDialogAction.IpLimitReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("Karakter ini sudah ada (2)") == CreateCharDialogAction.DataSyncReopen
                 && act6 == HitWatchdogAction.ResyncMove
                 && act12 == HitWatchdogAction.SkipMob
                 && blAfter12
                 && act2nd12 == HitWatchdogAction.SwitchZone
                 && actHitLand == HitWatchdogAction.None && wd.WhiffHits == 0);
+
+            // 27b. Hoi quy In-World Dialog Guard: cam brick acc song khi gap dialog "khong ton tai" / "khong dung" / "incorrect" trong game
+            var sgInGame = SessionGuard.Instance;
+            sgInGame.ResetForTest();
+            sgInGame.SetPhaseForTest(SessionPhase.InGame);
+            sgInGame.HandleNotice("Bang hội không tồn tại", 1000L);
+            sgInGame.HandleNotice("Mã quà tặng không đúng hoặc không chính xác", 2000L);
+            sgInGame.HandleNotice("Giftcode is incorrect", 3000L);
+            bool inGameDialogSafe = sgInGame.Phase == SessionPhase.InGame;
+            sgInGame.HandleNotice("Server đang bảo trì định kỳ", 4000L);
+            bool inGameMaintStillWorks = sgInGame.Phase == SessionPhase.Maintenance;
+            sgInGame.ResetForTest();
+            check("Hoi quy In-World Dialog Guard: khong FatalAuth khi dang InGame, van bat Maintenance",
+                inGameDialogSafe && inGameMaintStillWorks);
 
             // 28. Auto-Reg Guest User (-101) & Clan Pipeline Coordinator contract tests
             ModConfig.ResetForTest();
@@ -651,6 +671,46 @@ namespace Mod.UpSm
                 && !UpSmQuest.ShouldReequipPayPayArmorNow(46, false, 9000L)
                 && UpSmQuest.ShouldReequipPayPayArmorNow(47, true, 500L);
             check("Hoi quy v261: MapRouter 15s idle reset + NV#16 flag resync + thao ao M1->M47", v261Ok);
+
+            // 40. Hoi quy da ngon ngu (VN / EN Universe 1 / ID Naga) + 15 bo SKH + RMS isolation + Gift capsule an toan
+            bool skh15Ok = UpSmI18n.TryGetSkhSetName(233, "", out string s233) && s233 == "Gohan"
+                && UpSmI18n.TryGetSkhSetName(237, "", out string s237) && s237 == "Nail Chiến Binh Namếc"
+                && UpSmI18n.TryGetSkhSetName(241, "", out string s241) && s241 == "Cadic M"
+                && UpSmI18n.TryGetSkhSetName(245, "", out string s245) && s245 == "Thần Vũ Trụ Kaio"
+                && UpSmI18n.TryGetSkhSetName(254, "", out string s254) && s254 == "Thần Hủy Diệt Champa"
+                && UpSmI18n.TryGetSkhSetName(268, "", out string s268) && s268 == "Thần Hủy Diệt Beerus"
+                && !UpSmI18n.TryGetSkhSetName(210, "", out _) && !UpSmI18n.TryGetSkhSetName(215, "", out _);
+            bool foreignOk = skh15Ok
+                && UpSmI18n.ExtractMobKeyword("Gather 10 chicken drumsticks", 2) == ""
+                && UpSmI18n.ExtractMobKeyword("Kill 20 Drum", 17) == "drum"
+                && UpSmI18n.ExtractMobKeyword("Habisi 5 Boneka Kayu", 1) == "mộc nhân"
+                && UpSmI18n.ExtractMobKeyword("Kill 10 Fat devil", 15) == "quỷ mập"
+                && UpSmI18n.ExtractMobKeyword("Habisi 10 Iblis Gendut", 15) == "quỷ mập"
+                && UpSmQuestCatalog.ExtractPowerRequirement("Đạt 1 triệu sức mạnh") == 1_000_000L
+                && UpSmQuestCatalog.ExtractPowerRequirement("Reach 1.5 million power") == 1_500_000L
+                && UpSmQuestCatalog.ExtractPowerRequirement("Capai 1.5 juta kekuatan") == 1_500_000L
+                && UpSmI18n.IsSafeGiftCapsule(963, 27, "fashioncapsule")
+                && !UpSmI18n.IsSafeGiftCapsule(380, 27, "fantasticcapsule")
+                && !UpSmI18n.IsSafeGiftCapsule(1690, 27, "capsule")
+                && UpSmI18n.IsAvatarVip(227, "vipavatar")
+                && UpSmCharm.DetectCharmIdFromText(ModConfig.Fold("Imortal Charm")) == 217
+                && UpSmCharm.DetectCharmIdFromText(ModConfig.Fold("Edurable Charm")) == 218
+                && UpSmCharm.DetectCharmIdFromText(ModConfig.Fold("Intellect Charm x4")) == 672
+                && UpSmSkill3.ClassifySkill3BookName("Book of Rescure lv1") == UpSmSkill3.SkillTriThuong
+                && UpSmSkill3.ClassifySkill3BookName("Buku Energy lv1") == UpSmSkill3.SkillTtnl
+                && UpSmSkill3.ClassifySkill3BookName("Solar Flare lv1") == UpSmSkill3.SkillTdhs
+                && UpSmSkillLearn.MatchSkillBookItemPure("Book of Whisle lv1", 21, 1, 509)
+                && UpSmSkillLearn.ParseVietnameseDurationMsPure("Time remaining 5 minutes", true) == 365_000L
+                && UpSmDailyDb.TryResolveMobQuest("Kill 20 Fat devil", out int dm, out int dt, out _) && dm == 38 && dt == 24
+                && UpSmDailyDb.TryResolveMobQuest("Habisi 20 Iblis Gendut", out int dm2, out int dt2, out _) && dm2 == 38 && dt2 == 24
+                && Rms.ScopeStaticKey("NR_item", 0) == "NR_item"
+                && Rms.ScopeStaticKey("NR_item", 1) == "L1_NR_item"
+                && Rms.ScopeStaticKey("NR_item", 2) == "L2_NR_item"
+                && Rms.ScopeStaticKey("acc", 1) == "acc"
+                && SessionGuard.NeedsInitialDataDownload(false, false, false, true)
+                && !SessionGuard.NeedsInitialDataDownload(false, false, false, false);
+            check("Hoi quy da ngon ngu VN/EN/ID + 15 SKH + RMS isolation + GiftCapsule + HiddenNoDlDeadlock", foreignOk);
+            RunV265Checks(check);
         }
 
         private sealed class DummyScreenProbe : mScreen { }

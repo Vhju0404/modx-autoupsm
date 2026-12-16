@@ -60,31 +60,31 @@ namespace Mod.UpSm
 
         public static readonly SkillMetaRow[] Catalog =
         {
-            new SkillMetaRow(0, 0, 1, TnPunch, "damdragon"),
+            new SkillMetaRow(0, 0, 1, TnPunch, "damdragon", "bookofdragon", "bukudragon"),
             new SkillMetaRow(1, 0, 0, TnBlast, "kamejoko"),
-            new SkillMetaRow(6, 0, 0, TnSkill3, "thaiduonghasan"),
+            new SkillMetaRow(6, 0, 0, TnSkill3, "thaiduonghasan", "solarflare"),
             new SkillMetaRow(9, 0, 10_000_000, TnMid150M, "kaioken"),
-            new SkillMetaRow(10, 0, 10_000_000, TnMid500M, "quacaukenhkhi"),
-            new SkillMetaRow(20, 0, 150_000_000, TnLate10M, "dichchuyen"),
-            new SkillMetaRow(22, 0, 150_000_000, TnLate10M, "thoimien"),
+            new SkillMetaRow(10, 0, 10_000_000, TnMid500M, "quacaukenhkhi", "spiritbomb", "genkidama"),
+            new SkillMetaRow(20, 0, 150_000_000, TnLate10M, "dichchuyen", "jumper", "pelompat", "teleport"),
+            new SkillMetaRow(22, 0, 150_000_000, TnLate10M, "thoimien", "hypnotism", "hipnotis"),
 
-            new SkillMetaRow(2, 1, 1, TnPunch, "damdemon"),
+            new SkillMetaRow(2, 1, 1, TnPunch, "damdemon", "bookofdemon", "bukudemon"),
             new SkillMetaRow(3, 1, 0, TnBlast, "masenko"),
-            new SkillMetaRow(7, 1, 0, TnSkill3, "trithuong"),
+            new SkillMetaRow(7, 1, 0, TnSkill3, "trithuong", "rescure", "rescue"),
             new SkillMetaRow(11, 1, 10_000_000, TnMid150M, "makankosappo"),
-            new SkillMetaRow(12, 1, 10_000_000, TnMid500M, "detrung"),
-            new SkillMetaRow(17, 1, 150_000_000, TnLate10M, "lienhoan"),
-            new SkillMetaRow(18, 1, 150_000_000, TnLate10M, "biensocola"),
+            new SkillMetaRow(12, 1, 10_000_000, TnMid500M, "detrung", "egglaying", "bertelur", "spawn"),
+            new SkillMetaRow(17, 1, 150_000_000, TnLate10M, "lienhoan", "newcombo", "combobaru"),
+            new SkillMetaRow(18, 1, 150_000_000, TnLate10M, "biensocola", "socola", "chocolate", "coklat"),
 
-            new SkillMetaRow(4, 2, 1, TnPunch, "damgalick"),
+            new SkillMetaRow(4, 2, 1, TnPunch, "damgalick", "bookofgalick", "bukugalick"),
             new SkillMetaRow(5, 2, 0, TnBlast, "antomic"),
-            new SkillMetaRow(8, 2, 0, TnSkill3, "taitaonangluong"),
-            new SkillMetaRow(13, 2, 10_000_000, TnMonkey, "hoakhikhonglo", "bienhinh"),
-            new SkillMetaRow(14, 2, 10_000_000, TnMid250M, "bomhisinh", "tuphatno"),
-            new SkillMetaRow(21, 2, 150_000_000, TnLate10M, "huytsao"),
-            new SkillMetaRow(23, 2, 150_000_000, TnLate10M, "sachtroi", "troi"),
+            new SkillMetaRow(8, 2, 0, TnSkill3, "taitaonangluong", "bookofenergy", "bukuenergy"),
+            new SkillMetaRow(13, 2, 10_000_000, TnMonkey, "hoakhikhonglo", "bienhinh", "monkey", "monyet", "apetransform"),
+            new SkillMetaRow(14, 2, 10_000_000, TnMid250M, "bomhisinh", "tuphatno", "selfdestruct", "suicide", "bom"),
+            new SkillMetaRow(21, 2, 150_000_000, TnLate10M, "huytsao", "whisle", "whistle", "peluit"),
+            new SkillMetaRow(23, 2, 150_000_000, TnLate10M, "sachtroi", "troi", "bookoftie", "bukudasi"),
 
-            new SkillMetaRow(19, 3, 150_000_000, TnLate10M, "khiennangluong"),
+            new SkillMetaRow(19, 3, 150_000_000, TnLate10M, "khiennangluong", "energyshield", "perisai"),
         };
 
         private const long SessionTimeoutMs = 60_000L;
@@ -161,6 +161,9 @@ namespace Mod.UpSm
             return "Kỹ năng";
         }
 
+        public static bool IsValidMasterPair(int masterMap, int masterNpc)
+            => (masterMap == 5 && masterNpc == 13) || (masterMap == 13 && masterNpc == 14) || (masterMap == 20 && masterNpc == 15);
+
         public void ApplySyncedLearnState(long readyUnixMs, string label, int masterMap, int masterNpc)
         {
             if (readyUnixMs <= 0) return;
@@ -168,8 +171,11 @@ namespace Mod.UpSm
             {
                 learnReadyUnixMs = readyUnixMs;
                 if (!string.IsNullOrWhiteSpace(label)) learningSkillLabel = label.Trim();
-                if (masterMap >= 0) learningMasterMap = masterMap;
-                if (masterNpc >= 0) learningMasterNpc = masterNpc;
+                if (IsValidMasterPair(masterMap, masterNpc))
+                {
+                    learningMasterMap = masterMap;
+                    learningMasterNpc = masterNpc;
+                }
             }
         }
 
@@ -240,12 +246,12 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("khongdutiemnang", StringComparison.Ordinal) || f.Contains("chuadutiemnang", StringComparison.Ordinal))
+            if (UpSmI18n.ContainsAny(f, "khongdutiemnang", "chuadutiemnang") || UpSmI18n.IsNeedPotentialNotice(f))
             {
                 backoffUntilMs = System.Math.Max(backoffUntilMs, nowMs + 45_000L);
                 EndSession(closeUi: true);
             }
-            else if (f.Contains("danghockynang", StringComparison.Ordinal))
+            else if (UpSmI18n.ContainsAny(f, "danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar"))
             {
                 long remMs = ParseVietnameseDurationMsPure(text, truncatedMinutes: true);
                 learnReadyUnixMs = UpSmCharm.NowUnixMs() + (remMs > 0 ? remMs : 120_000L);
@@ -253,7 +259,9 @@ namespace Mod.UpSm
                     learningSkillLabel = BuildSkillLabel(learningSkillId, 0, text);
                 EndSession(closeUi: true);
             }
-            else if (f.Contains("chucmung", StringComparison.Ordinal) && f.Contains("hocthanhcong", StringComparison.Ordinal))
+            else if ((f.Contains("chucmung", StringComparison.Ordinal) && f.Contains("hocthanhcong", StringComparison.Ordinal))
+                || (f.Contains("congrat", StringComparison.Ordinal) && f.Contains("learn", StringComparison.Ordinal))
+                || (f.Contains("selamat", StringComparison.Ordinal) && UpSmI18n.ContainsAny(f, "berhasil", "pelajar", "belajar")))
             {
                 learnReadyUnixMs = 0;
                 learningSkillId = -1;
@@ -328,55 +336,33 @@ namespace Mod.UpSm
             return false;
         }
 
-        public static bool MatchSkillBookItemPure(string itemName, int skillId, int level)
+        public static bool MatchSkillBookItemPure(string itemName, int skillId, int level, int templateId = -1)
         {
             if (string.IsNullOrWhiteSpace(itemName) || level < 1 || level > 7) return false;
-            if (!TryGetMeta(skillId, out SkillMetaRow meta)) return false;
-            string f = ModConfig.Fold(itemName);
-            bool nameHit = false;
-            for (int i = 0; i < meta.BookHints.Length; i++)
+            int byTid = templateId > 0 ? UpSmI18n.SkillIdFromBookTemplateId(templateId) : -1;
+            bool nameHit = byTid == skillId;
+            if (!nameHit)
             {
-                if (f.Contains(meta.BookHints[i], StringComparison.Ordinal)) { nameHit = true; break; }
+                if (!TryGetMeta(skillId, out SkillMetaRow meta)) return false;
+                string f = ModConfig.Fold(itemName);
+                for (int i = 0; i < meta.BookHints.Length; i++)
+                    if (f.Contains(meta.BookHints[i], StringComparison.Ordinal)) { nameHit = true; break; }
             }
-            if (!nameHit) return false;
-            return UpSmSkill3.ExtractBookLevel(itemName) == level;
+            return nameHit && UpSmSkill3.ExtractBookLevel(itemName) == level;
         }
 
-        /// <summary>Kiểm tra thoại xác nhận cmd=32 khi đặt học skill: chặn tuyệt đối ngọc / lượng / cấp tốc (không nhầm "năng lượng" trong Tái tạo năng lượng / Khiên năng lượng).</summary>
+        /// <summary>Kiểm tra thoại xác nhận cmd=32 khi đặt học skill: chặn tuyệt đối ngọc / lượng / cấp tốc (VN + EN + ID).</summary>
         public static bool IsSafeLearnConfirmChatPure(string chat)
         {
             if (string.IsNullOrWhiteSpace(chat)) return false;
             string f = ModConfig.Fold(chat);
-            string currencyCheck = f.Replace("nangluong", "", StringComparison.Ordinal);
-            if (currencyCheck.Contains("ngoc", StringComparison.Ordinal) || currencyCheck.Contains("luong", StringComparison.Ordinal)
-                || currencyCheck.Contains("captoc", StringComparison.Ordinal) || currencyCheck.Contains("nhanh", StringComparison.Ordinal))
-                return false;
-            return f.Contains("tiemnang", StringComparison.Ordinal) || f.Contains("muonhockynang", StringComparison.Ordinal);
+            if (UpSmI18n.IsGemOrFastWord(f)) return false;
+            return UpSmI18n.ContainsAny(f, "tiemnang", "muonhockynang", "potential", "learn", "potensial", "belajar");
         }
 
-        /// <summary>Giải mã thời gian học tiếng Việt chuẩn TeaMobi ("5 phút", "1 ngày 2 giờ 30 phút", "45 giây").</summary>
+        /// <summary>Giải mã thời gian học (VN + EN + ID).</summary>
         public static long ParseVietnameseDurationMsPure(string text, bool truncatedMinutes)
-        {
-            if (string.IsNullOrWhiteSpace(text)) return 0;
-            string s = ModConfig.FoldWithSpaces(text);
-            long totalSec = 0;
-            bool sawMinuteOnly = false;
-            bool sawSecond = false;
-            string[] toks = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            for (int i = 0; i < toks.Length - 1; i++)
-            {
-                if (!long.TryParse(toks[i], out long val) || val < 0) continue;
-                string unit = toks[i + 1];
-                if (unit.StartsWith("ngay", StringComparison.Ordinal)) { totalSec += val * 86400L; sawMinuteOnly = true; }
-                else if (unit.StartsWith("gio", StringComparison.Ordinal)) { totalSec += val * 3600L; sawMinuteOnly = true; }
-                else if (unit.StartsWith("phut", StringComparison.Ordinal)) { totalSec += val * 60L; sawMinuteOnly = true; }
-                else if (unit.StartsWith("giay", StringComparison.Ordinal)) { totalSec += val; sawSecond = true; }
-            }
-            if (totalSec <= 0) return 0;
-            // Server cắt phần giây khi báo "Thời gian còn lại N phút" (vd còn 1p45s vẫn hiện "1 phút") -> cộng bù 65s!
-            long padSec = (truncatedMinutes && sawMinuteOnly && !sawSecond) ? 65L : 12L;
-            return (totalSec + padSec) * 1000L;
-        }
+            => UpSmI18n.ParseDurationMs(text, truncatedMinutes, padTruncSec: 65, padExactSec: 12);
 
         /// <summary>Chọn Sư Phụ gần nhất (3 hành tinh đều học được tại Quy Lão M5:13 hoặc Sư Phụ hành tinh mình).</summary>
         public static (int mapId, int npcId) PickNearestMasterNpcPure(int currentMapId, int gender)
@@ -516,7 +502,9 @@ namespace Mod.UpSm
             {
                 string raw = string.Join(" ", pop.says);
                 string f = ModConfig.Fold(raw);
-                if (f.Contains("chucmung", StringComparison.Ordinal) && f.Contains("hocthanhcong", StringComparison.Ordinal))
+                if ((f.Contains("chucmung", StringComparison.Ordinal) && f.Contains("hocthanhcong", StringComparison.Ordinal))
+                    || (f.Contains("congrat", StringComparison.Ordinal) && f.Contains("learn", StringComparison.Ordinal))
+                    || (f.Contains("selamat", StringComparison.Ordinal) && UpSmI18n.ContainsAny(f, "berhasil", "pelajar", "belajar")))
                 {
                     DismissPopup(pop);
                     learnReadyUnixMs = 0;
@@ -528,7 +516,7 @@ namespace Mod.UpSm
                     logEvent?.Invoke($"Đã nhận xong kỹ năng: {raw.Trim()}");
                     return true;
                 }
-                if (f.Contains("tasedaycon", StringComparison.Ordinal) || f.Contains("trongvong", StringComparison.Ordinal))
+                if (UpSmI18n.ContainsAny(f, "tasedaycon", "trongvong", "willteach", "teachyou", "within", "akanmengajari", "dalamwaktu"))
                 {
                     long durMs = ParseVietnameseDurationMsPure(raw, truncatedMinutes: false);
                     long effMs = durMs > 0 ? durMs : 312_000L;
@@ -542,7 +530,7 @@ namespace Mod.UpSm
                     EndSession(closeUi: true);
                     return false;
                 }
-                if (f.Contains("danghockynang", StringComparison.Ordinal))
+                if (UpSmI18n.ContainsAny(f, "danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar"))
                 {
                     long remMs = ParseVietnameseDurationMsPure(raw, truncatedMinutes: true);
                     long effMs = remMs > 0 ? remMs : 120_000L;
@@ -571,8 +559,8 @@ namespace Mod.UpSm
                 string menuChat = menuPop?.says != null ? string.Join(" ", menuPop.says) : "";
                 string chatFold = ModConfig.Fold(menuChat);
 
-                if (chatFold.Contains("danghockynang", StringComparison.Ordinal)
-                    || GameOps.FindMenuIndexContains("captoc") >= 0)
+                if (UpSmI18n.ContainsAny(chatFold, "danghockynang", "currentlylearning", "alreadylearning", "sedangbelajar")
+                    || GameOps.FindMenuIndexContains("captoc", "fastlearn", "speedup", "belajarcepat", "kilat") >= 0)
                 {
                     long remMs = ParseVietnameseDurationMsPure(menuChat, truncatedMinutes: true);
                     long effMs = remMs > 0 ? remMs : 120_000L;
@@ -607,7 +595,7 @@ namespace Mod.UpSm
                 if (needClaim)
                 {
                     // Quy Lão (M5:13) bước 0 luôn mở menu sự kiện ("Nói chuyện", "Đổi điểm sự kiện"...) -> phải bấm "Nói chuyện" trước khi kiểm tra nhận skill!
-                    int talkIdx = GameOps.FindMenuIndexContains("noichuyen");
+                    int talkIdx = GameOps.FindMenuIndexContains("noichuyen", "chat", "talk", "mengobrol", "bicara");
                     if (talkIdx >= 0)
                     {
                         if (nowMs - lastActionAtMs >= 450L && GameOps.SelectMenuIndex(talkIdx))
@@ -624,8 +612,8 @@ namespace Mod.UpSm
 
                 if (nowMs - lastActionAtMs >= 450L)
                 {
-                    int idx = GameOps.FindMenuIndexContains("hockynang");
-                    if (idx < 0) idx = GameOps.FindMenuIndexContains("noichuyen");
+                    int idx = GameOps.FindMenuIndexContains("hockynang", "learnskill", "belajarskill", "belajarkemampuan", "belajarketerampilan", "pelajari", "skill");
+                    if (idx < 0) idx = GameOps.FindMenuIndexContains("noichuyen", "chat", "talk", "mengobrol", "bicara");
                     if (idx >= 0 && GameOps.SelectMenuIndex(idx))
                     {
                         lastActionAtMs = nowMs;
@@ -703,7 +691,7 @@ namespace Mod.UpSm
                 {
                     Item it = tab[i];
                     if (it?.template == null) continue;
-                    if (MatchSkillBookItemPure(it.template.name, skillId, level)) return it;
+                    if (MatchSkillBookItemPure(it.template.name, skillId, level, it.template.id)) return it;
                 }
             }
             return null;
@@ -716,11 +704,9 @@ namespace Mod.UpSm
             for (int i = 0; i < m.menuItems.size(); i++)
             {
                 string f = ModConfig.Fold(GameOps.GetCommandText(m.menuItems.elementAt(i) as Command));
-                if (f.Length == 0 || f.Contains("ngoc", StringComparison.Ordinal) || f.Contains("luong", StringComparison.Ordinal)
-                    || f.Contains("captoc", StringComparison.Ordinal) || f.Contains("nhanh", StringComparison.Ordinal))
+                if (f.Length == 0 || UpSmI18n.IsGemOrFastWord(f) || UpSmI18n.IsDeclineOption(f))
                     continue;
-                if (f == "tuchoi" || f == "khong" || f == "huy" || f == "dong") continue;
-                if (f.Contains("dongy", StringComparison.Ordinal) || f == "ok" || f == "co" || f.Contains("xacnhan", StringComparison.Ordinal))
+                if (UpSmI18n.IsAgreeOption(f))
                     return i;
             }
             return -1;

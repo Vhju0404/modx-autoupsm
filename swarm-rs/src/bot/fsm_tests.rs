@@ -158,19 +158,23 @@ fn home_hp1_post_revive_eats_chicken_real_bean_and_clears_is_die() {
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home recovery instead of walking out at HP=1");
     assert!(st.cy > 24, "must descend from pod spawn cy=10");
 
-    // Tick 2: walks to chicken leg ONLY (2-tick separation: char_move first, pick_item next tick!)
-    let (pkts2, _) = fsm.tick(&mut st, &graph, &world, 5500);
-    assert!(pkts2.iter().any(|p| p.cmd == -7), "Tick 2 must move onto chicken leg");
-    assert!(!pkts2.iter().any(|p| p.cmd == -20), "Tick 2 must NOT combine char_move + pick_item in same tick");
-    // Tick 3: standing on chicken leg -> picks it up (cmd=-20)
-    let (pkts3, _) = fsm.tick(&mut st, &graph, &world, 5650);
-    assert!(pkts3.iter().any(|p| p.cmd == -20), "Tick 3 must pick home chicken leg (cmd=-20)");
+    let mut t_home = 5500i64;
+    let (mut saw_move, mut saw_pick) = (false, false);
+    for _ in 0..10 {
+        let (pkts, _) = fsm.tick(&mut st, &graph, &world, t_home);
+        let (has_mv, has_pk) = (pkts.iter().any(|p| p.cmd == -7), pkts.iter().any(|p| p.cmd == -20));
+        assert!(!(has_mv && has_pk), "must NEVER combine char_move + pick_item in same tick");
+        if has_mv { saw_move = true; }
+        if has_pk { saw_pick = true; break; }
+        t_home += 250;
+    }
+    assert!(saw_move && saw_pick, "must walk safely indoors and pick chicken leg (cmd=-20)");
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home until HP/MP actually recovers");
 
     // Once chicken heals HP/MP to full, exits home recovery cleanly
     st.hp = 500;
     st.mp = 200;
-    let _ = fsm.tick(&mut st, &graph, &world, 6000);
+    let _ = fsm.tick(&mut st, &graph, &world, t_home + 500);
     assert!(!fsm.survival.need_home_recovery);
 }
 

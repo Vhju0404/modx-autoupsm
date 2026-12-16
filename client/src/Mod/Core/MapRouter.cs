@@ -568,10 +568,11 @@ namespace Mod.Core
             bool inBox = IsInsideWaypoint(me.cx, me.cy, wp.minX, wp.minY, wp.maxX, wp.maxY, TileMap.mapID, isAir);
             // Nếu lần dò cổng trước vừa thất bại (portalProbeMode > 0) mà vẫn đứng đúng tọa độ cũ -> bắt buộc bước tới (tx, ty) mới!
             bool alreadyAligned = inBox && (portalProbeMode == 0 || (System.Math.Abs(me.cx - tx) <= 6 && System.Math.Abs(me.cy - ty) <= 12));
-            if (!alreadyAligned && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < 155L)
+            long moveGap = (TileMap.isOfflineMap() || GameOps.ResetPointCountOnMap >= 2) ? 220L : (!GameScr.canAutoPlay ? 200L : 155L);
+            if (!alreadyAligned && lastPortalMoveAtMs > 0 && nowMs - lastPortalMoveAtMs < moveGap)
                 return;
             bool nearPortal = System.Math.Abs(me.cx - tx) <= 140 && System.Math.Abs(me.cy - ty) <= 140;
-            int hopCap = (GameOps.ResetPointCountOnMap >= 2 || nearPortal) ? 48 : 96;
+            int hopCap = GameOps.ResetPointCountOnMap >= 2 ? 36 : ((TileMap.isOfflineMap() || !GameScr.canAutoPlay || nearPortal) ? 48 : 96);
             ExecuteAtomicTransition(
                 Char.ischangingMap,
                 alreadyAligned,

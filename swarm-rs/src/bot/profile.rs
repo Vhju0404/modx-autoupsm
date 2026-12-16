@@ -61,6 +61,7 @@ pub struct FarmProfile {
 
     pub auto_bean_hp: i32,
     pub auto_bean_mp: i32,
+    pub auto_purple_grape: i32,
     pub auto_ask_clan_bean: bool,
     pub auto_donate_clan_bean: bool,
     pub auto_buy_tdlt: bool,
@@ -94,6 +95,7 @@ pub struct FarmProfile {
     pub keep_skh_sets: Vec<String>,
     pub min_keep_stars: i32,
     pub auto_store_house: bool,
+    pub on_box_full: String,
     pub auto_sell_trash: bool,
     pub auto_shop_gear_enabled: bool,
     #[serde(default, deserialize_with = "null_to_default")]
@@ -168,14 +170,15 @@ impl Default for FarmProfile {
             default_map_xd: 15,
             zone_strategy: "empty".into(),
             fixed_zone_id: 0,
-            max_players_in_zone: 2,
+            max_players_in_zone: 3,
             no_exp_switch_sec: 35,
-            no_exp_restart_sec: 180,
-            auto_bean_hp: 35,
+            no_exp_restart_sec: 95,
+            auto_bean_hp: 30,
             auto_bean_mp: 20,
+            auto_purple_grape: 10,
             auto_ask_clan_bean: true,
             auto_donate_clan_bean: true,
-            auto_buy_tdlt: false,
+            auto_buy_tdlt: true,
             tdlt_item_id: 521,
             tdlt_min_minutes: 60,
             min_gem_keep: 0,
@@ -195,13 +198,14 @@ impl Default for FarmProfile {
             challenge_helper_accounts: Vec::new(),
             auto_up_potential: true,
             potential_mode: "default_400_sd".into(),
-            target_hp: 400,
-            target_ki: 400,
+            target_hp: 0,
+            target_ki: 0,
             target_sd: 0,
             keep_all_skh: true,
             keep_skh_sets: Vec::new(),
             min_keep_stars: 3,
             auto_store_house: true,
+            on_box_full: "keep_farming".into(),
             auto_sell_trash: true,
             auto_shop_gear_enabled: false,
             auto_shop_gear_milestones: Vec::new(),
@@ -211,11 +215,11 @@ impl Default for FarmProfile {
             auto_drop_items: false,
             drop_speed_ms: 1000,
             pick_all: false,
-            pick_item_ids: Vec::new(),
+            pick_item_ids: vec![73, 74, 77, 78, 85, 190, 861],
             sell_item_ids: Vec::new(),
             drop_item_ids: Vec::new(),
             attack_skill_mode: "auto_all".into(),
-            attack_skill_slots: Vec::new(),
+            attack_skill_slots: vec![1],
             attack_skill_ids: vec![0, 2, 4, 17],
             auto_use_punch_book: false,
             auto_use_blast_book: false,
@@ -275,7 +279,7 @@ impl FarmProfile {
             "moc_1_karin" => if self.target_task_id > 0 { self.target_task_id } else { 10 },
             "moc_2_clan" => if self.target_task_id > 0 { self.target_task_id } else { 12 },
             "moc_nappa" => if self.target_task_id > 0 { self.target_task_id } else { 22 },
-            _ => self.target_task_id.max(0),
+            _ => if self.do_main_quest && self.target_task_id > 0 { self.target_task_id } else { 0 },
         }
     }
 }
@@ -290,7 +294,7 @@ pub fn is_karin_quest_reached(cur_task: i32, need_task: i32, sub_low: &str, main
     }
     let sf = fold_vi(sub_low);
     let mf = fold_vi(main_low);
-    mf.contains("thanmeo") || sf.contains("tapluyenvoithanmeo") || sf.contains("thachdauthanmeo")
+    crate::bot::i18n::is_karin_quest_text(&sf, &mf)
 }
 
 pub fn is_clan_quest_reached(cur_task: i32, need_task: i32, sub_low: &str, main_low: &str) -> bool {
@@ -302,10 +306,7 @@ pub fn is_clan_quest_reached(cur_task: i32, need_task: i32, sub_low: &str, main_
     }
     let sf = fold_vi(sub_low);
     let mf = fold_vi(main_low);
-    if sf.contains("truyen") || sf.contains("doremon") || sf.contains("thanmeo") || sf.contains("pay") {
-        return false;
-    }
-    sf.contains("vao1bang") || sf.contains("gianhapbang") || sf.contains("banghoi") || mf.contains("banghoi")
+    crate::bot::i18n::is_clan_quest_text(&sf, &mf)
 }
 
 pub fn is_milestone_task_reached(cur_task: i32, need_task: i32, sub_low: &str, main_low: &str) -> bool {
@@ -323,17 +324,21 @@ pub fn is_milestone_task_reached(cur_task: i32, need_task: i32, sub_low: &str, m
     }
     let sf = fold_vi(sub_low);
     let mf = fold_vi(main_low);
+    let ssp = crate::text::fold_vi_spaces(sub_low);
     if need_task == 17 && cur_task >= 16 {
-        return ["akkuman", "tambourine", "drum", "danhtrum"].iter().any(|k| sf.contains(k) || mf.contains(k));
+        return ["akkuman", "tambourine", "danhtrum"].iter().any(|k| sf.contains(k) || mf.contains(k))
+            || crate::bot::i18n::contains_word_phrase(&ssp, "drum");
     }
     if need_task == 22 && cur_task >= 21 {
         return ["kuku", "mapdaudinh", "rambo"].iter().any(|k| sf.contains(k) || mf.contains(k));
     }
     if need_task == 23 && cur_task >= 22 {
-        return ["tieudoisatthu", "so4", "so3", "so2", "so1", "tieudoitruong"].iter().any(|k| sf.contains(k) || mf.contains(k));
+        return ["tieudoisatthu", "so4", "so3", "so2", "so1", "tieudoitruong", "ginyu"]
+            .iter()
+            .any(|k| sf.contains(k) || mf.contains(k));
     }
     if need_task == 24 && cur_task >= 23 {
-        return mf.contains("fide") || sf.contains("fide");
+        return ["fide", "frieza"].iter().any(|k| mf.contains(k) || sf.contains(k));
     }
     false
 }

@@ -30,28 +30,60 @@ namespace Mod.UpSm
 
         public static readonly MobEntry[] Mobs =
         {
-            new MobEntry("khunglongme", 2, 4), new MobEntry("lonloime", 9, 5), new MobEntry("quydatme", 16, 6),
-            new MobEntry("khunglong", 1, 1), new MobEntry("lonloi", 8, 2), new MobEntry("quydat", 15, 3),
-            new MobEntry("thanlanme", 4, 10), new MobEntry("philongme", 12, 11), new MobEntry("quybayme", 18, 12),
-            new MobEntry("thanlanbay", 3, 7), new MobEntry("philong", 11, 8), new MobEntry("quybay", 17, 9),
-            new MobEntry("ocmuonhon", 29, 13), new MobEntry("ocsen", 33, 14), new MobEntry("heoxaydame", 37, 15),
-            new MobEntry("heorungme", 28, 19), new MobEntry("heoxanhme", 32, 20), new MobEntry("alien", 36, 21),
-            new MobEntry("heorung", 27, 16), new MobEntry("heodaxanh", 31, 17), new MobEntry("heoxayda", 35, 18),
-            new MobEntry("bulon", 30, 22), new MobEntry("ukulele", 34, 23), new MobEntry("quymap", 38, 24),
+            new MobEntry("khunglongme", 2, 4), new MobEntry("indukdinosaurus", 2, 4), new MobEntry("mdinosaur", 2, 4),
+            new MobEntry("lonloime", 9, 5), new MobEntry("indukbabiliar", 9, 5), new MobEntry("mwildboar", 9, 5),
+            new MobEntry("quydatme", 16, 6), new MobEntry("indukdirtdevil", 16, 6), new MobEntry("mgroundevil", 16, 6),
+            new MobEntry("khunglong", 1, 1), new MobEntry("dinosaurus", 1, 1), new MobEntry("dinosaur", 1, 1),
+            new MobEntry("lonloi", 8, 2), new MobEntry("wildboar", 8, 2), new MobEntry("babiliar", 8, 2),
+            new MobEntry("quydat", 15, 3), new MobEntry("groundevil", 15, 3), new MobEntry("dirtdevil", 15, 3),
+            new MobEntry("thanlanme", 4, 10), new MobEntry("indukpterosaurs", 4, 10), new MobEntry("mpterosaurs", 4, 10),
+            new MobEntry("philongme", 12, 11), new MobEntry("induknagaterbang", 12, 11), new MobEntry("mflyingdragon", 12, 11),
+            new MobEntry("quybayme", 18, 12), new MobEntry("indukiblisterbang", 18, 12), new MobEntry("mflyingdevil", 18, 12),
+            new MobEntry("thanlanbay", 3, 7), new MobEntry("pterosaurs", 3, 7),
+            new MobEntry("philong", 11, 8), new MobEntry("flyingdragon", 11, 8), new MobEntry("nagaterbang", 11, 8),
+            new MobEntry("quybay", 17, 9), new MobEntry("flyingdevil", 17, 9), new MobEntry("iblisterbang", 17, 9),
+            new MobEntry("ocmuonhon", 29, 13), new MobEntry("hermitcrabs", 29, 13),
+            new MobEntry("ocsen", 33, 14), new MobEntry("snail", 33, 14), new MobEntry("siput", 33, 14),
+            new MobEntry("heoxaydame", 37, 15), new MobEntry("indukbabisaiya", 37, 15), new MobEntry("msaiyaboar", 37, 15),
+            new MobEntry("heorungme", 28, 19), new MobEntry("indukbabi", 28, 19), new MobEntry("mboar", 28, 19),
+            new MobEntry("heoxanhme", 32, 20), new MobEntry("indukbabihijau", 32, 20), new MobEntry("mgreenskinboar", 32, 20),
+            new MobEntry("alien", 36, 21), new MobEntry("heorung", 27, 16),
+            new MobEntry("heodaxanh", 31, 17), new MobEntry("greenskinboar", 31, 17), new MobEntry("babihijau", 31, 17),
+            new MobEntry("heoxayda", 35, 18), new MobEntry("saiyaboar", 35, 18), new MobEntry("babisaiya", 35, 18),
+            new MobEntry("bulon", 30, 22), new MobEntry("ukulele", 34, 23),
+            new MobEntry("quymap", 38, 24), new MobEntry("fatdevil", 38, 24), new MobEntry("iblisgendut", 38, 24),
             new MobEntry("tambourine", 6, 25), new MobEntry("drum", 10, 26), new MobEntry("akkuman", 19, 27),
-            new MobEntry("khongtac", 29, 31), new MobEntry("quydauto", 33, 32), new MobEntry("quydianguc", 37, 33),
+            new MobEntry("khongtac", 29, 31), new MobEntry("hijack", 29, 31),
+            new MobEntry("quydauto", 33, 32), new MobEntry("bigheaddevil", 33, 32),
+            new MobEntry("quydianguc", 37, 33), new MobEntry("helldevil", 37, 33),
             new MobEntry("nappa", 68, 39), new MobEntry("soldier", 70, 40), new MobEntry("appule", 71, 41),
-            new MobEntry("raspberry", 71, 42), new MobEntry("thanlanxanh", 72, 43), new MobEntry("quydaunhon", 64, 44),
-            new MobEntry("quydauvang", 63, 45), new MobEntry("quydatim", 66, 46), new MobEntry("quygia", 67, 47),
-            new MobEntry("casau", 73, 48), new MobEntry("doidaxanh", 67, 49), new MobEntry("quychim", 81, 50),
-            new MobEntry("linhdautroc", 74, 51), new MobEntry("linhtaidai", 76, 52), new MobEntry("linhvutru", 77, 53),
-            new MobEntry("khilongden", 82, 54), new MobEntry("khigiapsat", 83, 55), new MobEntry("khilongdo", 79, 56),
-            new MobEntry("khilongvang", 80, 57),
-            new MobEntry("xenconcap1", 92, 58), new MobEntry("xenconcap2", 93, 59), new MobEntry("xenconcap3", 94, 60),
-            new MobEntry("xenconcap4", 96, 61), new MobEntry("xenconcap5", 97, 62), new MobEntry("xenconcap6", 98, 63),
-            new MobEntry("xenconcap7", 99, 64), new MobEntry("xenconcap8", 100, 65),
-            new MobEntry("taitim", 106, 66), new MobEntry("abo", 107, 67), new MobEntry("kado", 109, 68),
-            new MobEntry("daxanh", 110, 69), new MobEntry("mocnhan", 14, 0)
+            new MobEntry("raspberry", 71, 42), new MobEntry("thanlanxanh", 72, 43), new MobEntry("greenlizard", 72, 43),
+            new MobEntry("quydaunhon", 64, 44), new MobEntry("sharpheadevil", 64, 44),
+            new MobEntry("quydauvang", 63, 45), new MobEntry("yellowheadevil", 63, 45),
+            new MobEntry("quydatim", 66, 46), new MobEntry("purpleskinevil", 66, 46),
+            new MobEntry("quygia", 67, 47), new MobEntry("oldevil", 67, 47),
+            new MobEntry("casau", 73, 48), new MobEntry("crocodiles", 73, 48),
+            new MobEntry("doidaxanh", 67, 49), new MobEntry("blueskinbat", 67, 49),
+            new MobEntry("quychim", 81, 50), new MobEntry("evilbird", 81, 50),
+            new MobEntry("linhdautroc", 74, 51), new MobEntry("skinheadsoldier", 74, 51),
+            new MobEntry("linhtaidai", 76, 52), new MobEntry("longearssoldier", 76, 52),
+            new MobEntry("linhvutru", 77, 53), new MobEntry("spacesoldier", 77, 53),
+            new MobEntry("khilongden", 82, 54), new MobEntry("blackmonkey", 82, 54),
+            new MobEntry("khigiapsat", 83, 55), new MobEntry("ironmonkey", 83, 55),
+            new MobEntry("khilongdo", 79, 56), new MobEntry("redmonkey", 79, 56),
+            new MobEntry("khilongvang", 80, 57), new MobEntry("yellowmonkey", 80, 57),
+            new MobEntry("xenconcap1", 92, 58), new MobEntry("celljrlevel1", 92, 58),
+            new MobEntry("xenconcap2", 93, 59), new MobEntry("celljrlevel2", 93, 59),
+            new MobEntry("xenconcap3", 94, 60), new MobEntry("celljrlevel3", 94, 60),
+            new MobEntry("xenconcap4", 96, 61), new MobEntry("celljrlevel4", 96, 61),
+            new MobEntry("xenconcap5", 97, 62), new MobEntry("celljrlevel5", 97, 62),
+            new MobEntry("xenconcap6", 98, 63), new MobEntry("celljrlevel6", 98, 63),
+            new MobEntry("xenconcap7", 99, 64), new MobEntry("celljrlevel7", 99, 64),
+            new MobEntry("xenconcap8", 100, 65), new MobEntry("celljrlevel8", 100, 65),
+            new MobEntry("taitim", 106, 66), new MobEntry("purpleear", 106, 66),
+            new MobEntry("abo", 107, 67), new MobEntry("kado", 109, 68),
+            new MobEntry("daxanh", 110, 69), new MobEntry("greenskin", 110, 69),
+            new MobEntry("mocnhan", 14, 0), new MobEntry("woodendummy", 14, 0), new MobEntry("bonekakayu", 14, 0)
         };
 
         /// <summary>Số nhiệm vụ chính tối thiểu để bước vào được map mục tiêu (chuẩn TeaMobi NRO — khóa map chưa mở ở cả Bò Mộng, Bùa và bãi Up).</summary>
@@ -106,7 +138,7 @@ namespace Mod.UpSm
             return -1;
         }
 
-        /// <summary>Chỉ nhận diện text thực sự thuộc hộp thoại/tiến độ NV Bò Mộng (tránh dính lời chào "Ngươi...").</summary>
+        /// <summary>Chỉ nhận diện text thực sự thuộc hộp thoại/tiến độ NV Bò Mộng (VN + EN + ID).</summary>
         public static bool IsDailyQuestMessage(string folded)
         {
             if (string.IsNullOrEmpty(folded)) return false;
@@ -116,41 +148,44 @@ namespace Mod.UpSm
                 && !folded.Contains("diadiem", StringComparison.Ordinal)
                 && !folded.Contains("bomong", StringComparison.Ordinal))
                 return false;
-            return folded.Contains("thoigiannhannhiemvu", StringComparison.Ordinal)
-                || folded.Contains("nhiemvucapdo", StringComparison.Ordinal)
-                || folded.Contains("nhiemvuhangngay", StringComparison.Ordinal)
-                || folded.Contains("diadiem", StringComparison.Ordinal)
-                || folded.Contains("antrom", StringComparison.Ordinal)
-                || folded.Contains("hanguoi", StringComparison.Ordinal)
-                || folded.Contains("nguoichoi", StringComparison.Ordinal)
-                || folded.Contains("nhatvang", StringComparison.Ordinal)
+            return UpSmI18n.ContainsAny(folded,
+                "thoigiannhannhiemvu", "nhiemvucapdo", "nhiemvuhangngay", "diadiem",
+                "antrom", "hanguoi", "nguoichoi", "nhatvang",
+                "dailyquest", "questlevel", "location", "pickgold", "collectgold", "defeatplayer", "killplayer", "thief",
+                "misiharian", "tingkatmisi", "lokasi", "kumpulkanemas", "kalahkanpemain", "pencuri")
                 || (folded.Contains("danhbai", StringComparison.Ordinal) && folded.Contains("nguoi", StringComparison.Ordinal));
+        }
+
+        private static string SliceBeforeReward(string folded)
+        {
+            int cut = -1;
+            string[] markers = { "phanthuong", "reward", "hadiah" };
+            for (int i = 0; i < markers.Length; i++)
+            {
+                int idx = folded.IndexOf(markers[i], StringComparison.Ordinal);
+                if (idx > 0 && (cut < 0 || idx < cut)) cut = idx;
+            }
+            return cut > 0 ? folded.Substring(0, cut) : folded;
         }
 
         public static int ClassifyQuestText(string raw)
         {
             string folded = ModConfig.Fold(raw);
             if (string.IsNullOrEmpty(folded)) return T_NONE;
-            int cut = folded.IndexOf("phanthuong", StringComparison.Ordinal);
-            string s = cut > 0 ? folded.Substring(0, cut) : folded;
-            if (s.Contains("antrom", StringComparison.Ordinal) || s.Contains("tentrom", StringComparison.Ordinal))
-                return T_THIEF;
-            if (s.Contains("diadiem", StringComparison.Ordinal))
-                return T_MOB;
-            if ((s.Contains("nhat", StringComparison.Ordinal) && s.Contains("vang", StringComparison.Ordinal))
-                || s.Contains("nhatvang", StringComparison.Ordinal))
+            string s = SliceBeforeReward(folded);
+            if (UpSmI18n.ContainsAny(s, "antrom", "tentrom", "thief", "pencuri")) return T_THIEF;
+            if (UpSmI18n.ContainsAny(s, "diadiem", "location", "lokasi")) return T_MOB;
+            if ((UpSmI18n.ContainsAny(s, "nhat", "pick", "collect", "kumpul", "ambil") && UpSmI18n.ContainsAny(s, "vang", "gold", "emas"))
+                || UpSmI18n.ContainsAny(s, "nhatvang", "pickgold", "collectgold", "kumpulkanemas"))
                 return T_GOLD;
-            // CHẶN TRIỆT ĐỂ: KHÔNG match "nguoi" trần vì lời chào NPC "Ngươi..." sau bỏ dấu cũng ra "nguoi"!
-            if (s.Contains("hanguoi", StringComparison.Ordinal)
-                || s.Contains("gietnguoi", StringComparison.Ordinal)
-                || s.Contains("tieudietnguoi", StringComparison.Ordinal)
-                || s.Contains("nguoichoi", StringComparison.Ordinal)
+            if (UpSmI18n.ContainsAny(s, "hanguoi", "gietnguoi", "tieudietnguoi", "nguoichoi",
+                "killplayer", "defeatplayer", "otherplayer", "players", "kalahkanpemain", "bunuhpemain", "pemainlain")
                 || (s.Contains("danhbai", StringComparison.Ordinal) && s.Contains("nguoi", StringComparison.Ordinal)))
                 return T_KILL;
-            if (s.Contains("vang", StringComparison.Ordinal) && (s.Contains("nhiemvu", StringComparison.Ordinal) || s.Contains("nhat", StringComparison.Ordinal)))
+            if (UpSmI18n.ContainsAny(s, "vang", "gold", "emas") && UpSmI18n.ContainsAny(s, "nhiemvu", "nhat", "quest", "misi"))
                 return T_GOLD;
-            if (s.Contains("nhiemvuhangngay", StringComparison.Ordinal)
-                && (s.Contains("ha", StringComparison.Ordinal) || s.Contains("tieudiet", StringComparison.Ordinal)))
+            if (UpSmI18n.ContainsAny(s, "nhiemvuhangngay", "dailyquest", "misiharian")
+                && UpSmI18n.ContainsAny(s, "ha", "tieudiet", "kill", "defeat", "habisi", "kalahkan"))
                 return T_MOB;
             return T_NONE;
         }
@@ -161,12 +196,13 @@ namespace Mod.UpSm
             templateId = -1;
             mobName = "";
             string folded = ModConfig.Fold(raw);
-            int cut = folded.IndexOf("phanthuong", StringComparison.Ordinal);
-            string s = cut > 0 ? folded.Substring(0, cut) : folded;
+            string s = SliceBeforeReward(folded);
+            string spaced = ModConfig.FoldWithSpaces(raw ?? "");
 
             int bestLen = 0;
             for (int i = 0; i < Mobs.Length; i++)
             {
+                if (Mobs[i].NameFold == "drum" && !UpSmI18n.ContainsWordPhrase(spaced, "drum")) continue;
                 if (s.Contains(Mobs[i].NameFold, StringComparison.Ordinal) && Mobs[i].NameFold.Length > bestLen)
                 {
                     bestLen = Mobs[i].NameFold.Length;
@@ -175,35 +211,45 @@ namespace Mod.UpSm
                     mobName = Mobs[i].NameFold;
                 }
             }
+            if (mapId < 0 && (UpSmI18n.ContainsWordPhrase(spaced, "boar") || UpSmI18n.ContainsWordPhrase(spaced, "babi")))
+            {
+                mapId = 27; templateId = 16; mobName = "heorung";
+            }
             return mapId >= 0;
         }
 
         public static int PickLevelMenuOption(string[] foldedOpts, int level)
         {
             if (foldedOpts == null || foldedOpts.Length == 0) return -1;
-            // Chỉ chọn độ khó khi menu thực sự là bảng chọn Dễ / Khó / Siêu khó (tránh "de" match nhầm từ tiếng Việt ở menu tầng 1!)
             bool hasDifficultyMenu = false;
             for (int i = 0; i < foldedOpts.Length; i++)
             {
                 string f = foldedOpts[i] ?? "";
-                if (f == "kho" || f.StartsWith("kho", StringComparison.Ordinal) || f.Contains("sieukho", StringComparison.Ordinal))
+                if (f == "kho" || f.StartsWith("kho", StringComparison.Ordinal) || f.Contains("sieukho", StringComparison.Ordinal)
+                    || f == "hard" || f.Contains("superhard", StringComparison.Ordinal) || f.Contains("veryhard", StringComparison.Ordinal)
+                    || f == "sulit" || f.Contains("sangatsulit", StringComparison.Ordinal))
                 {
                     hasDifficultyMenu = true;
                     break;
                 }
             }
             if (!hasDifficultyMenu) return -1;
-            string want = level == 2 ? "sieukho" : (level == 1 ? "kho" : "de");
             for (int i = 0; i < foldedOpts.Length; i++)
             {
                 string f = foldedOpts[i] ?? "";
-                if (want == "de")
+                if (level == 2)
                 {
-                    if (f == "de" || f.StartsWith("de", StringComparison.Ordinal)) return i;
-                    continue;
+                    if (UpSmI18n.ContainsAny(f, "sieukho", "superhard", "veryhard", "sangatsulit")) return i;
                 }
-                if (want == "kho" && f.Contains("sieukho", StringComparison.Ordinal)) continue;
-                if (f.Contains(want, StringComparison.Ordinal)) return i;
+                else if (level == 1)
+                {
+                    if (UpSmI18n.ContainsAny(f, "sieukho", "superhard", "veryhard", "sangatsulit")) continue;
+                    if (f == "kho" || f.StartsWith("kho", StringComparison.Ordinal) || f.Contains("hard", StringComparison.Ordinal) || f.Contains("sulit", StringComparison.Ordinal)) return i;
+                }
+                else
+                {
+                    if (f == "de" || f.StartsWith("de", StringComparison.Ordinal) || f == "easy" || f.StartsWith("easy", StringComparison.Ordinal) || f == "mudah" || f.StartsWith("mudah", StringComparison.Ordinal)) return i;
+                }
             }
             return -1;
         }

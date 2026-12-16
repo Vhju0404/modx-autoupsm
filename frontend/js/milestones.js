@@ -20,9 +20,7 @@ window.MX.Milestones = (function () {
     for (const q of QUEST_LIST) {
       opts.push(`<option value="${q.id}" ${num === q.id ? 'selected' : ''}>${esc(q.label)}</option>`);
     }
-    if (!isKnown) {
-      opts.push(`<option value="custom" selected>⚙ Tự nhập số NV (${num})...</option>`);
-    }
+    opts.push(`<option value="custom" ${!isKnown ? 'selected' : ''}>⚙ Tự nhập số NV${!isKnown ? ` (${num})` : ''}...</option>`);
     return opts.join('');
   }
 

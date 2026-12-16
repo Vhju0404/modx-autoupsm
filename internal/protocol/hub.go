@@ -202,6 +202,16 @@ func (h *Hub) Start(ctx context.Context) error {
 	return nil
 }
 
+func (h *Hub) ListenAddr() string {
+	h.mu.RLock()
+	ln := h.listener
+	h.mu.RUnlock()
+	if ln == nil {
+		return ""
+	}
+	return ln.Addr().String()
+}
+
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
@@ -224,6 +234,7 @@ func (h *Hub) Close() {
 func (h *Hub) serveConn(conn net.Conn) {
 	defer conn.Close()
 	cc := &clientConn{conn: conn}
+	_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 
 	scanner := bufio.NewScanner(conn)
 	// Buffer khởi điểm 4KB tự giãn tối đa 512KB khi có ảnh Captcha -> tiết kiệm ~60MB RAM ở mốc 1K acc.
@@ -249,7 +260,10 @@ func (h *Hub) serveConn(conn net.Conn) {
 			}
 			accountID = msg.AccountID
 			cc.accountID = accountID
-			h.registerClient(accountID, cc)
+			if !h.registerClient(accountID, cc) {
+				return
+			}
+			_ = conn.SetReadDeadline(time.Time{})
 		}
 		switch msg.Type {
 		case "hello":
@@ -287,14 +301,20 @@ func (h *Hub) serveConn(conn net.Conn) {
 	}
 }
 
-func (h *Hub) registerClient(accountID string, cc *clientConn) {
+func (h *Hub) registerClient(accountID string, cc *clientConn) bool {
 	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = cc.conn.Close()
+		return false
+	}
 	old, exists := h.clients[accountID]
 	h.clients[accountID] = cc
 	h.mu.Unlock()
 	if exists && old != cc {
 		_ = old.conn.Close()
 	}
+	return true
 }
 
 func (h *Hub) unregisterClient(accountID string, cc *clientConn) bool {

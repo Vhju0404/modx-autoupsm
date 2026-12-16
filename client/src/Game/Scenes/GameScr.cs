@@ -1053,6 +1053,33 @@ public class GameScr : mScreen, IChatable
 
 	public static void loadBg()
 	{
+		if (flyTextState == null)
+		{
+			flyTextX = new int[5];
+			flyTextY = new int[5];
+			flyTextDx = new int[5];
+			flyTextDy = new int[5];
+			flyTextState = new int[5];
+			flyTextString = new string[5];
+			flyTextYTo = new int[5];
+			flyTime = new int[5];
+			flyTextColor = new int[8];
+			for (int i = 0; i < 5; i++)
+			{
+				flyTextState[i] = -1;
+			}
+		}
+		if (splashState == null) loadSplash();
+		sbyte[] array = Rms.loadRMS("NRdataVersion");
+		sbyte[] array2 = Rms.loadRMS("NRmapVersion");
+		sbyte[] array3 = Rms.loadRMS("NRskillVersion");
+		sbyte[] array4 = Rms.loadRMS("NRitemVersion");
+		if (array != null) vcData = array[0];
+		if (array2 != null) vcMap = array2[0];
+		if (array3 != null) vcSkill = array3[0];
+		if (array4 != null) vcItem = array4[0];
+		isAnalog = ((Rms.loadRMSInt("analog") == 1) ? 1 : 0);
+		if (gamePad == null) gamePad = new GamePad();
 		if (!PresentationState.Active) { PresentationState.DeferredGameplayAssets = true; return; }
 		TileMap.loadLight();
 		if (gameplayAssetsLoaded)
@@ -1105,44 +1132,9 @@ public class GameScr : mScreen, IChatable
 		imgNR2 = GameCanvas.loadImage("/mainImage/myTexture2dPea_1.png");
 		imgNR3 = GameCanvas.loadImage("/mainImage/myTexture2dPea_2.png");
 		imgNR4 = GameCanvas.loadImage("/mainImage/myTexture2dPea_3.png");
-		flyTextX = new int[5];
-		flyTextY = new int[5];
-		flyTextDx = new int[5];
-		flyTextDy = new int[5];
-		flyTextState = new int[5];
-		flyTextString = new string[5];
-		flyTextYTo = new int[5];
-		flyTime = new int[5];
-		flyTextColor = new int[8];
-		for (int i = 0; i < 5; i++)
-		{
-			flyTextState[i] = -1;
-		}
-		sbyte[] array = Rms.loadRMS("NRdataVersion");
-		sbyte[] array2 = Rms.loadRMS("NRmapVersion");
-		sbyte[] array3 = Rms.loadRMS("NRskillVersion");
-		sbyte[] array4 = Rms.loadRMS("NRitemVersion");
-		if (array != null)
-		{
-			vcData = array[0];
-		}
-		if (array2 != null)
-		{
-			vcMap = array2[0];
-		}
-		if (array3 != null)
-		{
-			vcSkill = array3[0];
-		}
-		if (array4 != null)
-		{
-			vcItem = array4[0];
-		}
 		imgNut = GameCanvas.loadImage("/mainImage/myTexture2dnut.png");
 		imgNutF = GameCanvas.loadImage("/mainImage/myTexture2dnutF.png");
 		MobCapcha.init();
-		isAnalog = ((Rms.loadRMSInt("analog") == 1) ? 1 : 0);
-		gamePad = new GamePad();
 		arrow = GameCanvas.loadImage("/mainImage/myTexture2darrow3.png");
 		imgTrans = GameCanvas.loadImage("/bg/trans.png");
 		ensureDownloadProgressAssets();
@@ -6555,6 +6547,7 @@ public class GameScr : mScreen, IChatable
 
 	public static void updateFlyText()
 	{
+		if (flyTextState == null) return;
 		for (int i = 0; i < 5; i++)
 		{
 			if (flyTextState[i] == -1)
@@ -6612,6 +6605,7 @@ public class GameScr : mScreen, IChatable
 
 	public static void updateSplash()
 	{
+		if (splashState == null) return;
 		for (int i = 0; i < 2; i++)
 		{
 			if (splashState[i] != -1)

@@ -8,28 +8,29 @@ import (
 	"hteam/modx-autoskh/internal/model"
 )
 
-// AllSKHSets là toàn bộ 14 bộ Set Kích Hoạt chuẩn NRO chính (đối chiếu trực tiếp NRitem0 Teamobi:
-// 127..135, 233, 237, 241, 245, 254 — gồm 4 bộ TĐ, 4 bộ NM, 4 bộ XD và 2 bộ dùng chung ALL).
+// AllSKHSets là toàn bộ 15 bộ Set Kích Hoạt chuẩn NRO chính (đối chiếu trực tiếp NRitem0 Teamobi VN/EN/ID:
+// 127..144, 233..234, 237..248, 254..255, 268 — gồm 4 bộ TĐ, 4 bộ NM, 4 bộ XD và 3 bộ dùng chung ALL).
 // Lưu ý thứ tự: Pikkoro Daimao đứng trước Picolo, Cadic M đứng trước Cadic để match chuẩn không lẫn!
 var AllSKHSets = []SetMeta{
 	// Trái Đất (4 bộ)
 	{Name: "Songoku", ShortName: "SGK", Planet: "TĐ", Aliases: []string{"songoku", "sôngôku", "son goku", "sgk"}},
-	{Name: "Kirin", ShortName: "Kirin", Planet: "TĐ", Aliases: []string{"kirin"}},
-	{Name: "Thiên Xin Hăng", ShortName: "TXH", Planet: "TĐ", Aliases: []string{"thên xin hăng", "thiên xin hăng", "thien xin hang", "then xin hang", "txh"}},
-	{Name: "Thần Vũ Trụ Kaio", ShortName: "Kaio", Planet: "TĐ", Aliases: []string{"thần vũ trụ kaio", "than vu tru kaio", "vũ trụ kaio", "vu tru kaio", "kaio"}},
+	{Name: "Kirin", ShortName: "Kirin", Planet: "TĐ", Aliases: []string{"kirin", "kurilin", "krillin"}},
+	{Name: "Thiên Xin Hăng", ShortName: "TXH", Planet: "TĐ", Aliases: []string{"thên xin hăng", "thiên xin hăng", "thien xin hang", "then xin hang", "tienshinhan", "tien shinhan", "txh"}},
+	{Name: "Thần Vũ Trụ Kaio", ShortName: "Kaio", Planet: "TĐ", Aliases: []string{"thần vũ trụ kaio", "than vu tru kaio", "vũ trụ kaio", "vu tru kaio", "kaioshin", "kaio"}},
 	// Namek (4 bộ)
-	{Name: "Ốc Tiêu", ShortName: "Ốc Tiêu", Planet: "NM", Aliases: []string{"ốc tiêu", "oc tieu"}},
-	{Name: "Pikkoro Daimao", ShortName: "Daimao", Planet: "NM", Aliases: []string{"daimao", "pikkoro daimao", "picolo daimao"}},
-	{Name: "Picolo", ShortName: "Picolo", Planet: "NM", Aliases: []string{"picolo", "pikkoro"}},
-	{Name: "Nail Chiến Binh Namếc", ShortName: "Nail", Planet: "NM", Aliases: []string{"nail chiến binh", "nail chien binh", "chiến binh namếc", "chien binh namec", "nail"}},
+	{Name: "Ốc Tiêu", ShortName: "Ốc Tiêu", Planet: "NM", Aliases: []string{"ốc tiêu", "oc tieu", "octieu"}},
+	{Name: "Pikkoro Daimao", ShortName: "Daimao", Planet: "NM", Aliases: []string{"daimao", "pikkoro daimao", "picolo daimao", "piccolo daimao"}},
+	{Name: "Picolo", ShortName: "Picolo", Planet: "NM", Aliases: []string{"picolo", "piccolo", "pikkoro"}},
+	{Name: "Nail Chiến Binh Namếc", ShortName: "Nail", Planet: "NM", Aliases: []string{"nail chiến binh", "nail chien binh", "chiến binh namếc", "chien binh namec", "namek nail", "nail namek", "nail"}},
 	// Xayda (4 bộ)
 	{Name: "Kakarot", ShortName: "Kakarot", Planet: "XD", Aliases: []string{"kakarot", "ca ca rot"}},
-	{Name: "Cadic M", ShortName: "Cadic M", Planet: "XD", Aliases: []string{"cađic m", "cadic m", "ca đíc m", "ca dic m", "cađíc m"}},
-	{Name: "Cadic", ShortName: "Cadic", Planet: "XD", Aliases: []string{"ca đíc", "cađic", "cadic", "ca dic"}},
+	{Name: "Cadic M", ShortName: "Cadic M", Planet: "XD", Aliases: []string{"cađic m", "cadic m", "ca đíc m", "ca dic m", "cađíc m", "vegeta m"}},
+	{Name: "Cadic", ShortName: "Cadic", Planet: "XD", Aliases: []string{"ca đíc", "cađic", "cadic", "ca dic", "vegeta"}},
 	{Name: "Nappa", ShortName: "Nappa", Planet: "XD", Aliases: []string{"nappa"}},
-	// Dùng chung 3 hành tinh (2 bộ mới)
+	// Dùng chung 3 hành tinh (3 bộ mới)
 	{Name: "Gohan", ShortName: "Gohan", Planet: "ALL", Aliases: []string{"gohan"}},
 	{Name: "Thần Hủy Diệt Champa", ShortName: "Champa", Planet: "ALL", Aliases: []string{"thần hủy diệt champa", "than huy diet champa", "hủy diệt champa", "huy diet champa", "champa"}},
+	{Name: "Thần Hủy Diệt Beerus", ShortName: "Beerus", Planet: "ALL", Aliases: []string{"thần hủy diệt beerus", "than huy diet beerus", "hủy diệt beerus", "huy diet beerus", "beerus", "bill"}},
 }
 
 // SlotOrder thứ tự 5 món ghép đủ 1 bộ SKH: Áo - Quần - Găng - Giày - Rada.
@@ -111,15 +112,15 @@ func SlotFromType(itemType int, itemName string) string {
 	}
 	lower := strings.ToLower(itemName)
 	switch {
-	case strings.Contains(lower, "áo") || strings.Contains(lower, "ao "):
+	case strings.Contains(lower, "áo") || strings.Contains(lower, "ao ") || strings.Contains(lower, "shirt") || strings.Contains(lower, "armor") || strings.Contains(lower, "baju"):
 		return "Áo"
-	case strings.Contains(lower, "quần") || strings.Contains(lower, "quan "):
+	case strings.Contains(lower, "quần") || strings.Contains(lower, "quan ") || strings.Contains(lower, "trouser") || strings.Contains(lower, "pant") || strings.Contains(lower, "celana"):
 		return "Quần"
-	case strings.Contains(lower, "găng") || strings.Contains(lower, "gang "):
+	case strings.Contains(lower, "găng") || strings.Contains(lower, "gang ") || strings.Contains(lower, "glove") || strings.Contains(lower, "sarung"):
 		return "Găng"
-	case strings.Contains(lower, "giày") || strings.Contains(lower, "giay "):
+	case strings.Contains(lower, "giày") || strings.Contains(lower, "giay ") || strings.Contains(lower, "boot") || strings.Contains(lower, "shoe") || strings.Contains(lower, "sepatu"):
 		return "Giày"
-	case strings.Contains(lower, "rada") || strings.Contains(lower, "nhẫn") || strings.Contains(lower, "ra đa"):
+	case strings.Contains(lower, "rada") || strings.Contains(lower, "radar") || strings.Contains(lower, "nhẫn") || strings.Contains(lower, "ra đa"):
 		return "Rada"
 	default:
 		return "Khác"
@@ -173,6 +174,9 @@ func BuildReport(rows []model.AccountRow) LootReport {
 	totalStars := 0
 
 	for _, r := range rows {
+		if r.Account.AccountRole == "clan_leader" || r.Account.AccountRole == "gold_mule" {
+			continue
+		}
 		items := NormalizeItems(r.Runtime.Loot)
 		accBySet := make(map[string]*SetProgress)
 

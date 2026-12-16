@@ -209,13 +209,8 @@ pub fn effective_str_require(options: &[crate::state::ItemOption], tpl_str_requi
     req
 }
 
-pub fn get_gear_score(slot: &ItemSlot, world: &SharedWorld) -> i32 {
-    let tpl_req = world
-        .meta
-        .read()
-        .ok()
-        .and_then(|m| m.items.get(&slot.template_id).map(|t| t.str_require as i64))
-        .unwrap_or(0);
+pub fn get_gear_score_with_meta(slot: &ItemSlot, meta: &crate::world::shared::StaticMeta) -> i32 {
+    let tpl_req = meta.items.get(&slot.template_id).map(|t| t.str_require as i64).unwrap_or(0);
     let eff_req = effective_str_require(&slot.options, tpl_req);
     let mut score: i64 = (eff_req / 1000).min(50_000);
     for o in &slot.options {
@@ -232,45 +227,52 @@ pub fn get_gear_score(slot: &ItemSlot, world: &SharedWorld) -> i32 {
             14 => score += p * 400, // Chí mạng+#% (chỉ số chính Rada)
             47 => score += p * 3,
             101 => score += p * 15,
-            127..=144 | 210..=215 => score += 10_000,
             _ => {}
         }
+    }
+    if item_skh_set_name(slot).is_some() {
+        score += 10_000;
     }
     score.clamp((i32::MIN / 2) as i64, (i32::MAX / 2) as i64) as i32
 }
 
-pub fn find_gift_capsule(st: &SessionState, world: &SharedWorld) -> Option<i8> {
+pub fn get_gear_score(slot: &ItemSlot, world: &SharedWorld) -> i32 {
+    if let Ok(m) = world.meta.read() {
+        get_gear_score_with_meta(slot, &m)
+    } else {
+        0
+    }
+}
+
+fn find_gift_capsule_in_meta(st: &SessionState, meta: &crate::world::shared::StaticMeta, blocked: &[i16]) -> Option<(i8, i16)> {
     for it in st.bag.iter().flatten() {
         let tid = it.template_id;
-        if matches!(tid, 193 | 194 | 521 | 1523 | 1524 | 1825 | 1635) {
+        if blocked.contains(&tid) {
             continue;
         }
-        let tp = world.item_type(tid);
-        if (0..=6).contains(&tp) || tp == 12 {
-            continue;
-        }
-        if tid == 963 {
-            return Some(it.index_ui);
-        }
-        let fnm = fold_vi(&world.item_name(tid));
-        if fnm.contains("kibi") || fnm.contains("kybi") || fnm.contains("dacbiet") {
-            continue;
-        }
-        if fnm.contains("capthoitrang")
-            || fnm.contains("cap7")
-            || fnm.contains("capsule")
-            || fnm.contains("hopqua")
-            || fnm.contains("tuiqua")
-            || fnm.contains("quatanthu")
-            || fnm.contains("ruongqua")
-        {
-            return Some(it.index_ui);
+        let (tp, name) = meta
+            .items
+            .get(&tid)
+            .map(|t| (t.item_type, t.name.as_str()))
+            .unwrap_or((-1, ""));
+        if crate::bot::i18n::is_safe_gift_capsule(tid, tp, &fold_vi(name)) {
+            return Some((it.index_ui, tid));
         }
     }
     None
 }
 
-/// Phân loại sách kỹ năng trong hành trang: 1=Đấm, 2=Chưởng, 3=Skill3, 0=Khác.
+pub fn find_gift_capsule_excluding(st: &SessionState, world: &SharedWorld, blocked: &[i16]) -> Option<(i8, i16)> {
+    let meta = world.meta.read().ok()?;
+    find_gift_capsule_in_meta(st, &meta, blocked)
+}
+
+#[allow(dead_code)]
+pub fn find_gift_capsule(st: &SessionState, world: &SharedWorld) -> Option<i8> {
+    find_gift_capsule_excluding(st, world, &[]).map(|(idx, _)| idx)
+}
+
+/// Phân loại sách kỹ năng trong hành trang: 1=Đấm, 2=Chưởng, 3=Skill3, 0=Khác (VN + EN + ID).
 pub fn classify_bag_skill_book_kind(name: &str) -> u8 {
     if classify_skill3_book_name(name).is_some() {
         return 3;
@@ -279,19 +281,16 @@ pub fn classify_bag_skill_book_kind(name: &str) -> u8 {
     if f.is_empty() {
         return 0;
     }
-    if f.contains("damdragon")
-        || f.contains("damdemon")
-        || f.contains("damgalick")
-        || f.contains("sachdam")
-        || f.contains("chieudam")
+    if [
+        "damdragon", "damdemon", "damgalick", "sachdam", "chieudam",
+        "bookofdragon", "bukudragon", "bookofdemon", "bukudemon", "bookofgalick", "bukugalick",
+    ]
+    .iter()
+    .any(|k| f.contains(k))
     {
         return 1;
     }
-    if f.contains("kamejoko")
-        || f.contains("masenko")
-        || f.contains("antomic")
-        || f.contains("sachchuong")
-    {
+    if ["kamejoko", "masenko", "antomic", "sachchuong"].iter().any(|k| f.contains(k)) {
         return 2;
     }
     0
@@ -299,11 +298,11 @@ pub fn classify_bag_skill_book_kind(name: &str) -> u8 {
 
 pub fn resolve_bag_book_skill_id(name: &str, gender: i8) -> Option<i8> {
     let f = fold_vi(name);
-    if f.contains("damdragon") { return Some(0); }
+    if f.contains("damdragon") || f.contains("bookofdragon") || f.contains("bukudragon") { return Some(0); }
     if f.contains("kamejoko") { return Some(1); }
-    if f.contains("damdemon") { return Some(2); }
+    if f.contains("damdemon") || f.contains("bookofdemon") || f.contains("bukudemon") { return Some(2); }
     if f.contains("masenko") { return Some(3); }
-    if f.contains("damgalick") { return Some(4); }
+    if f.contains("damgalick") || f.contains("bookofgalick") || f.contains("bukugalick") { return Some(4); }
     if f.contains("antomic") { return Some(5); }
     if f.contains("sachdam") || f.contains("chieudam") {
         return Some(match gender { 1 => 2, 2 => 4, _ => 0 });
@@ -314,6 +313,22 @@ pub fn resolve_bag_book_skill_id(name: &str, gender: i8) -> Option<i8> {
     None
 }
 
+pub fn classify_bag_skill_book_kind_by_tid(tid: i16, name: &str) -> u8 {
+    if let Some(sid) = crate::bot::i18n::skill_id_from_book_template_id(tid) {
+        return match sid {
+            0 | 2 | 4 => 1,
+            1 | 3 | 5 => 2,
+            6..=8 => 3,
+            _ => 0,
+        };
+    }
+    classify_bag_skill_book_kind(name)
+}
+
+pub fn resolve_bag_book_skill_id_by_tid(tid: i16, name: &str, gender: i8) -> Option<i8> {
+    crate::bot::i18n::skill_id_from_book_template_id(tid).or_else(|| resolve_bag_book_skill_id(name, gender))
+}
+
 pub fn should_auto_use_bag_skill_book(auto_use_punch_book: bool, auto_use_blast_book: bool, name: &str) -> bool {
     match classify_bag_skill_book_kind(name) {
         1 => auto_use_punch_book,
@@ -322,6 +337,7 @@ pub fn should_auto_use_bag_skill_book(auto_use_punch_book: bool, auto_use_blast_
     }
 }
 
+#[allow(dead_code)]
 pub fn should_use_bag_skill_book_for_level(
     auto_use_punch_book: bool,
     auto_use_blast_book: bool,
@@ -347,6 +363,7 @@ fn learned_skill_level(st: &SessionState, meta: &crate::world::shared::StaticMet
 }
 
 /// Equip better armor/pants/gloves/boots/radar/disguise + open gift capsule + optionally read punch/blast skill books.
+#[allow(dead_code)]
 pub fn tick_auto_equip(
     st: &SessionState,
     world: &SharedWorld,
@@ -354,6 +371,34 @@ pub fn tick_auto_equip(
     hold_armor_off_at_karin: bool,
     auto_use_punch_book: bool,
     auto_use_blast_book: bool,
+    now_ms: i64,
+    last_equip_ms: &mut i64,
+    out: &mut Vec<Packet>,
+) {
+    tick_auto_equip_with_guards(
+        st,
+        world,
+        want_gear,
+        hold_armor_off_at_karin,
+        auto_use_punch_book,
+        auto_use_blast_book,
+        &[],
+        None,
+        now_ms,
+        last_equip_ms,
+        out,
+    );
+}
+
+pub fn tick_auto_equip_with_guards(
+    st: &SessionState,
+    world: &SharedWorld,
+    want_gear: bool,
+    hold_armor_off_at_karin: bool,
+    auto_use_punch_book: bool,
+    auto_use_blast_book: bool,
+    blocked_capsule_tids: &[i16],
+    mut book_cd_until: Option<&mut std::collections::HashMap<i16, i64>>,
     now_ms: i64,
     last_equip_ms: &mut i64,
     out: &mut Vec<Packet>,
@@ -372,19 +417,77 @@ pub fn tick_auto_equip(
     };
 
     if want_gear {
-        // 1. Open gift capsule [963]
+        // 1. Open gift capsule [963/962/627] using already-held `meta` (zero re-entrant RwLock read!)
         if st.free_bag_slots() >= 1 {
-            if let Some(idx) = find_gift_capsule(st, world) {
+            if let Some((idx, _)) = find_gift_capsule_in_meta(st, &meta, blocked_capsule_tids) {
                 out.push(tx::use_item(0, 1, idx, -1));
                 return;
             }
         }
 
-        // 2. Equip disguise (slot 5) or standard gear (slots 0..=4)
+        // 2. Disguise slot 5: always prefer real Disguise (+% SD) over VIP Avatar [227] (mirrors C# UpSmPotentialAndGear)
+        let eq5 = st.body.get(5).and_then(|o| o.as_ref());
+        let eq5_is_vip = eq5
+            .map(|c| {
+                let nm = meta.items.get(&c.template_id).map(|t| t.name.as_str()).unwrap_or("");
+                crate::bot::i18n::is_avatar_vip(c.template_id, &fold_vi(nm))
+            })
+            .unwrap_or(false);
+        let mut avatar_vip: Option<i8> = None;
+        let mut best_disguise: Option<(i8, i32)> = None;
+        for it in st.bag.iter().flatten() {
+            let Some(tpl) = meta.items.get(&it.template_id) else { continue };
+            if tpl.item_type != 5 { continue; }
+            if tpl.gender != 3 && tpl.gender != st.gender { continue; }
+            if effective_str_require(&it.options, tpl.str_require as i64) > st.power { continue; }
+            if crate::bot::i18n::is_avatar_vip(it.template_id, &fold_vi(&tpl.name)) {
+                if avatar_vip.is_none() { avatar_vip = Some(it.index_ui); }
+                continue;
+            }
+            let sc = get_gear_score_with_meta(it, &meta);
+            if best_disguise.map(|(_, bsc)| sc > bsc).unwrap_or(true) {
+                best_disguise = Some((it.index_ui, sc));
+            }
+        }
+        if let Some((idx, sc)) = best_disguise {
+            let better = eq5.is_none() || eq5_is_vip || sc > get_gear_score_with_meta(eq5.unwrap(), &meta) + 2;
+            if better {
+                out.push(tx::get_item(4, idx));
+                return;
+            }
+        }
+        if eq5.is_none() {
+            if let Some(vidx) = avatar_vip {
+                out.push(tx::get_item(4, vidx));
+                return;
+            }
+        }
+
+        // 3. Equip starter mount [396] / type 23, 24 (mirrors C# TryEquipMount)
+        let has_mount_body = st.body.iter().flatten().any(|b| {
+            b.template_id == 396
+                || meta.items.get(&b.template_id).map(|t| matches!(t.item_type, 23 | 24)).unwrap_or(false)
+        });
+        if !has_mount_body {
+            for it in st.bag.iter().flatten() {
+                let Some(tpl) = meta.items.get(&it.template_id) else { continue };
+                if it.template_id != 396 && !matches!(tpl.item_type, 23 | 24) { continue; }
+                if tpl.gender != 3 && tpl.gender != st.gender { continue; }
+                if effective_str_require(&it.options, tpl.str_require as i64) > st.power { continue; }
+                if tpl.item_type == 23 {
+                    out.push(tx::get_item(4, it.index_ui));
+                } else {
+                    out.push(tx::use_item(0, 1, it.index_ui, -1));
+                }
+                return;
+            }
+        }
+
+        // 4. Equip stronger standard gear (slots 0..=4)
         for it in st.bag.iter().flatten() {
             let Some(tpl) = meta.items.get(&it.template_id) else { continue };
             let tp = tpl.item_type;
-            if !(0..=5).contains(&tp) {
+            if !(0..=4).contains(&tp) {
                 continue;
             }
             if tp == 0 && hold_armor_off_at_karin && (st.map_id == 46 || st.map_id == 47) {
@@ -400,7 +503,7 @@ pub fn tick_auto_equip(
             let cur = st.body.get(slot_idx).and_then(|o| o.as_ref());
             let better = match cur {
                 None => true,
-                Some(c) => get_gear_score(it, world) > get_gear_score(c, world) + 2,
+                Some(c) => get_gear_score_with_meta(it, &meta) > get_gear_score_with_meta(c, &meta) + 2,
             };
             if better {
                 out.push(tx::get_item(4, it.index_ui));
@@ -409,7 +512,7 @@ pub fn tick_auto_equip(
         }
     }
 
-    // 3. Learn free punch/blast skill books in bag ONLY when explicitly enabled AND book level > learned level
+    // 5. Learn free punch/blast skill books in bag ONLY when explicitly enabled AND book level > learned level
     if auto_use_punch_book || auto_use_blast_book {
         for it in st.bag.iter().flatten() {
             let Some(tpl) = meta.items.get(&it.template_id) else { continue };
@@ -417,10 +520,21 @@ pub fn tick_auto_equip(
                 && (tpl.gender == 3 || tpl.gender == st.gender)
                 && (tpl.str_require as i64) <= st.power
             {
-                let cur_lv = resolve_bag_book_skill_id(&tpl.name, st.gender)
+                let kind = classify_bag_skill_book_kind_by_tid(it.template_id, &tpl.name);
+                let allowed = (kind == 1 && auto_use_punch_book) || (kind == 2 && auto_use_blast_book);
+                if !allowed {
+                    continue;
+                }
+                let cur_lv = resolve_bag_book_skill_id_by_tid(it.template_id, &tpl.name, st.gender)
                     .map(|sid| learned_skill_level(st, &meta, sid))
                     .unwrap_or(0);
-                if should_use_bag_skill_book_for_level(auto_use_punch_book, auto_use_blast_book, &tpl.name, cur_lv) {
+                if crate::bot::skill3::extract_book_level(&tpl.name) == cur_lv.max(0) + 1 {
+                    if let Some(cd_map) = book_cd_until.as_deref_mut() {
+                        if cd_map.get(&it.template_id).copied().unwrap_or(0) > now_ms {
+                            continue;
+                        }
+                        cd_map.insert(it.template_id, now_ms + 15_000);
+                    }
                     out.push(tx::use_item(0, 1, it.index_ui, -1));
                     return;
                 }
@@ -439,20 +553,9 @@ pub fn item_stars(slot: &ItemSlot) -> i32 {
 
 pub fn item_skh_set_name(slot: &ItemSlot) -> Option<&'static str> {
     for o in &slot.options {
-        let name = match o.id {
-            127 | 139 => "Thiên Xin Hăng",
-            128 | 140 => "Kirin",
-            129 | 141 => "Songoku",
-            130 | 142 => "Picolo",
-            131 | 143 => "Ốc Tiêu",
-            132 | 144 => "Pikkoro Daimao",
-            133 | 136 => "Kakarot",
-            134 | 137 => "Cadic",
-            135 | 138 => "Nappa",
-            210..=215 => "SKH Mới",
-            _ => continue,
-        };
-        return Some(name);
+        if let Some(name) = crate::bot::i18n::skh_set_name_from_opt(o.id, "") {
+            return Some(name);
+        }
     }
     None
 }
@@ -473,7 +576,10 @@ pub fn should_keep_for_box(
             return true;
         }
         let sf = fold_vi(set_name);
-        return keep_skh_sets.iter().any(|k| sf.contains(&fold_vi(k)));
+        return keep_skh_sets.iter().any(|k| {
+            let kf = fold_vi(k);
+            !kf.is_empty() && sf == kf
+        });
     }
     min_keep_stars > 0 && item_stars(slot) >= min_keep_stars
 }

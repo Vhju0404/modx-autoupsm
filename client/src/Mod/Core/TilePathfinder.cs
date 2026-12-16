@@ -12,7 +12,7 @@ namespace Mod.Core
     {
         public const int TileSize = 24;
         private const int MaxGridCells = 65536;
-        private const int SolidMask = TileMap.T_LEFT | TileMap.T_RIGHT | TileMap.T_SOLIDGROUND | TileMap.T_BOTTOM | TileMap.T_DIE;
+        private const int SolidMask = TileMap.T_CENTER | TileMap.T_LEFT | TileMap.T_RIGHT | TileMap.T_SOLIDGROUND | TileMap.T_BOTTOM | TileMap.T_DIE;
 
         [ThreadStatic] private static int[] scratchParent;
         [ThreadStatic] private static int[] scratchQueue;
@@ -107,8 +107,8 @@ namespace Mod.Core
                 && !FindNearestOpenCell(tmw, tmh, types, rawStartGx, rawStartGy, false, out startGx, out startGy))
                 return false;
             int rawGoalGx = goalGx, rawGoalGy = goalGy;
-            if (!FindNearestOpenCell(tmw, tmh, types, goalGx, goalGy, true, out goalGx, out goalGy)
-                && !FindNearestOpenCell(tmw, tmh, types, rawGoalGx, rawGoalGy, false, out goalGx, out goalGy))
+            if (!FindNearestOpenGoalCell(tmw, tmh, types, goalGx, goalGy, true, out goalGx, out goalGy)
+                && !FindNearestOpenGoalCell(tmw, tmh, types, rawGoalGx, rawGoalGy, false, out goalGx, out goalGy))
                 return false;
 
             int total = tmw * tmh;
@@ -223,6 +223,47 @@ namespace Mod.Core
             nextY = System.Math.Clamp(chosenPy, 2, maxPxY);
             reachedDest = false;
             return true;
+        }
+
+        private static bool FindNearestOpenGoalCell(int tmw, int tmh, int[] types, int gx, int gy, bool blockTop, out int ox, out int oy)
+        {
+            if (!IsBlockedTile(tmw, tmh, types, gx, gy, blockTop)) { ox = gx; oy = gy; return true; }
+            int inward = gx >= tmw / 2 ? -1 : 1;
+            int[] dys = { 0, -1, 1, -2 };
+            for (int yi = 0; yi < dys.Length; yi++)
+            {
+                int ny = gy + dys[yi];
+                if (ny < 0 || ny >= tmh) continue;
+                for (int d = 1; d <= 6; d++)
+                {
+                    int nx1 = gx + inward * d;
+                    if (nx1 >= 0 && nx1 < tmw && !IsBlockedTile(tmw, tmh, types, nx1, ny, blockTop)) { ox = nx1; oy = ny; return true; }
+                    int nx2 = gx - inward * d;
+                    if (nx2 >= 0 && nx2 < tmw && !IsBlockedTile(tmw, tmh, types, nx2, ny, blockTop)) { ox = nx2; oy = ny; return true; }
+                }
+            }
+            return FindNearestOpenCell(tmw, tmh, types, gx, gy, blockTop, out ox, out oy);
+        }
+
+        public static void SanitizeOpenPoint(int px, int py, out int outX, out int outY)
+        {
+            outX = px;
+            outY = py;
+            int tmw = TileMap.tmw;
+            int tmh = TileMap.tmh;
+            int[] types = TileMap.types;
+            if (tmw <= 0 || tmh <= 0 || types == null || types.Length < tmw * tmh) return;
+            int gx = System.Math.Clamp(px / TileSize, 0, tmw - 1);
+            int gy = System.Math.Clamp(System.Math.Max(0, py - 1) / TileSize, 0, tmh - 1);
+            if (!IsBlockedTile(tmw, tmh, types, gx, gy, false)) return;
+            if (FindNearestOpenGoalCell(tmw, tmh, types, gx, gy, true, out int ox, out int oy)
+                || FindNearestOpenGoalCell(tmw, tmh, types, gx, gy, false, out ox, out oy))
+            {
+                int maxW = System.Math.Max(TileSize, tmw * TileSize - 2);
+                int maxH = System.Math.Max(TileSize, tmh * TileSize - 2);
+                outX = System.Math.Clamp(ox * TileSize + 12, 24, System.Math.Max(24, maxW - 22));
+                outY = oy == gy ? System.Math.Clamp(py, 2, maxH) : System.Math.Clamp((oy + 1) * TileSize, 2, maxH);
+            }
         }
 
         private static bool FindNearestOpenCell(int tmw, int tmh, int[] types, int gx, int gy, bool blockTop, out int ox, out int oy)

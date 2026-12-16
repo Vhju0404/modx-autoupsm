@@ -81,11 +81,11 @@ func (a *App) CreateAutoUserSlots(req CreateAutoUserRequest) (CreateAutoUserResu
 		req.TargetPowerOverride = 0
 	}
 
-	sv, okSv := a.store.GetServerByID(req.ServerID)
+	sv, okSv := a.store.FindServerByID(req.ServerID)
 	if !okSv {
 		return CreateAutoUserResult{}, fmt.Errorf("không tìm thấy server %s", req.ServerID)
 	}
-	prof, okP := a.store.GetProfileByID(req.ProfileID)
+	prof, okP := a.store.FindProfileByID(req.ProfileID)
 	if !okP {
 		return CreateAutoUserResult{}, fmt.Errorf("không tìm thấy profile %s", req.ProfileID)
 	}
@@ -126,17 +126,16 @@ func (a *App) CreateAutoUserSlots(req CreateAutoUserRequest) (CreateAutoUserResu
 		gender = -1
 	}
 
-	existing := a.store.GetAccounts()
 	createdIDs := make([]string, 0, req.Count)
 	now := model.NowUnixMs()
-
+	newSlots := make([]model.Account, 0, req.Count)
 	for i := 0; i < req.Count; i++ {
 		id := newID("acc")
 		cprx := ""
 		if len(customProxies) > 0 {
 			cprx = customProxies[i%len(customProxies)]
 		}
-		existing = append(existing, model.Account{
+		newSlots = append(newSlots, model.Account{
 			ID:                  id,
 			Tag:                 tag,
 			Username:            fmt.Sprintf("AUTO_REG_%03d_%s", i+1, id[len(id)-4:]),
@@ -160,7 +159,9 @@ func (a *App) CreateAutoUserSlots(req CreateAutoUserRequest) (CreateAutoUserResu
 		createdIDs = append(createdIDs, id)
 	}
 
-	if err := a.store.SaveAccounts(existing); err != nil {
+	if err := a.store.MutateAccounts(func(cur []model.Account) ([]model.Account, bool) {
+		return append(cur, newSlots...), len(newSlots) > 0
+	}); err != nil {
 		return CreateAutoUserResult{}, err
 	}
 	a.bumpAndEmitNow()
@@ -223,7 +224,7 @@ func (a *App) ExportGuestUsers(req ExportGuestUsersRequest) (ExportGuestUsersRes
 
 	for _, r := range rows {
 		acc := r.Account
-		if acc.AccountRole == "clan_leader" || acc.PendingReg {
+		if acc.AccountRole == "clan_leader" || acc.AccountRole == "gold_mule" || acc.PendingReg {
 			continue
 		}
 		if filterIDs && !idSet[acc.ID] {

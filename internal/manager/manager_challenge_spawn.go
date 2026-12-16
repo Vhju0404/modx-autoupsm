@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"strings"
 
 	"hteam/modx-autoskh/internal/launcher"
 	"hteam/modx-autoskh/internal/model"
@@ -51,12 +52,14 @@ func (m *Manager) spawnEphemeralChallengeDummy(svID, mode string, gender int, he
 
 	nowMs := model.NowUnixMs()
 	ephemID := fmt.Sprintf("%s%s_%d", ephemChallengePrefix, svID, nowMs%1_000_000)
+	proxyID, customProxy := m.resolveChallengeDummyProxy(svID)
 	fakeAcc := model.Account{
 		ID:              ephemID,
 		Username:        user,
 		Password:        pass,
 		ServerID:        svID,
-		ProxyID:         "auto",
+		ProxyID:         proxyID,
+		CustomProxy:     customProxy,
 		PreferredGender: gender,
 		PendingReg:      autoReg,
 		IsGuestUser:     isGuest,
@@ -64,7 +67,11 @@ func (m *Manager) spawnEphemeralChallengeDummy(svID, mode string, gender int, he
 		MapID:           villageMapForGender(gender),
 		ZoneMode:        "empty",
 	}
-	proxyStr, proxyType, _ := m.resolveProxyForAccount(fakeAcc, cfg)
+	proxyStr, proxyType, _, prxErr := m.resolveProxyForAccount(fakeAcc, cfg)
+	if prxErr != nil {
+		m.addLog("ERROR", "NV#16", "Chặn mở acc bia tập (Proxy Fail-Closed): "+prxErr.Error())
+		return
+	}
 
 	dummyProf := model.FarmProfile{
 		ID:                 "ephem_pvp_dummy",
@@ -177,17 +184,8 @@ func (m *Manager) tryPairSelfSpar(svID string) {
 			if _, isHunter := sess.Hunters[a.ID]; isHunter {
 				continue
 			}
-			if m.activeAutoCreators[a.ID] > 0 {
-				continue
-			}
-			if _, busyGold := m.goldPumpSessions[a.ID]; busyGold {
-				continue
-			}
-			if _, busyPvp := m.pvpKillSessions[a.ID]; busyPvp {
-				continue
-			}
 			rt := m.runtimes[a.ID]
-			if rt == nil || !rt.Connected || !rt.Running || rt.TaskID < 2 {
+			if rt == nil || rt.TaskID < 2 || isBusyMainQuestForPvp(rt) || m.isBusyForSparringTargetLocked(svID, a.ID, rt) {
 				continue
 			}
 			pickTargetID = a.ID
@@ -209,6 +207,7 @@ func (m *Manager) tryPairSelfSpar(svID string) {
 	sess.ZoneID = -1
 	sess.Ready = false
 	sess.DummySpawnedAt = model.NowUnixMs()
+	sess.LastProgressAt = sess.DummySpawnedAt
 	m.mu.Unlock()
 
 	targetMap := villageMapForGender(pickGender)
@@ -230,6 +229,7 @@ func (m *Manager) stopAndClearDummy(svID, dummyID string, advanceHelper bool) {
 	m.mu.Lock()
 	m.ensureChallengeMapsLocked()
 	delete(m.challengeDummies, dummyID)
+	delete(m.fatalErrors, dummyID)
 	if sess := m.challengeSessions[svID]; sess != nil && sess.TargetID == dummyID {
 		sess.TargetID = ""
 		sess.TargetIsEphem = false
@@ -252,9 +252,64 @@ func (m *Manager) stopAndClearDummy(svID, dummyID string, advanceHelper bool) {
 	if m.swarm != nil {
 		m.swarm.StopAccount(dummyID)
 	}
+	m.stickyMu.Lock()
+	delete(m.stickySessions, dummyID)
+	m.stickyMu.Unlock()
 	for _, hid := range hunterIDs {
 		_ = m.hub.SendTo(hid, protocol.ServerCmd{Cmd: "challenge_clear"})
 	}
+}
+
+func (m *Manager) resolveChallengeDummyProxy(svID string) (string, string) {
+	accs := m.store.GetAccounts()
+	cfg := m.store.GetSettings()
+	m.mu.RLock()
+	sess := m.challengeSessions[svID]
+	hunterSet := make(map[string]bool)
+	if sess != nil {
+		for hid := range sess.Hunters {
+			hunterSet[hid] = true
+		}
+	}
+	m.mu.RUnlock()
+
+	fallbackCustom := ""
+	hunterFixedProxy := ""
+	hunterUsesHome := false
+	for _, a := range accs {
+		cp := strings.TrimSpace(a.CustomProxy)
+		if hunterSet[a.ID] {
+			if cp != "" {
+				return "custom", cp
+			}
+			pid := strings.TrimSpace(a.ProxyID)
+			if pid != "" && pid != "auto" && pid != "home" && hunterFixedProxy == "" {
+				hunterFixedProxy = pid
+			}
+			if pid == "home" {
+				hunterUsesHome = true
+			}
+		} else if cp != "" && fallbackCustom == "" && a.ServerID == svID {
+			fallbackCustom = cp
+		}
+	}
+	if hunterFixedProxy != "" {
+		return hunterFixedProxy, ""
+	}
+	if cfg.MaxAccPerProxy > 0 {
+		for _, p := range m.store.GetProxies() {
+			if p.Host != "" && p.Port > 0 && p.Status != "die" {
+				return "auto", ""
+			}
+		}
+	}
+	if fallbackCustom != "" {
+		return "custom", fallbackCustom
+	}
+	if hunterUsesHome {
+		return "home", ""
+	}
+	return "auto", ""
 }
 
 func (m *Manager) onChallengeClientDisconnect(accountID string) {
@@ -262,11 +317,13 @@ func (m *Manager) onChallengeClientDisconnect(accountID string) {
 		clearHunters []string
 		affectedSv   string
 		wasHunter    bool
+		stopEphemID  string
 	)
 	m.mu.Lock()
 	m.ensureChallengeMapsLocked()
 	if d, ok := m.challengeDummies[accountID]; ok {
 		affectedSv = d.ServerID
+		stopEphemID = accountID
 		delete(m.challengeDummies, accountID)
 		if sess := m.challengeSessions[affectedSv]; sess != nil && sess.TargetID == accountID {
 			sess.TargetID = ""
@@ -299,6 +356,13 @@ func (m *Manager) onChallengeClientDisconnect(accountID string) {
 	}
 	m.mu.Unlock()
 
+	if stopEphemID != "" {
+		_ = m.hub.SendTo(stopEphemID, protocol.ServerCmd{Cmd: "exit"})
+		m.hub.Disconnect(stopEphemID)
+		if m.swarm != nil {
+			m.swarm.StopAccount(stopEphemID)
+		}
+	}
 	for _, hid := range clearHunters {
 		_ = m.hub.SendTo(hid, protocol.ServerCmd{Cmd: "challenge_clear"})
 	}
@@ -311,10 +375,17 @@ func (m *Manager) tickChallengeSessions() {
 	nowMs := model.NowUnixMs()
 	type staleHunter struct{ sv, id string }
 	type staleDummy struct{ sv, id, reason string }
+	type staleSelfTarget struct {
+		sv      string
+		id      string
+		reason  string
+		hunters []string
+	}
 	var (
-		staleHunters []staleHunter
-		staleDummies []staleDummy
-		selfPairSvs  []string
+		staleHunters     []staleHunter
+		staleDummies     []staleDummy
+		staleSelfTargets []staleSelfTarget
+		selfPairSvs      []string
 	)
 
 	m.mu.Lock()
@@ -337,6 +408,29 @@ func (m *Manager) tickChallengeSessions() {
 			} else if sess.Ready && len(sess.Hunters) > 0 && sess.LastProgressAt > 0 && nowMs-sess.LastProgressAt > challengeZeroProgMaxMs {
 				staleDummies = append(staleDummies, staleDummy{sv, sess.TargetID, fmt.Sprintf("quá %ds không tăng tiến độ NV #16", challengeZeroProgMaxMs/1000)})
 			}
+		} else if !sess.TargetIsEphem && sess.TargetID != "" {
+			rt := m.runtimes[sess.TargetID]
+			reason := ""
+			if rt == nil || !rt.Running || !rt.Connected {
+				reason = "mất kết nối"
+			} else if !sess.Ready && sess.DummySpawnedAt > 0 && nowMs-sess.DummySpawnedAt > challengeDummyReadyMaxMs {
+				reason = fmt.Sprintf("quá %ds chưa sẵn sàng", challengeDummyReadyMaxMs/1000)
+			} else if sess.Ready && len(sess.Hunters) > 0 && sess.LastProgressAt > 0 && nowMs-sess.LastProgressAt > challengeZeroProgMaxMs {
+				reason = fmt.Sprintf("quá %ds không tăng tiến độ NV #16", challengeZeroProgMaxMs/1000)
+			}
+			if reason != "" {
+				st := staleSelfTarget{sv: sv, id: sess.TargetID, reason: reason}
+				for hid := range sess.Hunters {
+					st.hunters = append(st.hunters, hid)
+				}
+				sess.TargetID = ""
+				sess.TargetChar = ""
+				sess.MapID = -1
+				sess.ZoneID = -1
+				sess.Ready = false
+				sess.DummySpawnedAt = 0
+				staleSelfTargets = append(staleSelfTargets, st)
+			}
 		}
 		if sess.Mode == "self_spar" && sess.TargetID == "" && len(sess.Hunters) > 0 {
 			selfPairSvs = append(selfPairSvs, sv)
@@ -351,6 +445,13 @@ func (m *Manager) tickChallengeSessions() {
 	for _, sd := range staleDummies {
 		m.addLog("WARN", "CHALLENGE", fmt.Sprintf("Acc bia %s %s -> tạo lại acc bia mới", sd.id, sd.reason))
 		m.stopAndClearDummy(sd.sv, sd.id, true)
+	}
+	for _, st := range staleSelfTargets {
+		m.addLog("WARN", "CHALLENGE", fmt.Sprintf("Acc bia tự đấu %s %s -> giải phóng & ghép lại cặp khác", st.id, st.reason))
+		_ = m.hub.SendTo(st.id, protocol.ServerCmd{Cmd: "challenge_clear"})
+		for _, hid := range st.hunters {
+			_ = m.hub.SendTo(hid, protocol.ServerCmd{Cmd: "challenge_clear"})
+		}
 	}
 	for _, sv := range selfPairSvs {
 		m.tryPairSelfSpar(sv)

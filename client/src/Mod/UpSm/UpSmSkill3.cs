@@ -142,14 +142,14 @@ namespace Mod.UpSm
             _ => -1
         };
 
-        /// <summary>Phân loại tên sách Skill 3 (6=TĐHS, 7=Trị thương, 8=TTNL, -1=không phải sách Skill 3).</summary>
+        /// <summary>Phân loại tên sách Skill 3 (6=TĐHS, 7=Trị thương, 8=TTNL, -1=không phải sách Skill 3 — VN + EN + ID).</summary>
         public static int ClassifySkill3BookName(string itemName)
         {
             string f = ModConfig.Fold(itemName ?? "");
             if (f.Length == 0) return -1;
-            if (f.Contains("thaiduonghasan", StringComparison.Ordinal)) return SkillTdhs;
-            if (f.Contains("trithuong", StringComparison.Ordinal)) return SkillTriThuong;
-            if (f.Contains("taitaonangluong", StringComparison.Ordinal)) return SkillTtnl;
+            if (UpSmI18n.ContainsAny(f, "thaiduonghasan", "solarflare")) return SkillTdhs;
+            if (UpSmI18n.ContainsAny(f, "trithuong", "rescure", "rescue", "heal")) return SkillTriThuong;
+            if (UpSmI18n.ContainsAny(f, "taitaonangluong", "bookofenergy", "bukuenergy", "regenerate")) return SkillTtnl;
             return -1;
         }
 
@@ -163,19 +163,14 @@ namespace Mod.UpSm
             return autoEquipGear;
         }
 
-        /// <summary>Pure matcher cho MsgDlg xác nhận học Skill 3 ("Bạn có chắc muốn dùng Tái tạo năng lượng lv1 ?").</summary>
+        /// <summary>Pure matcher cho MsgDlg xác nhận học Skill 3 (VN + EN + ID).</summary>
         public static bool IsSkill3ConfirmText(string text, bool autoSkill3, int charGender)
         {
             string f = ModConfig.Fold(text ?? "");
-            bool hasVerb = f.Contains("cochacmuondung", StringComparison.Ordinal)
-                || f.Contains("muonhoc", StringComparison.Ordinal)
-                || f.Contains("sudung", StringComparison.Ordinal);
-            if (!hasVerb) return false;
-            if (f.Contains("thaiduonghasan", StringComparison.Ordinal)) return false;
-            if (!autoSkill3) return false;
-            if (charGender == 1 && f.Contains("trithuong", StringComparison.Ordinal)) return true;
-            if (charGender == 2 && f.Contains("taitaonangluong", StringComparison.Ordinal)) return true;
-            return false;
+            if (!autoSkill3 || !UpSmI18n.ContainsAny(f, "cochacmuondung", "muonhoc", "sudung", "areyousure", "wanttouse", "wanttolearn", "yakin", "menggunakan", "belajar"))
+                return false;
+            int sk = ClassifySkill3BookName(text);
+            return (charGender == 1 && sk == SkillTriThuong) || (charGender == 2 && sk == SkillTtnl);
         }
 
         public static long ComputeBookRetryCooldownMs(int attemptNum)
@@ -184,8 +179,8 @@ namespace Mod.UpSm
         public static bool IsForbiddenTdSkill3ConfirmText(string text)
         {
             string f = ModConfig.Fold(text ?? "");
-            return f.Contains("cochacmuondung", StringComparison.Ordinal)
-                && f.Contains("thaiduonghasan", StringComparison.Ordinal);
+            return UpSmI18n.ContainsAny(f, "cochacmuondung", "areyousure", "wanttouse", "yakin", "menggunakan")
+                && ClassifySkill3BookName(text) == SkillTdhs;
         }
 
         public static int ExtractBookLevel(string itemName)
@@ -385,7 +380,9 @@ namespace Mod.UpSm
                     {
                         Item book = bag[i];
                         if (book?.template == null || book.template.type != 7) continue;
-                        if (ClassifySkill3BookName(book.template.name) != skId) continue;
+                        int sk3 = ClassifySkill3BookName(book.template.name);
+                        if (sk3 < 0) { int byTid = UpSmI18n.SkillIdFromBookTemplateId(book.template.id); if (byTid is >= 6 and <= 8) sk3 = byTid; }
+                        if (sk3 != skId) continue;
                         if (book.template.gender != 3 && book.template.gender != me.cgender) continue;
                         if (book.template.strRequire > me.cPower) continue;
                         if (ExtractBookLevel(book.template.name) != learnedLv + 1) continue;

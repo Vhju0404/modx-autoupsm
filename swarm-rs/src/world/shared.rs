@@ -296,11 +296,28 @@ impl SharedWorld {
         }
     }
 
+    pub fn has_tile_sets(&self) -> bool {
+        self.tile_sets.read().map(|ts| !ts.sets.is_empty()).unwrap_or(false)
+    }
+
     pub fn build_tile_types(&self, tile_id: i8, grid: &MapGrid) -> Vec<i32> {
         self.tile_sets
             .read()
             .map(|ts| ts.build_types(tile_id, &grid.maps))
             .unwrap_or_else(|_| vec![0; grid.maps.len()])
+    }
+
+    /// Rebuild `st.tile_types` lazily once `cmd=-82` (`TILE_SET`) populates `SharedWorld::tile_sets`.
+    pub fn ensure_session_tile_types(&self, st: &mut crate::state::SessionState) -> bool {
+        if st.tile_types_ready || st.tile_id <= 0 || !self.has_tile_sets() {
+            return false;
+        }
+        let Some(grid) = st.map_grid.as_ref() else {
+            return false;
+        };
+        st.tile_types = self.build_tile_types(st.tile_id, grid);
+        st.tile_types_ready = true;
+        true
     }
 
     pub fn item_name(&self, tpl_id: i16) -> String {

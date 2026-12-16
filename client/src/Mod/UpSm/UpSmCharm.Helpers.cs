@@ -13,12 +13,9 @@ namespace Mod.UpSm
             {
                 string f = ModConfig.Fold(options[i]);
                 if (string.IsNullOrEmpty(f)) continue;
-                if (f.Contains("dong", StringComparison.Ordinal) || f.Contains("tuchoi", StringComparison.Ordinal))
+                if (UpSmI18n.IsDeclineOption(f))
                     continue;
-                if (f.Contains("bua", StringComparison.Ordinal) && (f.Contains("thuong", StringComparison.Ordinal)
-                    || f.Contains("mienphi", StringComparison.Ordinal)
-                    || f.Contains("ngaunhien", StringComparison.Ordinal)
-                    || f.Contains("nhan", StringComparison.Ordinal)))
+                if (UpSmI18n.IsCharmWord(f) && UpSmI18n.ContainsAny(f, "thuong", "mienphi", "ngaunhien", "nhan", "free", "bonus", "reward", "random", "claim", "gratis", "hadiah", "acak"))
                     return i;
             }
             return -1;
@@ -29,17 +26,16 @@ namespace Mod.UpSm
             if (options == null) return -1;
             string dur = (duration ?? "1h").Trim().ToLowerInvariant();
             string[] durKeys = dur == "8h"
-                ? new[] { "8gio", "8h" }
-                : (dur == "1m" ? new[] { "1thang", "30ngay" } : new[] { "1gio", "1h" });
+                ? new[] { "8gio", "8h", "8hour", "8jam" }
+                : (dur == "1m" ? new[] { "1thang", "30ngay", "1month", "30day", "1bulan", "30hari" } : new[] { "1gio", "1h", "1hour", "1jam" });
 
             for (int i = 0; i < options.Count; i++)
             {
                 string f = ModConfig.Fold(options[i]);
                 if (string.IsNullOrEmpty(f)) continue;
-                if (f.Contains("thuong", StringComparison.Ordinal) || f.Contains("mienphi", StringComparison.Ordinal)
-                    || f.Contains("ngaunhien", StringComparison.Ordinal) || f.Contains("dong", StringComparison.Ordinal))
+                if (UpSmI18n.IsDeclineOption(f) || UpSmI18n.ContainsAny(f, "thuong", "mienphi", "ngaunhien", "free", "bonus", "random", "gratis", "acak"))
                     continue;
-                if (!f.Contains("bua", StringComparison.Ordinal)) continue;
+                if (!UpSmI18n.IsCharmWord(f)) continue;
                 for (int k = 0; k < durKeys.Length; k++)
                     if (f.Contains(durKeys[k], StringComparison.Ordinal))
                         return i;
@@ -49,8 +45,7 @@ namespace Mod.UpSm
             {
                 string f = ModConfig.Fold(options[i]);
                 if (string.IsNullOrEmpty(f)) continue;
-                if (f.Contains("cuahangbua", StringComparison.Ordinal)
-                    || (f.Contains("cuahang", StringComparison.Ordinal) && f.Contains("bua", StringComparison.Ordinal)))
+                if (UpSmI18n.IsCharmWord(f) && UpSmI18n.ContainsAny(f, "cuahang", "shop", "store", "buy", "mua", "toko", "beli"))
                     return i;
             }
             return -1;
@@ -73,21 +68,9 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(rawOptionText)) return 0L;
             string f = ModConfig.Fold(rawOptionText);
-            int k = f.IndexOf("conlai", StringComparison.Ordinal);
-            if (k < 0) return 0L;
-            int i = k + 6;
-            while (i < f.Length && !char.IsDigit(f[i])) i++;
-            int j = i;
-            while (j < f.Length && char.IsDigit(f[j])) j++;
-            if (j == i) return 3_600_000L;
-            if (!long.TryParse(f.Substring(i, System.Math.Min(j - i, 9)), out long n) || n <= 0)
-                return 3_600_000L;
-            string unit = f.Substring(j);
-            long mul = unit.StartsWith("ngay", StringComparison.Ordinal) ? 86_400_000L
-                : unit.StartsWith("phut", StringComparison.Ordinal) ? 60_000L
-                : unit.StartsWith("giay", StringComparison.Ordinal) ? 1_000L
-                : 3_600_000L;
-            return n * mul;
+            if (!UpSmI18n.ContainsAny(f, "conlai", "remaining", "remain", "left", "tersisa", "sisa")) return 0L;
+            long parsed = UpSmI18n.ParseDurationMs(rawOptionText, truncatedMinutes: false, padTruncSec: 0, padExactSec: 0);
+            return parsed > 0L ? parsed : 3_600_000L;
         }
 
         public static long GetItemCharmRemainMs(Item item)
@@ -116,18 +99,18 @@ namespace Mod.UpSm
             string tab = ModConfig.Fold(shopTabText ?? "");
             if (dur == "1h")
             {
-                if (tab.Contains("8gio") || tab.Contains("8h") || tab.Contains("thang")) return false;
+                if (UpSmI18n.ContainsAny(tab, "8gio", "8h", "8hour", "8jam", "thang", "month", "bulan")) return false;
                 if (sample218Cost >= 3 || sample214Cost >= 12) return false;
             }
             else if (dur == "8h")
             {
-                if (tab.Contains("1gio") || tab.Contains("1h") || tab.Contains("thang")) return false;
+                if (UpSmI18n.ContainsAny(tab, "1gio", "1h", "1hour", "1jam", "thang", "month", "bulan")) return false;
                 if ((sample218Cost > 0 && (sample218Cost <= 2 || sample218Cost >= 10))
                     || (sample214Cost > 0 && (sample214Cost <= 8 || sample214Cost >= 40))) return false;
             }
             else if (dur == "1m")
             {
-                if (tab.Contains("1gio") || tab.Contains("8gio")) return false;
+                if (UpSmI18n.ContainsAny(tab, "1gio", "8gio", "1hour", "8hour", "1jam", "8jam")) return false;
                 if ((sample218Cost > 0 && sample218Cost <= 6) || (sample214Cost > 0 && sample214Cost <= 25)) return false;
             }
             return true;

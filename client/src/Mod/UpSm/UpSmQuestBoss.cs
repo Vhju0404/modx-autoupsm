@@ -43,7 +43,9 @@ namespace Mod.UpSm
 
             if (System.Math.Abs(me.cx - boss.cx) > 52 || System.Math.Abs(me.cy - boss.cy) > 52)
             {
-                GameOps.TeleportTo(boss.cx + (me.cx < boss.cx ? -22 : 22), boss.cy, snapFloor: false, maxHopPx: 84);
+                int dstX = boss.cx + (me.cx < boss.cx ? -22 : 22);
+                TilePathfinder.SanitizeOpenPoint(dstX, boss.cy, out int safeX, out int safeY);
+                GameOps.MoveToward(safeX, safeY, GameScr.canAutoPlay ? 84 : 48, snapFloor: false, exact: true);
                 if (boss.cy < GameOps.FindFloorY(me.cx, boss.cy) - 12) me.cvy = 0;
                 if (System.Math.Abs(me.cx - boss.cx) > 52 || System.Math.Abs(me.cy - boss.cy) > 52)
                 {
@@ -149,10 +151,10 @@ namespace Mod.UpSm
         private ItemMap FindQuestGroundItem(Char me, UpSmLootPick sharedLoot, string subFold, int curTaskId, sbyte taskNpcId, long nowMs)
         {
             if (GameScr.vItemMap == null) return null;
-            bool wantMeat = subFold.Contains("duiga") || subFold.Contains("duiheo");
-            bool wantBaby = taskNpcId < 0 && (subFold.Contains("duabe") || subFold.Contains("saobang") || curTaskId == 3);
-            bool wantBook = subFold.Contains("truyen") || subFold.Contains("doremon");
-            bool wantBall = subFold.Contains("ngocrong") || subFold.Contains("7sao");
+            bool wantMeat = UpSmI18n.ContainsAny(subFold, "duiga", "duiheo", "drumstick", "chickenthigh", "chicken", "thigh", "pahaayam", "paha", "daging");
+            bool wantBaby = taskNpcId < 0 && (UpSmI18n.ContainsAny(subFold, "duabe", "saobang", "baby", "child", "shootingstar", "meteor", "bayi", "bocah", "anak", "bintangjatuh") || curTaskId == 3);
+            bool wantBook = UpSmI18n.ContainsAny(subFold, "truyen", "doremon", "comic", "komik");
+            bool wantBall = UpSmI18n.ContainsAny(subFold, "ngocrong", "7sao", "dragonball", "7star", "bolanaga", "7bintang");
             for (int i = 0; i < GameScr.vItemMap.size(); i++)
             {
                 ItemMap im = GameScr.vItemMap.elementAt(i) as ItemMap;
@@ -163,8 +165,8 @@ namespace Mod.UpSm
                 string itemFold = ModConfig.Fold(im.template.name ?? "");
                 if (im.template.type == 21) return im; // Mọi vật phẩm nhiệm vụ chuẩn TeaMobi
                 if ((id == 73 || id == 75) && wantMeat) return im;
-                if (wantBaby && (id == 78 || itemFold.Contains("duabe"))) return im;
-                if (wantBook && (id == 85 || itemFold.Contains("truyen") || itemFold.Contains("doremon"))) return im;
+                if (wantBaby && (id == 78 || UpSmI18n.ContainsAny(itemFold, "duabe", "child", "baby", "bocah", "bayi"))) return im;
+                if (wantBook && (id == 85 || UpSmI18n.ContainsAny(itemFold, "truyen", "doremon", "comic", "komik"))) return im;
                 if (id >= 14 && id <= 20 && (wantBall || (id == 20 && GameOps.FreeBagSlots() > 0))) return im;
             }
             return null;
@@ -178,7 +180,7 @@ namespace Mod.UpSm
                 Char ch = GameScr.vCharInMap.elementAt(i) as Char;
                 if (ch == null || ch == me || ch.charID >= 0 || ch.cHP <= 0) continue;
                 string f = ModConfig.Fold(ch.cName ?? "");
-                if (f.Contains("pay") || f.Contains("tau") || f.Contains("77")) return ch;
+                if (UpSmI18n.ContainsAny(f, "pay", "tau", "77", "taopaipai", "mercenarytao")) return ch;
             }
             return null;
         }
@@ -213,7 +215,9 @@ namespace Mod.UpSm
 
         private void RunMakeFriend(Char me, string subFold, long nowMs, Action<string, string> setStatus, Action requestSwitchZone)
         {
-            int targetG = subFold.Contains("traidat") ? 0 : (subFold.Contains("namec") ? 1 : (subFold.Contains("xayda") ? 2 : -1));
+            int targetG = UpSmI18n.ContainsAny(subFold, "traidat", "earth", "bumi") ? 0
+                : (UpSmI18n.ContainsAny(subFold, "namec", "namek") ? 1
+                : (UpSmI18n.ContainsAny(subFold, "xayda", "saiya", "saiyan") ? 2 : -1));
             int hubMap = targetG >= 0 ? targetG * 7 : me.cgender * 7;
             if (TileMap.mapID != hubMap) { NavigateTo(hubMap, setStatus, "Đi tìm người kết bạn"); return; }
 

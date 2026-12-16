@@ -62,6 +62,7 @@ namespace Mod.UpSm
 
         // Trạng thái Acc Nhận Vàng (nhặt thủ công 2s/lần)
         private bool recPaired;
+        private long recPairedAtMs;
         private int recSpotMap = -1;
         private int recSpotZone = -1;
         private bool recDropped;
@@ -147,6 +148,22 @@ namespace Mod.UpSm
             }
         }
 
+        public void OnDisconnected()
+        {
+            recLoot.Clear();
+            muleDeadAtMs = 0;
+            lastEmblemReqMs = 0;
+            lastCreateSendMs = 0;
+            recLastReadyMs = 0;
+            recLastNeedMs = 0;
+        }
+
+        public void ApplyGoldPumpCancel()
+        {
+            if (IsGoldMule) ApplyGoldPumpAck();
+            else ResetReceiverPump();
+        }
+
         public void ApplyGoldPumpAck()
         {
             muleWaitingAck = false;
@@ -161,6 +178,7 @@ namespace Mod.UpSm
         public void ApplyGoldPumpAssignReceiver(int spotMap, int spotZone, long goldNeed)
         {
             recPaired = true;
+            recPairedAtMs = 0;
             recSpotMap = spotMap;
             recSpotZone = spotZone;
             if (goldNeed > 0) CreateGoldNeed = goldNeed;
@@ -182,9 +200,8 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (AutoCreateActive && (f.Contains("datontai", StringComparison.Ordinal)
-                || f.Contains("trungten", StringComparison.Ordinal)
-                || f.Contains("tenbangkhonghople", StringComparison.Ordinal)))
+            if (AutoCreateActive && UpSmI18n.ContainsAny(f, "datontai", "trungten", "tenbangkhonghople",
+                "alreadyexist", "nametaken", "invalidname", "sudahada", "sudahdigunakan", "namatidakvalid"))
             {
                 nameSuffix++;
                 lastCreateSendMs = 0;
@@ -218,8 +235,11 @@ namespace Mod.UpSm
         {
             string baseName = !string.IsNullOrWhiteSpace(prefix) ? prefix.Trim() : (charName ?? "Clan").Trim();
             if (baseName.Length < 4) baseName += "HT";
-            string cand = attempt <= 0 ? baseName : (baseName + attempt);
-            return cand.Length > 15 ? cand.Substring(0, 15) : cand;
+            if (attempt <= 0) return baseName.Length > 15 ? baseName.Substring(0, 15) : baseName;
+            string suffix = attempt.ToString();
+            int maxBase = System.Math.Max(0, 15 - suffix.Length);
+            string head = baseName.Length > maxBase ? baseName.Substring(0, maxBase) : baseName;
+            return head + suffix;
         }
 
         public bool ShouldActivateProfileAutoCreate(Char me, UpSmProfile prof, bool sllPipelineActive)
@@ -436,6 +456,13 @@ namespace Mod.UpSm
                 return false;
             }
 
+            if (recGoldBeforePick >= 0 && me.xu > recGoldBeforePick)
+            {
+                recGoldBeforePick = me.xu;
+                bridge?.SendEvent("gold_picked", me.xu.ToString());
+                recDropped = false;
+            }
+
             if (me.xu >= CreateGoldNeed)
             {
                 ResetReceiverPump();
@@ -491,6 +518,11 @@ namespace Mod.UpSm
                 }
             }
 
+            if (recPaired)
+            {
+                if (recPairedAtMs == 0) recPairedAtMs = nowMs;
+                else if (nowMs - recPairedAtMs >= 125_000L) ResetReceiverPump();
+            }
             if (!recPaired)
             {
                 if (nowMs - recLastNeedMs >= 8000L)
@@ -528,7 +560,7 @@ namespace Mod.UpSm
                 bridge?.SendEvent("gold_spot_ready", $"{TileMap.mapID}|{TileMap.zoneID}|{(me.cName ?? "").Trim()}");
             }
 
-            ItemMap goldItem = FindNearestGoldItem(me);
+            ItemMap goldItem = FindNearestGoldItem(me, recLoot, nowMs);
             if (goldItem != null)
             {
                 if (recGoldBeforePick < 0) recGoldBeforePick = me.xu;
@@ -552,6 +584,7 @@ namespace Mod.UpSm
         private void ResetReceiverPump()
         {
             recPaired = false;
+            recPairedAtMs = 0;
             recSpotMap = -1;
             recSpotZone = -1;
             recDropped = false;
@@ -592,19 +625,22 @@ namespace Mod.UpSm
         {
             if (UpSmChallenge.ShouldWaitChallengeZoneSettle(nowMs, obsMapEnteredMs) || nowMs - muleZoneAskAtMs < 3500L) return true;
             muleZoneAskAtMs = nowMs;
-            int[] zones = GameScr.gI()?.zones;
             if (preferredZone >= 0)
             {
                 Service.gI().requestChangeZone(preferredZone, -1);
                 return true;
             }
-            if (zones != null && zones.Length > 2)
+            int[] zones = GameScr.gI()?.zones;
+            int[] numPlayer = GameScr.gI()?.numPlayer;
+            if (zones != null && numPlayer != null && nowMs - ModHost.LastZoneListAt <= 5000L)
             {
-                for (int z = zones.Length - 1; z >= 2; z--)
+                int n = System.Math.Min(zones.Length, numPlayer.Length);
+                for (int i = n - 1; i >= 0; i--)
                 {
-                    if (z != TileMap.zoneID && zones[z] == 0)
+                    int zId = zones[i];
+                    if (zId >= 2 && zId != TileMap.zoneID && numPlayer[i] == 0)
                     {
-                        Service.gI().requestChangeZone(z, -1);
+                        Service.gI().requestChangeZone(zId, -1);
                         return true;
                     }
                 }
@@ -613,7 +649,7 @@ namespace Mod.UpSm
             return true;
         }
 
-        private static ItemMap FindNearestGoldItem(Char me)
+        private static ItemMap FindNearestGoldItem(Char me, UpSmLootPick loot = null, long nowMs = 0)
         {
             if (GameScr.vItemMap == null) return null;
             ItemMap best = null;
@@ -621,7 +657,8 @@ namespace Mod.UpSm
             for (int i = 0; i < GameScr.vItemMap.size(); i++)
             {
                 ItemMap it = GameScr.vItemMap.elementAt(i) as ItemMap;
-                if (it == null || !IsGoldTemplate(it)) continue;
+                if (it == null || it.status == 2 || !IsGoldTemplate(it)) continue;
+                if (loot != null && loot.IsSkipped(UpSmLootPick.MakeKey(it), nowMs)) continue;
                 int d = System.Math.Abs(it.x - me.cx) + System.Math.Abs(it.y - me.cy);
                 if (d < bestD) { bestD = d; best = it; }
             }

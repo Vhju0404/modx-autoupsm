@@ -87,9 +87,9 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if (f.Contains("khongduvang") || f.Contains("thieuvang") || (f.Contains("nangcap") && f.Contains("khongdu")))
+            if (UpSmI18n.IsNotEnoughGoldNotice(f) || (UpSmI18n.ContainsAny(f, "nangcap", "upgrade", "tingkatkan") && UpSmI18n.ContainsAny(f, "khongdu", "notenough", "kurang", "tidakcukup")))
                 peaUpgradeBackoffUntilMs = nowMs + 180_000L;
-            if (f.Contains("hanhtrangday") || f.Contains("dauday") || f.Contains("khongthethuhoach") || (f.Contains("toida") && f.Contains("dau")))
+            if (UpSmI18n.IsBagFullNotice(f))
                 peaHarvestBackoffUntilMs = nowMs + 60_000L;
         }
 
@@ -102,8 +102,8 @@ namespace Mod.UpSm
                 for (int i = 0; i < rawOptions.Count; i++)
                 {
                     string f = ModConfig.Fold(rawOptions[i]);
-                    if (f.Contains("ngoc") || f.Contains("luong") || f.Contains("nhanh")) continue;
-                    if (wantHarvest && f.Contains("thuhoach")) return i;
+                    if (UpSmI18n.IsGemOrFastWord(f)) continue;
+                    if (wantHarvest && UpSmI18n.ContainsAny(f, "thuhoach", "harvest", "panen")) return i;
                 }
             }
             if (wantUpgrade)
@@ -111,15 +111,14 @@ namespace Mod.UpSm
                 for (int i = 0; i < rawOptions.Count; i++)
                 {
                     string f = ModConfig.Fold(rawOptions[i]);
-                    if (f.Length == 0 || f.Contains("ngoc") || f.Contains("luong") || f.Contains("nhanh")) continue;
+                    if (f.Length == 0 || UpSmI18n.IsGemOrFastWord(f)) continue;
                     if (isConfirmStep)
                     {
-                        if (f == "khong" || f == "huy" || f == "tuchoi" || f == "dong" || f.StartsWith("khong", StringComparison.Ordinal))
-                            continue;
-                        if (f.Contains("dongy") || f.Contains("xacnhan") || f.Contains("nangcap") || f == "ok" || f == "co" || f.StartsWith("co ", StringComparison.Ordinal))
+                        if (UpSmI18n.IsDeclineOption(f)) continue;
+                        if (UpSmI18n.IsAgreeOption(f) || UpSmI18n.ContainsAny(f, "nangcap", "upgrade", "tingkatkan"))
                             return i;
                     }
-                    else if (f.Contains("nangcap") || f.Contains("dongy"))
+                    else if (UpSmI18n.ContainsAny(f, "nangcap", "dongy", "upgrade", "tingkatkan"))
                     {
                         return i;
                     }
@@ -134,8 +133,8 @@ namespace Mod.UpSm
             if (string.IsNullOrWhiteSpace(confirmChat)) return true;
             string f = ModConfig.Fold(confirmChat);
             if (f.Length == 0) return true;
-            if (f.Contains("ngoc") || f.Contains("luong") || f.Contains("nhanh")) return false;
-            return f.Contains("nangcap") || f.Contains("caydau") || f.Contains("dauthan");
+            if (UpSmI18n.IsGemOrFastWord(f)) return false;
+            return UpSmI18n.ContainsAny(f, "nangcap", "caydau", "dauthan", "upgrade", "magictree", "bean", "senzu", "tingkatkan", "pohon", "kacang");
         }
 
         public static bool ShouldEatHomeChickenPure(bool onHomeMap, int taskId, bool hasChicken, long hp, long hpFull, long mp, long mpFull)
@@ -301,7 +300,7 @@ namespace Mod.UpSm
                 && GameCanvas.currentDialog == GameCanvas.msgdlg && (GameCanvas.msgdlg?.left != null || GameCanvas.msgdlg?.center != null))
             {
                 string dlgText = GameCanvas.msgdlg.info != null ? ModConfig.Fold(string.Join(" ", GameCanvas.msgdlg.info)) : "";
-                if (!dlgText.Contains("ngoc") && !dlgText.Contains("luong") && !dlgText.Contains("nhanh"))
+                if (!UpSmI18n.IsGemOrFastWord(dlgText))
                 {
                     if (ActionGate.TryPass(ActionChannel.Npc, nowMs))
                     {
@@ -348,7 +347,7 @@ namespace Mod.UpSm
                     if (nowMs - lastPeaHarvestMs >= 350L && nowMs - lastPeaUpgradeMs >= 350L && GameOps.SelectMenuIndex(pickIdx))
                     {
                         string chosenFold = ModConfig.Fold(caps[pickIdx]);
-                        if (!isUpgradeConfirmMenu && chosenFold.Contains("thuhoach"))
+                        if (!isUpgradeConfirmMenu && UpSmI18n.ContainsAny(chosenFold, "thuhoach", "harvest", "panen"))
                         {
                             lastPeaHarvestMs = nowMs;
                             peaHarvestTries++;
@@ -729,15 +728,12 @@ namespace Mod.UpSm
                 if (raw.Length == 0 || UpSmQuest.IsCurrentQuestTargetBoss(ch, me)) continue;
 
                 string fn = ModConfig.Fold(raw);
-                if (raw.StartsWith("$") || raw.StartsWith("#") || fn.Contains("detu") || fn.Contains("trongtai")
-                    || fn.Contains("karin") || fn.Contains("thanmeo") || fn.Contains("pay") || fn.Contains("bomong")
-                    || fn.Contains("svirus"))
+                if (raw.StartsWith("$") || raw.StartsWith("#") || UpSmI18n.ContainsAny(fn, "detu", "disciple", "murid", "trongtai", "referee", "wasit",
+                    "karin", "korin", "thanmeo", "pay", "taopaipai", "bomong", "bora", "svirus"))
                     continue;
 
-                if (ch.cTypePk == 5 || ch.cTypePk == 3 || fn.Contains("antrom") || fn.Contains("trom")
-                    || fn.Contains("odo") || fn.Contains("virut") || fn.Contains("virus")
-                    || fn.Contains("broly") || fn.Contains("kuku") || fn.Contains("rambo")
-                    || fn.Contains("fide") || fn.Contains("xen") || fn.Contains("android") || fn.Contains("cooler"))
+                if (ch.cTypePk == 5 || ch.cTypePk == 3 || UpSmI18n.ContainsAny(fn, "antrom", "trom", "thief", "pencuri",
+                    "odo", "virut", "virus", "broly", "kuku", "rambo", "fide", "frieza", "xen", "cell", "android", "cooler"))
                 {
                     return ch;
                 }

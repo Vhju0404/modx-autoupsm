@@ -183,12 +183,10 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            bool satCtx = f.Contains("vetinh", StringComparison.Ordinal)
+            bool satCtx = UpSmI18n.ContainsAny(f, "vetinh", "satellite", "satelit")
                 || (lastSatUseAtMs > 0 && nowMs - lastSatUseAtMs <= 4000L);
-            if (satCtx && (f.Contains("toida", StringComparison.Ordinal) || f.Contains("khongthe", StringComparison.Ordinal)
-                || f.Contains("nhieuqua", StringComparison.Ordinal) || f.Contains("day", StringComparison.Ordinal)
-                || f.Contains("chiduoc", StringComparison.Ordinal) || f.Contains("moikhu", StringComparison.Ordinal)
-                || f.Contains("dadu", StringComparison.Ordinal) || f.Contains("quagan", StringComparison.Ordinal)))
+            if (satCtx && UpSmI18n.ContainsAny(f, "toida", "khongthe", "nhieuqua", "day", "chiduoc", "moikhu", "dadu", "quagan",
+                "max", "cannot", "cant", "full", "tooclose", "limit", "maksimal", "tidakbisa", "penuh", "terlaludekat"))
             {
                 satBackoffUntilMs = System.Math.Max(satBackoffUntilMs, nowMs + 30_000L);
                 satLastAttemptBagCnt = -1;

@@ -36,13 +36,19 @@ func (a *App) BuildNativeDashboardSnapshot() (string, []launcher.NativeRow) {
 	rows, sum, _ := a.mgr.GetSnapshotParts()
 	privacy := sum.PrivacyMode
 	out := make([]launcher.NativeRow, 0, len(rows))
-	for i, r := range rows {
+	cloneIdx := 0
+	for _, r := range rows {
+		if r.Account.AccountRole == "clan_leader" || r.Account.AccountRole == "gold_mule" {
+			continue
+		}
+		cloneIdx++
 		rt := r.Runtime
 		accLabel := r.Account.Username
+		statusText := rt.StatusText
 		if privacy {
-			accLabel = fmt.Sprintf("ACC-%03d", i+1)
-		}
-		if rt.CharName != "" {
+			accLabel = fmt.Sprintf("ACC-%03d", cloneIdx)
+			statusText = maskNativeStatus(statusText, r.Account.Username, rt.CharName, r.Account.AssignedClanName, accLabel)
+		} else if rt.CharName != "" {
 			accLabel = rt.CharName + " (" + accLabel + ")"
 		}
 		state := rt.FSMState
@@ -97,7 +103,7 @@ func (a *App) BuildNativeDashboardSnapshot() (string, []launcher.NativeRow) {
 			Hits:     hits,
 			TDLT:     tdlt,
 			Flag:     flagStr,
-			Status:   rt.StatusText,
+			Status:   statusText,
 			Running:  rt.Running,
 			Headless: rt.Headless,
 		})
@@ -106,6 +112,20 @@ func (a *App) BuildNativeDashboardSnapshot() (string, []launcher.NativeRow) {
 		sum.RunningTabs, sum.TotalAccounts, sum.DoneAccounts, fmtCompactNum(sum.TotalPowerRate),
 		sum.LiveProxies, sum.TotalProxies, a.activeUIPort)
 	return summary, out
+}
+
+func maskNativeStatus(status, username, charName, clanName, alias string) string {
+	if status == "" {
+		return ""
+	}
+	out := status
+	for _, tok := range []string{username, charName, clanName} {
+		tok = strings.TrimSpace(tok)
+		if len(tok) >= 3 {
+			out = strings.ReplaceAll(out, tok, alias)
+		}
+	}
+	return out
 }
 
 func fmtCompactNum(v int64) string {

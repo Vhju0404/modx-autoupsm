@@ -224,9 +224,9 @@ namespace Mod.Core
             RegisterEdge(new RouteEdge(46, 45, EdgeKind.Portal, 12, PortalSide.Center));
             RegisterEdge(new RouteEdge(46, 47, EdgeKind.DropCoord, 12, targetX: 100, targetY: 576));
             RegisterEdge(new RouteEdge(45, 46, EdgeKind.DropCoord, 12, targetX: 100, targetY: 576));
-            RegisterEdge(new RouteEdge(45, 48, EdgeKind.NpcMenu, 18, npcId: 19, menuHints: new[] { "denkaio", "gotokaio" }, fallbackMenuIndex: 3));
+            RegisterEdge(new RouteEdge(45, 48, EdgeKind.NpcMenu, 18, npcId: 19, menuHints: new[] { "denkaio", "gotokaio", "kaio" }, fallbackMenuIndex: 3));
             RegisterEdge(new RouteEdge(48, 45, EdgeKind.NpcMenu, 18, npcId: 20,
-                menuHints: new[] { "vethandien", "dichuyen", "palace", "move" },
+                menuHints: new[] { "vethandien", "dichuyen", "palace", "kami", "move", "pindah" },
                 fallbackMenuIndex: 3, fallbackMenuSteps: new[] { 3, 0 }));
 
             // 2. Namek (đối chiếu chuỗi thật: 43-7-8-9-11-12-13-10 — map 10 nằm sau Đảo Guru 13!)
@@ -243,24 +243,24 @@ namespace Mod.Core
             RegisterBidirectionalPortal(20, 37, 10);
             RegisterBidirectionalPortal(16, 26, 10);
 
-            // 4. Liên hành tinh & Siêu Thị (84) qua Trạm tàu vũ trụ (24/25/26)
+            // 4. Liên hành tinh & Siêu Thị (84) qua Trạm tàu vũ trụ (24/25/26) — VN / EN (u1) / ID (naga)
             RegisterEdge(new RouteEdge(24, 25, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "namek", "namec" }, fallbackMenuIndex: 0));
-            RegisterEdge(new RouteEdge(24, 26, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "xayda" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(24, 84, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "sieuthi" }, fallbackMenuIndex: 2));
-            RegisterEdge(new RouteEdge(25, 24, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "traidat" }, fallbackMenuIndex: 0));
-            RegisterEdge(new RouteEdge(25, 26, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "xayda" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(25, 84, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "sieuthi" }, fallbackMenuIndex: 2));
-            RegisterEdge(new RouteEdge(26, 24, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "traidat" }, fallbackMenuIndex: 0));
+            RegisterEdge(new RouteEdge(24, 26, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "xayda", "saiya", "saiyan" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(24, 84, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "sieuthi", "supermarket", "market" }, fallbackMenuIndex: 2));
+            RegisterEdge(new RouteEdge(25, 24, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "traidat", "earth", "bumi" }, fallbackMenuIndex: 0));
+            RegisterEdge(new RouteEdge(25, 26, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "xayda", "saiya", "saiyan" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(25, 84, EdgeKind.NpcMenu, 25, npcId: 11, menuHints: new[] { "sieuthi", "supermarket", "market" }, fallbackMenuIndex: 2));
+            RegisterEdge(new RouteEdge(26, 24, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "traidat", "earth", "bumi" }, fallbackMenuIndex: 0));
             RegisterEdge(new RouteEdge(26, 25, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "namek", "namec" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(26, 84, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "sieuthi" }, fallbackMenuIndex: 2));
+            RegisterEdge(new RouteEdge(26, 84, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "sieuthi", "supermarket", "market" }, fallbackMenuIndex: 2));
             // Rời Siêu Thị (84) về đúng trạm tàu hành tinh gốc (24 + planet)
-            RegisterEdge(new RouteEdge(84, 24, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "traidat", "ve" }, fallbackMenuIndex: 0, requiredPlanet: 0));
-            RegisterEdge(new RouteEdge(84, 25, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "namek", "namec", "ve" }, fallbackMenuIndex: 0, requiredPlanet: 1));
-            RegisterEdge(new RouteEdge(84, 26, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "xayda", "ve" }, fallbackMenuIndex: 0, requiredPlanet: 2));
+            RegisterEdge(new RouteEdge(84, 24, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "traidat", "earth", "bumi", "ve", "back", "return", "kembali" }, fallbackMenuIndex: 0, requiredPlanet: 0));
+            RegisterEdge(new RouteEdge(84, 25, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "namek", "namec", "ve", "back", "return", "kembali" }, fallbackMenuIndex: 0, requiredPlanet: 1));
+            RegisterEdge(new RouteEdge(84, 26, EdgeKind.NpcMenu, 25, npcId: 10, menuHints: new[] { "xayda", "saiya", "saiyan", "ve", "back", "return", "kembali" }, fallbackMenuIndex: 0, requiredPlanet: 2));
 
             // 5. Nappa / Fide (68..83, 63..67) qua Thành phố Vegeta (19)
             RegisterEdge(new RouteEdge(19, 68, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "nappa" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(68, 19, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "vegeta", "xayda", "ve" }, fallbackMenuIndex: 0));
+            RegisterEdge(new RouteEdge(68, 19, EdgeKind.NpcMenu, 25, npcId: 12, menuHints: new[] { "vegeta", "xayda", "saiya", "ve", "back", "kembali" }, fallbackMenuIndex: 0));
             RegisterChain(new[] { 68, 69, 70, 71, 72, 64, 65, 63, 66, 67, 73, 74, 75, 76, 77, 81, 82, 83, 79, 80 });
 
             // 6. Hành tinh Cold (105..110): vào nhanh 19->109 qua Cui (NPC 12); nối thông 2 chiều 80<->105 (Núi Khỉ Đỏ <-> Cánh đồng tuyết)
@@ -274,16 +274,16 @@ namespace Mod.Core
             RegisterBidirectionalPortal(80, 105, 10);
 
             // 7. Tương Lai (92..103) qua Rừng Bamboo/Dương Xỉ/Nam Kamê (27/28/29) <-> Nhà Bunma Tương Lai (102)
-            RegisterEdge(new RouteEdge(27, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(28, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(29, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai" }, fallbackMenuIndex: 1));
-            RegisterEdge(new RouteEdge(102, 27, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "quakhu", "bamboo", "traidat" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(27, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai", "future", "masadepan" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(28, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai", "future", "masadepan" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(29, 102, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "tuonglai", "future", "masadepan" }, fallbackMenuIndex: 1));
+            RegisterEdge(new RouteEdge(102, 27, EdgeKind.NpcMenu, 25, npcId: 38, menuHints: new[] { "quakhu", "past", "masalalu", "bamboo", "traidat", "earth", "bumi" }, fallbackMenuIndex: 1));
             RegisterChain(new[] { 102, 92, 93, 94, 96, 97, 98, 99, 100, 103 });
 
             // 8. Doanh Trại (53..62), Khí Ga (147..152) & Khu vực mở rộng (127, 131..133)
             //    Vào 27->53 bắt buộc 1 chiều qua NPC Lính canh (25); ra 53->27 là 1 chiều qua cổng trái.
             //    Chuỗi phòng 53..57 có cổng đi tiếp (mở sau khi dọn quái/boss phòng) và cổng lùi về tới 53->27.
-            RegisterEdge(new RouteEdge(27, 53, EdgeKind.NpcMenu, 25, npcId: 25, menuHints: new[] { "doanhtrai", "vao" }, fallbackMenuIndex: 0));
+            RegisterEdge(new RouteEdge(27, 53, EdgeKind.NpcMenu, 25, npcId: 25, menuHints: new[] { "doanhtrai", "vao", "barracks", "redribbon", "enter", "masuk" }, fallbackMenuIndex: 0));
             RegisterEdge(new RouteEdge(53, 27, EdgeKind.Portal, 10, PortalSide.Left));
             RegisterChain(new[] { 53, 58, 59, 60, 61, 62, 55, 56, 54, 57 });
             RegisterChain(new[] { 149, 147, 152, 151, 148 });

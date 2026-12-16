@@ -72,14 +72,22 @@ namespace Mod.UpSm
             if (maint == MaintenanceNoticeKind.AdvanceWarning) return CreateCharDialogAction.Ignore;
             if (maint == MaintenanceNoticeKind.Active || maint == MaintenanceNoticeKind.Imminent)
                 return CreateCharDialogAction.Maintenance;
-            if (f.Contains("saitaikhoan") || f.Contains("saimatkhau") || f.Contains("khongchinhxac")
-                || f.Contains("bikhoa") || f.Contains("vinhvien"))
+            if (UpSmI18n.ContainsAny(f, "saitaikhoan", "saimatkhau", "khongchinhxac", "bikhoa", "vinhvien",
+                "wrongpassword", "wrongaccount", "incorrect", "invalidaccount", "invalidpassword", "banned", "accountlocked",
+                "akunsalah", "katasandisalah", "passwordsalah", "terkunci", "diblokir"))
                 return CreateCharDialogAction.FatalAuth;
             if (f.Contains("nhanvatnaydatontai6") || f.Contains("nhanvatnaydatontai9")
-                || f.Contains("datontai6") || f.Contains("datontai9"))
+                || f.Contains("datontai6") || f.Contains("datontai9")
+                || f.Contains("alreadyexists6") || f.Contains("alreadyexists9")
+                || f.Contains("sudahada6") || f.Contains("sudahada9")
+                || ((f.Contains("alreadyexists") || f.Contains("alreadyexist") || f.Contains("sudahada") || f.Contains("datontai"))
+                    && (f.EndsWith('6') || f.EndsWith('9'))))
                 return CreateCharDialogAction.IpLimitReopen;
-            if (f.Contains("daconhanvat") || f.Contains("nhanvatnaydatontai") || f.Contains("datontai2")
-                || f.Contains("dongbo") || f.Contains("matketnoi") || f.Contains("xincho"))
+            if (UpSmI18n.ContainsAny(f, "daconhanvat", "nhanvatnaydatontai", "datontai2",
+                "alreadyexists2", "alreadyexist2", "sudahada2",
+                "alreadyhaveacharacter", "alreadyhasacharacter", "characteralreadyexists",
+                "sudahmemilikikarakter", "sudahpunyakarakter", "karakterinisudahada",
+                "dongbo", "matketnoi", "xincho", "pleasewait", "silakantunggu", "tunggu", "disconnect"))
                 return CreateCharDialogAction.DataSyncReopen;
             return CreateCharDialogAction.RetryName;
         }
@@ -133,10 +141,11 @@ namespace Mod.UpSm
             if (GameCanvas.currentScreen is RegisterScreen || registerSubmitCount >= 1)
             {
                 string f = ModConfig.Fold(clean);
-                if (f.Contains("xincho") || f.Contains("pleasewait")) return true;
+                if (f.Contains("xincho") || f.Contains("pleasewait") || f.Contains("harapmenunggu") || f.Contains("silakantunggu") || f.Contains("tunggu")) return true;
                 InfoDlg.hide();
                 GameCanvas.endDlg();
-                if (f.Contains("khonghople") || f.Contains("vuilongdien") || f.Contains("chuadaydu"))
+                if (f.Contains("khonghople") || f.Contains("vuilongdien") || f.Contains("chuadaydu")
+                    || f.Contains("invalid") || f.Contains("pleasefill") || f.Contains("tidakvalid") || f.Contains("tidaklengkap"))
                 {
                     registerSubmitCount = 0;
                     kycAckAtMs = 0;

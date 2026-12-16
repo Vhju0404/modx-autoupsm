@@ -227,17 +227,16 @@ impl GroupDropEngine {
 
     pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
         let f = fold_vi(text);
-        let sat_ctx = f.contains("vetinh")
+        let sat_ctx = ["vetinh", "satellite", "sattelite", "satelit"].iter().any(|k| f.contains(k))
             || (self.last_sat_use_ms > 0 && now_ms - self.last_sat_use_ms <= 4_000);
         if sat_ctx
-            && (f.contains("toida")
-                || f.contains("khongthe")
-                || f.contains("nhieuqua")
-                || f.contains("day")
-                || f.contains("chiduoc")
-                || f.contains("moikhu")
-                || f.contains("dadu")
-                || f.contains("quagan"))
+            && [
+                "toida", "khongthe", "nhieuqua", "day", "chiduoc", "moikhu", "dadu", "quagan",
+                "max", "cannot", "cant", "toomany", "full", "only", "tooclose",
+                "maksimal", "tidakbisa", "penuh", "terlalubanyak", "terlaludekat",
+            ]
+            .iter()
+            .any(|k| f.contains(k))
         {
             self.sat_backoff_until_ms = self.sat_backoff_until_ms.max(now_ms + 30_000);
             self.sat_last_attempt_bag_cnt = -1;

@@ -626,7 +626,8 @@ fn pass6_self_satellite_drop_farm_filter_clear_and_guest_1m5_wall() {
     let mut evs = Vec::new();
     fsm.on_server_notice("Hãy vào menu chọn đăng ký để bảo vệ tài khoản", &st, 25_000, &mut evs);
     assert!(!fsm.nav.is_busy(), "guest 1.5M lock notice must cancel nav immediately");
-    assert!(evs.iter().any(|e| matches!(e, crate::bot::fsm::BotEvent::Custom(k, _) if k == "fatal_error")));
+    assert!(evs.iter().any(|e| matches!(e, crate::bot::fsm::BotEvent::FatalExit(_))));
+    assert!(!evs.iter().any(|e| matches!(e, crate::bot::fsm::BotEvent::RequestExit)));
     assert!(!crate::text::is_guest_protect_wall_notice("Bạn vừa nhận được 1000 vàng"));
 
     // 4. Pass 8: Daily zone rotation skips boss-blacklisted empty zones & adaptive TDLT blink pause on cliff RP

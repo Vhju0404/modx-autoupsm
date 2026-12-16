@@ -101,26 +101,28 @@ namespace Mod.UpSm
             string f = ModConfig.Fold(text);
 
             // Server báo không có đậu / không tìm thấy đậu trong rương -> dừng hẳn cho tới khi về nhà thu đậu lại (tuyệt đối không spam!)
-            if (f.Contains("dau") && (f.Contains("khongco") || f.Contains("het") || f.Contains("khongdu") || f.Contains("khongtimthay") || f.Contains("ruong")))
+            bool beanWord = UpSmI18n.ContainsAny(f, "dau", "bean", "senzu", "kacang");
+            if (beanWord && UpSmI18n.ContainsAny(f, "khongco", "het", "khongdu", "khongtimthay", "ruong", "nobean", "outof", "notenough", "empty", "chest", "box", "tidakada", "habis", "kurang", "peti"))
             {
                 boxConfirmedEmpty = true;
                 donateBackoffUntilMs = nowMs + 900_000L;
                 return;
             }
             // Server báo xin đậu còn cooldown
-            if ((f.Contains("xindau") || f.Contains("daunhan")) && (f.Contains("phut") || f.Contains("giay") || f.Contains("cho") || f.Contains("doi")))
+            if (UpSmI18n.ContainsAny(f, "xindau", "daunhan", "askbean", "requestbean", "mintakacang")
+                && UpSmI18n.ContainsAny(f, "phut", "giay", "cho", "doi", "min", "sec", "wait", "menit", "detik", "tunggu"))
             {
                 lastAskAtMs = nowMs;
                 return;
             }
             // Server báo đơn xin đậu đã đủ / không thể cho / đang chờ cooldown cho đậu
-            if (lastDonatedMsgId > 0 && (f.Contains("dadu") || f.Contains("khongthecho") || (f.Contains("dau") && f.Contains("du"))))
+            if (lastDonatedMsgId > 0 && (UpSmI18n.ContainsAny(f, "dadu", "khongthecho", "full", "cannotdonate", "cantdonate", "penuh", "tidakbisa") || (beanWord && UpSmI18n.ContainsAny(f, "du", "enough", "cukup"))))
             {
                 msgCooldownUntil[lastDonatedMsgId] = nowMs + 120_000L;
                 donateBackoffUntilMs = nowMs + 8_000L;
                 return;
             }
-            if (lastDonateAtMs > 0 && nowMs - lastDonateAtMs < 4000L && (f.Contains("giay") || f.Contains("cho") || f.Contains("doi")))
+            if (lastDonateAtMs > 0 && nowMs - lastDonateAtMs < 4000L && UpSmI18n.ContainsAny(f, "giay", "cho", "doi", "sec", "wait", "detik", "tunggu"))
             {
                 donateBackoffUntilMs = nowMs + 10_000L;
             }

@@ -7,7 +7,7 @@ use crate::proto::tx;
 use crate::state::SessionState;
 use crate::text::fold_vi;
 use crate::world::graph::MapGraph;
-use crate::world::xmap::{move_toward, Navigator};
+use crate::world::xmap::Navigator;
 
 pub const TDLT_TRAVEL_TIMEOUT_MS: i64 = 60_000;
 pub const TDLT_SHOP_TIMEOUT_MS: i64 = 22_000;
@@ -181,10 +181,7 @@ impl SurvivalEngine {
         if let Some(opt) = it.options.iter().find(|o| o.id == 1 || o.id == 9) {
             return opt.param.max(0);
         }
-        if let Some(opt) = it.options.iter().find(|o| o.param > 0 && o.id != 93) {
-            return opt.param;
-        }
-        it.quantity.max(0)
+        0
     }
 
     pub fn bag_tdlt_minutes(st: &SessionState) -> i32 {
@@ -378,9 +375,17 @@ impl SurvivalEngine {
                 spendable,
             );
             if actual_buy_id <= 0 {
-                self.tdlt_last_failed_gems = Some(avail_gems);
+                let shop_has_tdlt = st.shop_items.is_empty()
+                    || st.shop_items.iter().any(|i| matches!(i.template_id, 521 | 1523 | 1524));
+                if shop_has_tdlt {
+                    self.tdlt_last_failed_gems = Some(avail_gems);
+                }
                 self.tdlt_buy_backoff_until_ms = now_ms + 300_000;
-                let msg = format!("{}: không đủ ngọc dư cho thẻ TĐLT đang bán -> giữ ngọc, tạm đánh thường", shop_label);
+                let msg = if shop_has_tdlt {
+                    format!("{}: không đủ ngọc dư cho thẻ TĐLT đang bán -> giữ ngọc, tạm đánh thường", shop_label)
+                } else {
+                    format!("{}: không thấy bán TĐLT -> tạm đánh thường 5p", shop_label)
+                };
                 self.finish_tdlt_buy_session(st);
                 return Some(("Tạm dừng mua TĐLT".into(), Some(msg)));
             }
@@ -395,11 +400,9 @@ impl SurvivalEngine {
         if let Some(menu) = st.menu.clone() {
             if now_ms - self.tdlt_last_npc_ms >= 500 {
                 self.tdlt_last_npc_ms = now_ms;
-                let idx = menu.options.iter().position(|o| {
-                    let f = fold_vi(o);
-                    ["cuahang", "shop", "mua"].iter().any(|k| f.contains(k))
-                        && !["tuchoi", "dong", "huy"].iter().any(|b| f.contains(b))
-                }).unwrap_or(0) as i8;
+                let idx = menu.options.iter()
+                    .position(|o| crate::bot::i18n::is_shop_menu_option(&fold_vi(o)))
+                    .unwrap_or(0) as i8;
                 st.menu = None;
                 out.push(if menu.use_cmd22 {
                     tx::menu(menu.npc_id as i8, idx, 0)
@@ -412,7 +415,7 @@ impl SurvivalEngine {
 
         let target_npc = self.tdlt_shop_npc_id;
         if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == target_npc).cloned() {
-            let arrived = move_toward(st, npc.x, npc.y, 180, true, now_ms, &mut self.last_move_ms, out);
+            let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.last_move_ms, out);
             if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 48)
                 && now_ms - self.tdlt_last_npc_ms >= 1000
             {
@@ -453,6 +456,36 @@ impl SurvivalEngine {
             }
         }
         0
+    }
+
+    pub fn try_eat_grape_if_low_stamina(
+        &mut self,
+        st: &SessionState,
+        prof: &FarmProfile,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+    ) -> bool {
+        if prof.auto_purple_grape <= 0 || st.max_stamina <= 0 || now_ms - self.last_grape_use_ms < 3_000 {
+            return false;
+        }
+        let pct = ((st.stamina as i32) * 100) / (st.max_stamina as i32).max(1);
+        if pct > prof.auto_purple_grape {
+            return false;
+        }
+        // Prefer Nho xanh (212) first, then Nho tím (211), matching UpSmSurvival.TryEatGrapeIfLowStamina.
+        let idx = st
+            .bag
+            .iter()
+            .flatten()
+            .find(|it| it.template_id == 212 && it.quantity > 0)
+            .or_else(|| st.bag.iter().flatten().find(|it| it.template_id == 211 && it.quantity > 0))
+            .map(|it| it.index_ui);
+        if let Some(bag_idx) = idx {
+            self.last_grape_use_ms = now_ms;
+            out.push(tx::use_item(0, 1, bag_idx, -1));
+            return true;
+        }
+        false
     }
 
     pub fn track_flag_death(

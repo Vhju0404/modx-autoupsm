@@ -233,9 +233,8 @@ namespace Mod.UpSm
         {
             if (string.IsNullOrWhiteSpace(text)) return;
             string f = ModConfig.Fold(text);
-            if ((f.Contains("bua", StringComparison.Ordinal) && (f.Contains("danhan", StringComparison.Ordinal)
-                    || f.Contains("ngaunhien", StringComparison.Ordinal) || f.Contains("thuong", StringComparison.Ordinal)))
-                || (f.Contains("nhanduoc", StringComparison.Ordinal) && f.Contains("bua", StringComparison.Ordinal)))
+            if (UpSmI18n.IsCharmWord(f) && (UpSmI18n.IsReceivedGiftText(f)
+                || UpSmI18n.ContainsAny(f, "danhan", "ngaunhien", "thuong", "free", "random", "gratis", "acak")))
             {
                 freeCharmDoneDay = TodayKey();
                 freeSessionStartMs = 0;
@@ -244,20 +243,7 @@ namespace Mod.UpSm
             }
         }
 
-        public static int DetectCharmIdFromText(string folded)
-        {
-            if (string.IsNullOrEmpty(folded) || !folded.Contains("bua", StringComparison.Ordinal)) return 0;
-            if (folded.Contains("trituex4", StringComparison.Ordinal)) return 672;
-            if (folded.Contains("trituex3", StringComparison.Ordinal)) return 671;
-            if (folded.Contains("tritue", StringComparison.Ordinal)) return 213;
-            if (folded.Contains("manhme", StringComparison.Ordinal)) return 214;
-            if (folded.Contains("datrau", StringComparison.Ordinal)) return 215;
-            if (folded.Contains("oaihung", StringComparison.Ordinal)) return 216;
-            if (folded.Contains("battu", StringComparison.Ordinal)) return 217;
-            if (folded.Contains("deodai", StringComparison.Ordinal)) return 218;
-            if (folded.Contains("thuhut", StringComparison.Ordinal)) return 219;
-            return 0;
-        }
+        public static int DetectCharmIdFromText(string folded) => UpSmI18n.DetectCharmId(folded);
 
         private void AddCharmDuration(int charmId, long addMs, long nowUnixMs)
         {
@@ -375,7 +361,7 @@ namespace Mod.UpSm
             for (int i = 0; i < GameScr.vNpc.size(); i++)
             {
                 Npc cand = GameScr.vNpc.elementAt(i) as Npc;
-                if (cand?.template?.name != null && ModConfig.Fold(cand.template.name).Contains("hatmit", StringComparison.Ordinal))
+                if (cand?.template?.name != null && UpSmI18n.ContainsAny(ModConfig.Fold(cand.template.name), "hatmit", "urinai", "obaba", "fortune"))
                     return cand;
             }
             return null;
@@ -660,8 +646,7 @@ namespace Mod.UpSm
                 int buyIdx = PickCharmBuyMenuOption(opts, prof.CharmDuration);
                 if (buyIdx >= 0)
                 {
-                    if (ModConfig.Fold(opts[buyIdx]).Contains("gio", StringComparison.Ordinal)
-                        || ModConfig.Fold(opts[buyIdx]).Contains("thang", StringComparison.Ordinal))
+                    if (UpSmI18n.ContainsAny(ModConfig.Fold(opts[buyIdx]), "gio", "thang", "hour", "month", "jam", "bulan", "1h", "8h"))
                         me.arrItemShop = null;
                     GameOps.SelectMenuIndex(buyIdx);
                 }

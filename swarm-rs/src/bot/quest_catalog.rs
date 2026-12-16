@@ -37,65 +37,78 @@ pub fn is_current_quest_target_boss(ch: &OtherCharState, st: &SessionState) -> b
     let fnm = fold_vi(raw);
     if raw.starts_with('$')
         || raw.starts_with('#')
-        || ["detu", "trongtai", "antrom", "trom", "odo", "virut", "virus", "broly"]
-            .iter()
-            .any(|k| fnm.contains(k))
+        || [
+            "detu", "disciple", "murid", "trongtai", "referee", "wasit",
+            "antrom", "trom", "thief", "pencuri", "odo", "virut", "virus", "broly",
+        ]
+        .iter()
+        .any(|k| fnm.contains(k))
     {
         return false;
     }
     let sub = fold_vi(st.task.current_sub_name());
     let tid = st.task.task_id;
     if st.map_id == 46 {
-        return ["karin", "thanmeo", "yajir"].iter().any(|k| fnm.contains(k))
+        return ["karin", "korin", "thanmeo", "yajir"].iter().any(|k| fnm.contains(k))
             && (tid >= 10
-                || ["thachdau", "tapluyen", "danhbai", "tieudiet", "ha"]
-                    .iter()
-                    .any(|k| sub.contains(k)));
+                || [
+                    "thachdau", "tapluyen", "danhbai", "tieudiet", "ha",
+                    "challenge", "practice", "defeat", "kill", "train",
+                    "tantang", "latihan", "kalahkan", "habisi",
+                ]
+                .iter()
+                .any(|k| sub.contains(k)));
     }
     if st.map_id == 47 {
-        return fnm.contains("pay")
+        return ["pay", "taopaipai", "mercenarytao"].iter().any(|k| fnm.contains(k))
             && tid >= 10
-            && !["bochay", "dungdo", "thapkarin", "noichuyen"]
-                .iter()
-                .any(|k| sub.contains(k));
+            && ![
+                "bochay", "dungdo", "thapkarin", "noichuyen",
+                "runaway", "flee", "escape", "encounter", "karintower", "talk", "chat",
+                "lari", "kabur", "menarakarin", "mengobrol",
+            ]
+            .iter()
+            .any(|k| sub.contains(k));
     }
     if sub.is_empty() {
         return false;
     }
-    let kill = ["tieudiet", "danhbai", "thachdau", "khieuchien", "ha"].iter().any(|k| sub.contains(k));
+    let kill = [
+        "tieudiet", "danhbai", "thachdau", "khieuchien", "ha",
+        "kill", "defeat", "knockout", "beat", "challenge", "fight",
+        "habisi", "kalahkan", "bunuh", "tantang", "lawan",
+    ]
+    .iter()
+    .any(|k| sub.contains(k));
     if !kill {
         return false;
     }
     if fnm.len() >= 3 && sub.contains(&fnm) {
         return true;
     }
-    // Nappa & Fide boss quest matching (Kuku / Mập Đầu Đinh / Rambo / Tiểu Đội Sát Thủ / Fide)
+    // Nappa & Fide boss quest matching (VN + EN + ID)
     (sub.contains("kuku") && fnm.contains("kuku"))
         || ((sub.contains("mapdaudinh") || sub.contains("daudinh")) && (fnm.contains("mapdaudinh") || fnm.contains("daudinh")))
         || (sub.contains("rambo") && fnm.contains("rambo"))
-        || (sub.contains("fide") && fnm.contains("fide"))
-        || ((sub.contains("tieudoisatthu") || sub.contains("so4") || sub.contains("so3") || sub.contains("so2") || sub.contains("so1"))
-            && ["so4", "so3", "so2", "so1", "tieudoitruong"].iter().any(|k| fnm.contains(k)))
+        || ((sub.contains("fide") || sub.contains("frieza")) && (fnm.contains("fide") || fnm.contains("frieza")))
+        || ((sub.contains("tieudoisatthu") || sub.contains("ginyu") || sub.contains("so4") || sub.contains("so3") || sub.contains("so2") || sub.contains("so1"))
+            && ["so4", "so3", "so2", "so1", "tieudoitruong", "ginyu"].iter().any(|k| fnm.contains(k)))
 }
 
 pub fn is_pay_pay_encounter_step(task_id: i16, index: i8, sub_fold: &str) -> bool {
-    (sub_fold.contains("dungdo") && (sub_fold.contains("pay") || sub_fold.contains("77") || task_id == 9))
-        || (task_id == 9 && index == 1 && (sub_fold.contains("pay") || sub_fold.contains("tau")))
+    let has_pay = sub_fold.contains("pay") || sub_fold.contains("77") || sub_fold.contains("tau") || sub_fold.contains("mercenarytao");
+    ((sub_fold.contains("dungdo") || sub_fold.contains("encounter") || sub_fold.contains("meet") || sub_fold.contains("bertemu"))
+        && (has_pay || task_id == 9))
+        || (task_id == 9 && index == 1 && (has_pay || sub_fold.contains("bora") || sub_fold.contains("bomong")))
 }
 
+#[allow(dead_code)]
 pub fn extract_mob_keyword(sub_low: &str) -> &'static str {
-    const MOBS: &[&str] = &[
-        "mộc nhân", "khủng long mẹ", "khủng long", "lợn lòi mẹ", "lợn lòi", "quỷ đất mẹ", "quỷ đất",
-        "thằn lằn mẹ", "thằn lằn bay", "phi long mẹ", "phi long", "quỷ bay mẹ", "quỷ bay",
-        "ốc mượn hồn", "ốc sên", "heo xayda mẹ", "heo rừng mẹ", "heo rừng", "heo da xanh", "heo xayda",
-        "bulon", "ukulele", "quỷ mập", "tambourine", "drum", "akkuman",
-    ];
-    for &m in MOBS {
-        if sub_low.contains(m) {
-            return m;
-        }
-    }
-    ""
+    crate::bot::i18n::extract_mob_keyword_i18n(sub_low, 0)
+}
+
+pub fn extract_mob_keyword_for_task(sub_low: &str, task_id: i16) -> &'static str {
+    crate::bot::i18n::extract_mob_keyword_i18n(sub_low, task_id)
 }
 
 pub fn get_mob_template_ids(kw: &str) -> &'static [i16] {
@@ -147,32 +160,7 @@ pub fn get_hint_map_for_mob(kw: &str, g: i8) -> Option<u16> {
 }
 
 pub fn extract_power_requirement(sub_low: &str) -> i64 {
-    let f = fold_vi(sub_low);
-    if !f.contains("sucmanh") {
-        return 0;
-    }
-    let mut digits = String::new();
-    let mut started = false;
-    for ch in sub_low.chars() {
-        if ch.is_ascii_digit() {
-            started = true;
-            digits.push(ch);
-        } else if started && (ch == '.' || ch == ',') {
-            continue;
-        } else if started {
-            break;
-        }
-    }
-    let Ok(mut val) = digits.parse::<i64>() else { return 0 };
-    if val < 1000 && !(f.contains("trieu") || f.contains("nghin") || f.contains("ngan")) {
-        return 0;
-    }
-    if f.contains("trieu") && val < 1000 {
-        val *= 1_000_000;
-    } else if (f.contains("nghin") || f.contains("ngan")) && val < 1000 {
-        val *= 1_000;
-    }
-    val
+    crate::bot::i18n::extract_power_requirement_i18n(sub_low)
 }
 
 pub fn resolve_effective_map_id(
@@ -185,8 +173,8 @@ pub fn resolve_effective_map_id(
     step_entered_ms: i64,
     surv: &mut SurvivalEngine,
 ) -> Option<u16> {
-    if sub_fold.contains("heorung")
-        && !sub_fold.contains("heorungme")
+    let kw_check = extract_mob_keyword_for_task(sub_low, st.task.task_id);
+    if kw_check == "heo rừng"
         && task_map_id == 28
         && !surv.is_map_locked(27, st.task.task_id as i32)
     {
@@ -196,13 +184,20 @@ pub fn resolve_effective_map_id(
         if st.task.task_id >= 11
             && (21..=23).contains(&task_map_id)
             && !sub_fold.contains("ong")
-            && ["baocao", "quylao", "guru", "vegeta"].iter().any(|k| sub_fold.contains(k))
+            && !sub_fold.contains("gohan")
+            && !sub_fold.contains("moori")
+            && !sub_fold.contains("paragus")
+            && ["baocao", "report", "lapor", "quylao", "masterroshi", "roshi", "guru", "vegeta"]
+                .iter()
+                .any(|k| sub_fold.contains(k))
         {
             return Some(match st.gender { 1 => 13, 2 => 20, _ => 5 });
         }
         if task_map_id == 47
             && task_npc_id < 0
-            && (sub_fold.contains("thapkarin") || sub_fold.contains("timthap"))
+            && ["thapkarin", "timthap", "karintower", "korintower", "menarakarin", "climb"]
+                .iter()
+                .any(|k| sub_fold.contains(k))
         {
             let climb = st.map_id == 46
                 || (st.map_id == 47 && step_entered_ms > 0 && now_ms - step_entered_ms >= 2200);
@@ -210,24 +205,27 @@ pub fn resolve_effective_map_id(
         }
         return Some(task_map_id as u16);
     }
-    let kw = extract_mob_keyword(sub_low);
-    if !kw.is_empty() {
-        if let Some(hm) = get_hint_map_for_mob(kw, st.gender) {
+    if !kw_check.is_empty() {
+        if let Some(hm) = get_hint_map_for_mob(kw_check, st.gender) {
             return Some(hm);
         }
     }
-    if sub_fold.contains("truyen") || sub_fold.contains("doremon") {
+    if ["truyen", "doremon", "comic", "komik"].iter().any(|k| sub_fold.contains(k)) {
         return Some(match st.gender { 1 => 13, 2 => 20, _ => 5 });
     }
-    if sub_fold.contains("thanmeo") || sub_fold.contains("thapkarin") { return Some(46); }
-    if sub_fold.contains("rungkarin") || sub_fold.contains("bomong") || sub_fold.contains("pay") { return Some(47); }
-    if sub_fold.contains("thandien") { return Some(45); }
-    if sub_fold.contains("venha") || sub_fold.contains("gohan") || sub_fold.contains("paragus") {
+    if ["thanmeo", "thapkarin", "karintower", "karinsama", "korin", "menarakarin"].iter().any(|k| sub_fold.contains(k)) {
+        return Some(46);
+    }
+    if ["rungkarin", "karinforest", "hutankarin", "bomong", "bora", "pay", "taopaipai"].iter().any(|k| sub_fold.contains(k)) {
+        return Some(47);
+    }
+    if ["thandien", "kamipalace", "lookout"].iter().any(|k| sub_fold.contains(k)) { return Some(45); }
+    if ["venha", "gohome", "pulang", "gohan", "paragus", "moori"].iter().any(|k| sub_fold.contains(k)) {
         return Some(st.gender as u16 + 21);
     }
-    if sub_fold.contains("quylao") || sub_fold.contains("daokame") { return Some(5); }
-    if sub_fold.contains("daoguru") { return Some(13); }
-    if sub_fold.contains("vuavegeta") { return Some(20); }
+    if ["quylao", "daokame", "kameisland", "pulaukame", "masterroshi", "roshi"].iter().any(|k| sub_fold.contains(k)) { return Some(5); }
+    if ["daoguru", "guruisland", "pulauguru", "guruelder"].iter().any(|k| sub_fold.contains(k)) { return Some(13); }
+    if ["vuavegeta", "vegetaking", "rajavegeta"].iter().any(|k| sub_fold.contains(k)) { return Some(20); }
     if sub_fold.contains("kuku") || sub_fold.contains("thunglungnappa") { return Some(68); }
     if sub_fold.contains("mapdaudinh") || sub_fold.contains("vucnappa") { return Some(69); }
     if sub_fold.contains("rambo") || sub_fold.contains("nuinappa") { return Some(70); }
@@ -242,9 +240,14 @@ pub fn should_use_combat(task_id: i16, index: i8, sub_count: i16, dst_map: u16, 
     if sub_count > 1 {
         return true;
     }
-    if ["ngocrong", "7sao", "tieudiet", "danhbai", "danhbon", "laytruyen", "danhquai", "giet"]
-        .iter()
-        .any(|k| sub_fold.contains(k))
+    if [
+        "ngocrong", "7sao", "dragonball", "7star", "bolanaga", "7bintang",
+        "tieudiet", "danhbai", "danhbon", "laytruyen", "danhquai", "giet",
+        "kill", "defeat", "knockout", "beat", "gather", "collect", "hunt", "comic",
+        "habisi", "kalahkan", "bunuh", "kumpulkan", "komik",
+    ]
+    .iter()
+    .any(|k| sub_fold.contains(k))
     {
         return true;
     }
@@ -252,7 +255,7 @@ pub fn should_use_combat(task_id: i16, index: i8, sub_count: i16, dst_map: u16, 
 }
 
 pub fn is_promo_menu(opts: &[String]) -> bool {
-    const PROMO: &[&str] = &["goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone"];
+    const PROMO: &[&str] = &["goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone", "promotion", "promo"];
     opts.iter().any(|o| {
         let f = fold_vi(o);
         PROMO.iter().any(|p| f.contains(p))
@@ -261,36 +264,41 @@ pub fn is_promo_menu(opts: &[String]) -> bool {
 
 pub fn is_giftcode_input_title(title: &str, first_field: &str) -> bool {
     let f = fold_vi(&format!("{} {}", title, first_field));
-    ["matanthu", "tanthunro", "giftcode", "maqua", "nhapma"].iter().any(|k| f.contains(k))
+    ["matanthu", "tanthunro", "giftcode", "maqua", "nhapma", "entercode", "code", "gift", "kode", "hadiah"]
+        .iter()
+        .any(|k| f.contains(k))
 }
 
 fn is_avoid_quest_menu_option(f: &str) -> bool {
-    if f.is_empty() {
-        return true;
-    }
-    if matches!(f, "dong" | "khong" | "donglai" | "dongmenu" | "dongcua")
-        || f.starts_with("khongdong")
-        || f.contains("khongcamon")
-    {
+    if f.is_empty() || crate::bot::i18n::is_decline_option(f) {
         return true;
     }
     const AVOID: &[&str] = &[
-        "tuchoi", "huy", "cuahang", "shop", "nap", "matkhau", "xoa",
-        "hangngay", "thanhtich", "bxh", "sukien", "vip", "ngoc", "nangcap", "kethatnhanh", "giaitan",
-        "nhiemvukol", "kol", "nhiemvubang", "conghien", "tanghoptra", "doidiem", "kiemtralai",
-        "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone",
+        "cuahang", "shop", "store", "toko", "nap", "topup", "recharge", "matkhau", "password", "xoa", "delete",
+        "hangngay", "daily", "harian", "thanhtich", "achievement", "prestasi", "bxh", "rank", "peringkat",
+        "sukien", "event", "acara", "vip", "ngoc", "gem", "ruby", "permata",
+        "nangcap", "upgrade", "tingkatkan", "kethatnhanh", "fast", "quick", "cepat", "giaitan", "disband",
+        "nhiemvukol", "kol", "nhiemvubang", "clanquest", "conghien", "donate", "tanghoptra", "doidiem", "exchange",
+        "kiemtralai", "goicuoc", "dangkygoi", "xemthongtin", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone",
     ];
     AVOID.iter().any(|a| f.contains(a))
 }
 
 pub fn choose_quest_menu_index(opts: &[String]) -> i8 {
     const PRIO: &[&str] = &[
-        "thachdau", "tapluyen", "truyentranh", "duatruyen", "giaotruyen",
-        "nhannhiemvu", "nhiemvu", "baocao", "hoanthanh",
-        "thuhoach", "baisu", "gianhap", "dongy", "ok", "noichuyen", "tieptuc", "hoc",
+        "thachdau", "challenge", "tantang",
+        "tapluyen", "practice", "latihan", "train",
+        "truyentranh", "duatruyen", "giaotruyen", "comic", "komik",
+        "nhannhiemvu", "nhiemvu", "quest", "mission", "misi", "task",
+        "baocao", "report", "lapor",
+        "hoanthanh", "complete", "finish", "selesai",
+        "thuhoach", "harvest", "panen",
+        "baisu", "gianhap", "join", "gabung",
+        "dongy", "agree", "accept", "yes", "ok", "ya", "setuju", "terima",
+        "noichuyen", "chat", "talk", "mengobrol", "bicara",
+        "tieptuc", "continue", "lanjut", "hoc", "learn", "belajar",
     ];
-    const PROMO: &[&str] = &["goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone"];
-    const DECLINE: &[&str] = &["tuchoi", "khong", "boqua", "huy"];
+    const PROMO: &[&str] = &["goicuoc", "dangkygoi", "xemthongtingoi", "khuyenmai", "quangcao", "viettel", "mobifone", "vinaphone", "promotion", "promo"];
     for p in PRIO {
         for (i, o) in opts.iter().enumerate() {
             let f = fold_vi(o);
@@ -309,7 +317,7 @@ pub fn choose_quest_menu_index(opts: &[String]) -> i8 {
         if PROMO.iter().any(|p| f.contains(p)) {
             has_promo = true;
         }
-        if decline_idx.is_none() && (f == "dong" || DECLINE.iter().any(|d| f.contains(d))) {
+        if decline_idx.is_none() && crate::bot::i18n::is_decline_option(&f) {
             decline_idx = Some(i as i8);
         }
     }

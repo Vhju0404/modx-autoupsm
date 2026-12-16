@@ -79,12 +79,28 @@ pub struct DailyEngine {
 }
 
 impl DailyEngine {
+    pub fn on_reconnect(&mut self) {
+        self.npc_loop_since_ms = 0;
+        self.no_mob_since_ms = 0;
+        self.pvp_dead_ms = 0;
+        self.pvp_empty_since_ms = 0;
+        self.pvp_ghost_resync = false;
+        self.pvp_whiff_streak = 0;
+        self.last_pvp_victim_id = 0;
+        self.last_pvp_victim_hp = 0;
+    }
+
     pub fn is_sparring_target(&self) -> bool {
         self.pvp_role == "target"
     }
 
     pub fn is_pvp_active(&self) -> bool {
         self.pvp_role == "hunter" || self.pvp_role == "target"
+    }
+
+    #[cfg(test)]
+    pub fn is_done_today(&self) -> bool {
+        self.done_day == current_vn_day()
     }
 
     pub fn apply_pvp_sparring(&mut self, role: &str, map_id: i32, zone_id: i8, targets: Vec<String>) {
@@ -133,9 +149,7 @@ impl DailyEngine {
             return;
         }
 
-        if f.contains("hetnhiemvu")
-            || f.contains("dahetluot")
-            || f.contains("sonhiemvuconlai0")
+        if ["hetnhiemvu", "dahetluot", "sonhiemvuconlai0", "nomorequest", "outofquest", "noquestleft", "comebacktomorrow", "misihabis", "kembalibesok", "habishariini"].iter().any(|k| f.contains(k))
             || (f.contains("conlai0") && f.contains("nhiemvu"))
             || (f.contains("quaylai") && f.contains("ngaymai"))
             || (f.contains("homnay") && f.contains("het") && f.contains("nhiemvu"))
@@ -146,91 +160,58 @@ impl DailyEngine {
             events.push(BotEvent::QuestInfo("Bò Mộng: đã hết lượt nhiệm vụ hôm nay".into()));
             return;
         }
+        if ["hoanthanhnhiemvu", "questcompleted", "missioncompleted", "misiselesai"].iter().any(|k| f.contains(k))
+            || (["bomong", "bora"].iter().any(|k| f.contains(k)) && ["nhanthuong", "reward", "hadiah"].iter().any(|k| f.contains(k)))
+            || (["nhiemvuhangngay", "dailyquest", "misiharian"].iter().any(|k| f.contains(k)) && ["hoanthanh", "complete", "finish", "selesai"].iter().any(|k| f.contains(k)))
+        { self.npc_goal = G_REWARD; return; }
 
-        if f.contains("hoanthanhnhiemvu")
-            || (f.contains("bomong") && f.contains("nhanthuong"))
-            || (f.contains("nhiemvuhangngay") && f.contains("hoanthanh"))
-        {
-            self.npc_goal = G_REWARD;
-            return;
-        }
-
+        let is_gold_or_reward = ["vang", "thuong", "ngoc", "hongngoc", "gold", "gem", "reward", "emas", "hadiah"].iter().any(|k| f.contains(k));
+        let not_other_item = !["tudongluyentap", "autotrain", "ngocrong", "dragonball", "bolanaga", "bua", "charm", "jimat", "trithuong", "rescure", "dahoc", "learnt"].iter().any(|k| f.contains(k));
         let reward_by_congrats = (self.quest_type != T_NONE || self.npc_goal == G_REWARD || map_id == BO_MONG_MAP_ID)
-            && f.contains("chucmung")
-            && !f.contains("trithuong")
-            && !f.contains("dahoc")
-            && (f.contains("vang") || f.contains("thuong") || f.contains("ngoc") || f.contains("hoanthanh"));
+            && ["chucmung", "congrat", "selamat"].iter().any(|k| f.contains(k))
+            && not_other_item
+            && (is_gold_or_reward || ["hoanthanh", "complete", "selesai"].iter().any(|k| f.contains(k)));
         let reward_at_bomong = (map_id == BO_MONG_MAP_ID || self.npc_goal == G_REWARD)
-            && (f.contains("nhanduoc") || f.contains("bandanhan"))
-            && (f.contains("vang") || f.contains("ngoc") || f.contains("hongngoc") || f.contains("thuong"))
-            && !f.contains("tudongluyentap")
-            && !f.contains("ngocrong")
-            && !f.contains("bua");
+            && crate::bot::i18n::is_received_gift_text(&f) && is_gold_or_reward && not_other_item;
         if reward_by_congrats || reward_at_bomong {
-            self.quest_type = T_NONE;
-            self.npc_goal = G_TAKE;
-            self.cancel_burst = 0;
-            self.pvp_zero_progress_strikes = 0;
+            self.quest_type = T_NONE; self.npc_goal = G_TAKE; self.cancel_burst = 0; self.pvp_zero_progress_strikes = 0;
             events.push(BotEvent::QuestInfo(format!("Bò Mộng nhận thưởng: {}", text)));
             return;
         }
-
-        if f.contains("khongconhiemvu") || f.contains("chuaconhiemvu") {
-            self.quest_type = T_NONE;
-            self.npc_goal = G_TAKE;
-            self.pvp_zero_progress_strikes = 0;
+        if ["khongconhiemvu", "chuaconhiemvu", "noquest", "havenoquest", "tidakadamisi", "tidakpunyamisi", "belumadamisi"].iter().any(|k| f.contains(k)) {
+            self.quest_type = T_NONE; self.npc_goal = G_TAKE; self.pvp_zero_progress_strikes = 0;
             return;
         }
-
-        if f.contains("dahuy") && f.contains("nhiemvu") {
-            self.quest_type = T_NONE;
-            self.npc_goal = G_TAKE;
-            self.pvp_zero_progress_strikes = 0;
+        if ["dahuy", "cancelled", "canceled", "dibatalkan"].iter().any(|k| f.contains(k))
+            && ["nhiemvu", "quest", "mission", "misi"].iter().any(|k| f.contains(k))
+        {
+            self.quest_type = T_NONE; self.npc_goal = G_TAKE; self.pvp_zero_progress_strikes = 0;
             self.cancel_burst += 1;
             if self.cancel_burst >= MAX_CANCEL_BURST {
-                self.backoff_until_ms = now_ms + 600_000;
-                self.cancel_burst = 0;
-                self.pending_failed_reason = "backoff".into();
-                events.push(BotEvent::QuestInfo(
-                    "Bò Mộng: hủy 5 NV liên tiếp (map khóa/loại tắt) -> tạm nghỉ 10p để cày mở map".into(),
-                ));
+                self.backoff_until_ms = now_ms + 600_000; self.cancel_burst = 0; self.pending_failed_reason = "backoff".into();
+                events.push(BotEvent::QuestInfo("Bò Mộng: hủy 5 NV liên tiếp (map khóa/loại tắt) -> tạm nghỉ 10p để cày mở map".into()));
             }
             return;
         }
-
-        if self.quest_type == T_MOB && (f.contains("chuatheden") || f.contains("khongthevao")) {
+        if self.quest_type == T_MOB && crate::bot::i18n::is_locked_map_notice(&f) {
             self.npc_goal = G_CANCEL;
-            events.push(BotEvent::QuestInfo(format!(
-                "Bò Mộng: Map {:?} chưa mở -> quay lại hủy NV",
-                self.quest_map
-            )));
+            events.push(BotEvent::QuestInfo(format!("Bò Mộng: Map {:?} chưa mở -> quay lại hủy NV", self.quest_map)));
             return;
         }
-
         let daily_relevant = is_daily_quest_message(&f)
             || (self.quest_type != T_NONE
-                && (f.contains("nhiemvu")
-                    || f.contains("tieudiet")
-                    || f.contains("nhat")
-                    || f.contains("vang")
-                    || f.contains("nguoichoi")
+                && (["nhiemvu", "tieudiet", "nhat", "vang", "nguoichoi", "quest", "kill", "defeat", "pick", "gold", "player", "misi", "habisi", "kalahkan", "emas", "pemain"].iter().any(|k| f.contains(k))
                     || (!self.quest_mob_name.is_empty() && f.contains(&self.quest_mob_name))));
         if daily_relevant {
             if let Some((done, total)) = try_extract_fraction(text) {
                 if total > 0 {
-                    if done > 0 {
-                        self.last_progress_ms = now_ms;
-                    }
-                    if done >= total {
-                        self.npc_goal = G_REWARD;
-                        return;
-                    }
+                    if done > 0 { self.last_progress_ms = now_ms; }
+                    if done >= total { self.npc_goal = G_REWARD; return; }
                 }
             }
         }
-
         if map_id == BO_MONG_MAP_ID || is_daily_quest_message(&f) {
-            if f.contains("bandanglamnhiemvu") && self.quest_type == T_NONE {
+            if ["bandanglamnhiemvu", "alreadyhavequest", "onquest", "sedangmenjalankanmisi"].iter().any(|k| f.contains(k)) && self.quest_type == T_NONE {
                 self.npc_goal = G_DETAIL;
             }
             if is_daily_quest_message(&f) {
@@ -339,13 +320,6 @@ impl DailyEngine {
             return self.tick_sparring_target(st, nav, now_ms, out).map(|s| ("PVP", s));
         }
 
-        // Consume Bò Mộng cmd=38 npcChat popup on map 47 so quest text is parsed immediately
-        if st.map_id == BO_MONG_MAP_ID {
-            if let Some((_, ptxt)) = st.popup_text.take() {
-                self.on_server_notice(&ptxt, st.map_id, now_ms, events);
-            }
-        }
-
         let tid = st.task.task_id as i32;
         let sub_low = st.task.current_sub_name().to_lowercase();
         let main_low = st.task.name.to_lowercase();
@@ -376,6 +350,12 @@ impl DailyEngine {
             && (prof.daily_gold_target <= 0 || st.xu < prof.daily_gold_target);
         if !for_gold && !by_prof {
             return None;
+        }
+        // Consume Bò Mộng cmd=38 npcChat popup on map 47 only when daily quest is actually active
+        if st.map_id == BO_MONG_MAP_ID {
+            if let Some((_, ptxt)) = st.popup_text.take() {
+                self.on_server_notice(&ptxt, st.map_id, now_ms, events);
+            }
         }
 
         let ov = for_gold && clan_create.create_daily_override;
@@ -480,7 +460,7 @@ impl DailyEngine {
         }
 
         if let Some(npc) = st.npcs.iter().find(|n| n.template_id as i16 == BO_MONG_NPC_ID).cloned() {
-            let arrived = move_toward(st, npc.x, npc.y, 180, true, now_ms, &mut self.last_move_ms, out);
+            let arrived = crate::world::move_helper::move_toward_npc(st, npc.x, npc.y, now_ms, &mut self.last_move_ms, out);
             if (arrived || (st.cx - npc.x).abs() + (st.cy - npc.y).abs() <= 48)
                 && now_ms - self.last_npc_act_ms >= 1_000
             {
@@ -685,7 +665,8 @@ impl DailyEngine {
             .items
             .iter()
             .find(|it| {
-                ClanCreateEngine::is_gold_item(it, world)
+                !combat.loot.is_skipped(&crate::bot::loot_pick::make_loot_key(it), now_ms)
+                    && ClanCreateEngine::is_gold_item(it, world)
                     && (it.player_id == -1 || it.player_id == 0 || it.player_id == st.char_id || it.player_id == -st.char_id)
             })
             .cloned()
@@ -702,16 +683,23 @@ impl DailyEngine {
 }
 
 fn is_unsafe_bo_mong_option(f: &str) -> bool {
-    ["hoanthanhnhanh", "nhanh", "ngoc", "thanhtich", "nhiemvuthanh", "cuahang", "shop"]
+    crate::bot::i18n::is_gem_or_fast_word(f)
+        || [
+            "hoanthanhnhanh", "thanhtich", "nhiemvuthanh", "cuahang", "shop", "store", "toko",
+            "achievement", "prestasi",
+        ]
         .iter()
         .any(|k| f.contains(k))
 }
 
 fn is_unsafe_bo_mong_prompt(f: &str) -> bool {
-    f.contains("hoanthanhnhanh")
-        || f.contains("200ngoc")
-        || f.contains("giangoc")
-        || (f.contains("ngocxanh") && f.contains("buocnhiemvu"))
+    [
+        "hoanthanhnhanh", "200ngoc", "giangoc", "fastcomplete", "200gem", "selesaicepat", "200permata",
+    ]
+    .iter()
+    .any(|k| f.contains(k))
+        || (["ngocxanh", "gem", "permata"].iter().any(|k| f.contains(k))
+            && ["buocnhiemvu", "skipquest", "lewati"].iter().any(|k| f.contains(k)))
 }
 
 fn find_key(folded: &[String], keys: &[&str]) -> Option<usize> {
@@ -748,39 +736,41 @@ pub fn select_bo_mong_menu_option_with_prompt(
     cancel_burst: &mut u32,
     pvp_strikes: &mut u8,
 ) -> Option<usize> {
+    const DAILY_ROOT: &[&str] = &["nhiemvuhangngay", "nhiemvubomong", "dailyquest", "daily", "misiharian", "harian"];
+    const REWARD_KEYS: &[&str] = &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy", "reward", "complete", "claim", "hadiah", "selesai", "setuju", "yes", "ya"];
+    const CANCEL_KEYS: &[&str] = &["dongy", "huynhiemvu", "huy", "cancel", "batal", "yes", "ya", "setuju"];
+    const DETAIL_KEYS: &[&str] = &["chitiet", "detail", "info", "rincian"];
+    const TAKE_KEYS: &[&str] = &["nhannhiemvu", "acceptquest", "takequest", "receivequest", "ambilmisi", "terimamisi"];
+
     if is_unsafe_bo_mong_prompt(prompt_fold) {
-        return find_key_raw(folded, &["tuchoi", "khong", "dong"]);
+        return find_key_raw(folded, &["tuchoi", "khong", "dong", "no", "cancel", "close", "tidak", "batal", "tutup"]);
     }
-    if let Some(i) = find_key(folded, &["nhiemvuhangngay", "nhiemvubomong"]) {
-        return Some(i);
-    }
+    if let Some(i) = find_key(folded, DAILY_ROOT) { return Some(i); }
     match *npc_goal {
         G_REWARD => {
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) {
-                return Some(i);
-            }
+            if let Some(i) = find_key(folded, REWARD_KEYS) { return Some(i); }
             if let Some(i) = pick_level_menu_option(folded, level) {
                 *quest_type = T_NONE; *npc_goal = G_TAKE; *cancel_burst = 0; *pvp_strikes = 0;
                 return Some(i);
             }
-            if let Some(i) = find_key(folded, &["chitiet"]) { *npc_goal = G_DETAIL; return Some(i); }
+            if let Some(i) = find_key(folded, DETAIL_KEYS) { *npc_goal = G_DETAIL; return Some(i); }
             None
         }
         G_CANCEL => {
-            if let Some(i) = find_key(folded, &["dongy", "huynhiemvu", "huy"]) { return Some(i); }
+            if let Some(i) = find_key(folded, CANCEL_KEYS) { return Some(i); }
             if let Some(i) = pick_level_menu_option(folded, level) { *quest_type = T_NONE; *npc_goal = G_TAKE; return Some(i); }
             None
         }
         G_DETAIL => {
-            if let Some(i) = find_key(folded, &["chitiet"]) { return Some(i); }
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) { *npc_goal = G_REWARD; return Some(i); }
+            if let Some(i) = find_key(folded, DETAIL_KEYS) { return Some(i); }
+            if let Some(i) = find_key(folded, REWARD_KEYS) { *npc_goal = G_REWARD; return Some(i); }
             if let Some(i) = pick_level_menu_option(folded, level) { *quest_type = T_NONE; *npc_goal = G_TAKE; return Some(i); }
             None
         }
         _ => {
-            if let Some(i) = find_key(folded, &["nhannhiemvu"]).or_else(|| pick_level_menu_option(folded, level)) { return Some(i); }
-            if let Some(i) = find_key(folded, &["nhanthuong", "tranhiemvu", "hoanthanh", "dongy"]) { *npc_goal = G_REWARD; return Some(i); }
-            if let Some(i) = find_key(folded, &["chitiet"]) { *npc_goal = G_DETAIL; return Some(i); }
+            if let Some(i) = find_key(folded, TAKE_KEYS).or_else(|| pick_level_menu_option(folded, level)) { return Some(i); }
+            if let Some(i) = find_key(folded, REWARD_KEYS) { *npc_goal = G_REWARD; return Some(i); }
+            if let Some(i) = find_key(folded, DETAIL_KEYS) { *npc_goal = G_DETAIL; return Some(i); }
             None
         }
     }

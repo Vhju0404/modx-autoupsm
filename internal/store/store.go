@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"hteam/modx-autoskh/internal/model"
 )
@@ -63,16 +64,22 @@ func (s *Store) RuntimeDir() string {
 
 func loadOrCreateKey(path string) (cipher.AEAD, error) {
 	var rawKey []byte
-	if b, err := os.ReadFile(path); err == nil && len(b) == 32 {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if len(b) != 32 {
+			return nil, fmt.Errorf("vault key không hợp lệ (%d bytes)", len(b))
+		}
 		rawKey = b
-	} else {
+	} else if errors.Is(err, os.ErrNotExist) {
 		rawKey = make([]byte, 32)
-		if _, err := io.ReadFull(rand.Reader, rawKey); err != nil {
-			return nil, err
+		if _, rerr := io.ReadFull(rand.Reader, rawKey); rerr != nil {
+			return nil, rerr
 		}
-		if err := atomicWriteFile(path, rawKey); err != nil {
-			return nil, err
+		if werr := atomicWriteFile(path, rawKey); werr != nil {
+			return nil, werr
 		}
+	} else {
+		return nil, fmt.Errorf("không đọc được vault key: %w", err)
 	}
 	block, err := aes.NewCipher(rawKey)
 	if err != nil {
@@ -230,7 +237,9 @@ func (s *Store) LoadAll() error {
 	}
 
 	var diskAccounts []model.Account
-	_ = readJSON(filepath.Join(s.dataDir, "accounts.json"), &diskAccounts)
+	if err := readJSON(filepath.Join(s.dataDir, "accounts.json"), &diskAccounts); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("đọc accounts.json thất bại: %w", err)
+	}
 	s.Accounts = make([]model.Account, 0, len(diskAccounts))
 	for _, a := range diskAccounts {
 		if a.PasswordEnc != "" {
@@ -289,11 +298,24 @@ func (s *Store) pruneOrphanDataLocked() {
 	}
 }
 
+func cloneAccountCopy(a model.Account) model.Account {
+	if a.CharmExpiries != nil {
+		cp := make(map[string]int64, len(a.CharmExpiries))
+		for k, v := range a.CharmExpiries {
+			cp[k] = v
+		}
+		a.CharmExpiries = cp
+	}
+	return a
+}
+
 func (s *Store) GetAccounts() []model.Account {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]model.Account, len(s.Accounts))
-	copy(out, s.Accounts)
+	for i, a := range s.Accounts {
+		out[i] = cloneAccountCopy(a)
+	}
 	return out
 }
 
@@ -302,7 +324,7 @@ func (s *Store) GetAccountByID(id string) (model.Account, bool) {
 	defer s.mu.RUnlock()
 	for _, a := range s.Accounts {
 		if a.ID == id {
-			return a, true
+			return cloneAccountCopy(a), true
 		}
 	}
 	return model.Account{}, false
@@ -321,8 +343,18 @@ func (s *Store) UpdateAccount(acc model.Account) error {
 	defer s.mu.Unlock()
 	for i := range s.Accounts {
 		if s.Accounts[i].ID == acc.ID {
+			stored := s.Accounts[i]
+			// Chống modal Edit cũ ghi đè ngược acc User (-101) vừa reg xong thành placeholder AUTO_REG_...
+			if !stored.PendingReg && stored.IsGuestUser && strings.HasPrefix(strings.ToLower(stored.Username), "user") &&
+				acc.PendingReg && strings.HasPrefix(strings.ToUpper(acc.Username), "AUTO_REG_") {
+				acc.Username = stored.Username
+				acc.Password = ""
+				acc.PasswordEnc = ""
+				acc.IsGuestUser = true
+				acc.PendingReg = false
+			}
 			if acc.Password == "" && !acc.IsGuestUser {
-				acc.Password = s.Accounts[i].Password
+				acc.Password = stored.Password
 			}
 			s.Accounts[i] = acc
 			return s.persistAccountsLocked()
@@ -511,6 +543,17 @@ func (s *Store) GetProfiles() []model.FarmProfile {
 	return out
 }
 
+func (s *Store) FindProfileByID(id string) (model.FarmProfile, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, p := range s.Profiles {
+		if p.ID == id {
+			return p, true
+		}
+	}
+	return model.FarmProfile{}, false
+}
+
 func (s *Store) GetProfileByID(id string) (model.FarmProfile, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -525,9 +568,7 @@ func (s *Store) GetProfileByID(id string) (model.FarmProfile, bool) {
 	return model.FarmProfile{}, false
 }
 
-func (s *Store) SaveProfile(p model.FarmProfile) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func NormalizeProfile(p model.FarmProfile) model.FarmProfile {
 	if p.CharmDuration == "" {
 		p.CharmDuration = "1h"
 	}
@@ -560,6 +601,14 @@ func (s *Store) SaveProfile(p model.FarmProfile) error {
 	}
 	if p.DropSpeedMs < 300 || p.DropSpeedMs > 60000 {
 		p.DropSpeedMs = 1000
+	}
+	if p.GameSpeed < 1.0 {
+		p.GameSpeed = 2.0
+	} else if p.GameSpeed > 4.0 {
+		p.GameSpeed = 4.0
+	}
+	if p.TargetFPS < 6 {
+		p.TargetFPS = 12
 	}
 	if p.AutoShopGearMinPower < 0 {
 		p.AutoShopGearMinPower = 0
@@ -599,6 +648,22 @@ func (s *Store) SaveProfile(p model.FarmProfile) error {
 		}
 		p.AutoShopGearSlotOrder = cleanS
 	}
+	if p.PickItemIDs == nil {
+		p.PickItemIDs = []int{}
+	}
+	if p.SellItemIDs == nil {
+		p.SellItemIDs = []int{}
+	}
+	if p.DropItemIDs == nil {
+		p.DropItemIDs = []int{}
+	}
+	return p
+}
+
+func (s *Store) SaveProfile(p model.FarmProfile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p = NormalizeProfile(p)
 	for i := range s.Profiles {
 		if s.Profiles[i].ID == p.ID {
 			s.Profiles[i] = p
@@ -658,12 +723,43 @@ func (s *Store) SaveProxies(list []model.ProxyItem) error {
 	return writeJSONAtomic(filepath.Join(s.dataDir, "proxies.json"), s.Proxies)
 }
 
+// MutateProxies cập nhật danh sách proxy nguyên tử dưới s.mu.Lock(), tránh mất dữ liệu khi kiểm tra proxy dài.
+func (s *Store) MutateProxies(fn func([]model.ProxyItem) ([]model.ProxyItem, bool)) ([]model.ProxyItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur := make([]model.ProxyItem, len(s.Proxies))
+	copy(cur, s.Proxies)
+	next, dirty := fn(cur)
+	if !dirty {
+		return cur, nil
+	}
+	s.Proxies = make([]model.ProxyItem, len(next))
+	copy(s.Proxies, next)
+	if err := writeJSONAtomic(filepath.Join(s.dataDir, "proxies.json"), s.Proxies); err != nil {
+		return nil, err
+	}
+	out := make([]model.ProxyItem, len(s.Proxies))
+	copy(out, s.Proxies)
+	return out, nil
+}
+
 func (s *Store) GetServers() []model.ServerConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make([]model.ServerConfig, len(s.Servers))
 	copy(out, s.Servers)
 	return out
+}
+
+func (s *Store) FindServerByID(id string) (model.ServerConfig, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, sv := range s.Servers {
+		if sv.ID == id {
+			return sv, true
+		}
+	}
+	return model.ServerConfig{}, false
 }
 
 func (s *Store) GetServerByID(id string) (model.ServerConfig, bool) {
@@ -767,19 +863,38 @@ func writeJSONAtomic(path string, v interface{}) error {
 }
 
 func atomicWriteFile(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		// Windows fallback nếu đích đang được mở đọc
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmp, path); err2 != nil {
-			_ = os.Remove(tmp)
-			return fmt.Errorf("atomic rename failed: %w", err2)
-		}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
 	}
-	return nil
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		if err := os.Rename(tmp, path); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		time.Sleep(time.Duration(15*(attempt+1)) * time.Millisecond)
+	}
+	_ = os.Remove(tmp)
+	return fmt.Errorf("atomic rename failed: %w", lastErr)
 }
 
 // DefaultOfficialServers nạp sẵn toàn bộ cụm Server NRO chính Teamobi theo NRlink2 chuẩn gốc (có thể chỉnh tay trong tab Cài Đặt).
@@ -862,7 +977,7 @@ func DefaultFarmProfiles() []model.FarmProfile {
 		"Songoku", "Kirin", "Thiên Xin Hăng", "Thần Vũ Trụ Kaio",
 		"Ốc Tiêu", "Pikkoro Daimao", "Picolo", "Nail Chiến Binh Namếc",
 		"Kakarot", "Cadic M", "Cadic", "Nappa",
-		"Gohan", "Thần Hủy Diệt Champa",
+		"Gohan", "Thần Hủy Diệt Champa", "Thần Hủy Diệt Beerus",
 	}
 	defaultPick := []int{73, 74, 77, 78, 85, 190, 861}
 	return []model.FarmProfile{
@@ -921,8 +1036,8 @@ func DefaultFarmProfiles() []model.FarmProfile {
 			AutoFlagType:         8,
 			AutoUpPotential:      true,
 			PotentialMode:        "custom",
-			TargetHP:             0,
-			TargetKI:             0,
+			TargetHP:             10000,
+			TargetKI:             1000,
 			TargetSD:             300,
 			KeepAllSKH:           true,
 			KeepSKHSets:          allSets,
