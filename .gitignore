@@ -2,6 +2,8 @@
 /data/
 /auto-up-sm-web-v250/
 /devpilot/
+/.agents/
+/Win
 GEMINI.md
 .env
 .env.*
@@ -25,6 +27,8 @@ rms/
 /release/
 
 # Build outputs (.NET 10 / Rust / Go)
+/target/
+/logs/
 /client/dist/
 /client/src/bin/
 /client/src/obj/

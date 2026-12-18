@@ -32,6 +32,7 @@ pub struct ChallengeEngine {
     assigned_map_id: i32,
     assigned_zone_id: i8,
     picked_target_zone: i8,
+    avoid_zones: HashSet<i8>,
     target_chars: HashSet<String>,
 
     was_in_challenge_step: bool,
@@ -88,6 +89,7 @@ impl ChallengeEngine {
         self.is_pvp_dummy || (self.no_home_bean && self.is_active())
     }
 
+    #[allow(dead_code)]
     pub fn apply_assign(
         &mut self,
         role: &str,
@@ -97,13 +99,30 @@ impl ChallengeEngine {
         no_home_bean: bool,
         nav: &mut Navigator,
     ) {
+        self.apply_assign_with_avoid(role, map_id, zone_id, targets, Vec::new(), no_home_bean, nav);
+    }
+
+    pub fn apply_assign_with_avoid(
+        &mut self,
+        role: &str,
+        map_id: i32,
+        zone_id: i8,
+        targets: Vec<String>,
+        avoid_zones: Vec<i8>,
+        no_home_bean: bool,
+        nav: &mut Navigator,
+    ) {
         let nr = role.trim().to_ascii_lowercase();
+        let new_avoid: HashSet<i8> = avoid_zones.into_iter().filter(|&z| z >= 0).collect();
+        let collide_picked = self.picked_target_zone >= 0 && new_avoid.contains(&self.picked_target_zone);
         let route_changed = self.role != nr
             || self.assigned_map_id != map_id
-            || (zone_id >= 0 && self.assigned_zone_id != zone_id);
+            || (zone_id >= 0 && self.assigned_zone_id != zone_id)
+            || collide_picked;
         self.role = nr;
         self.assigned_map_id = map_id;
         self.assigned_zone_id = zone_id;
+        self.avoid_zones = new_avoid;
         self.no_home_bean = no_home_bean || self.is_pvp_dummy;
         self.target_chars.clear();
         for t in targets {
@@ -188,7 +207,15 @@ impl ChallengeEngine {
         }
         self.dead_at_ms = 0;
 
-        // Acc User mới tạo (-101): hoàn tất nhanh chuỗi NV 0.0 -> 0.5 để mở cổng ra Làng (0/7/14)
+        // Acc User mới tạo (-101): thoát Map Tân Thủ (39/40/41) vào Nhà -> hoàn tất nhanh NV 0.0 -> 0.5 để mở cổng ra Làng (0/7/14)
+        if st.is_training_map() {
+            st.popup_text = None;
+            let home = st.gender as u16 + 21;
+            if !nav.is_busy() || nav.target_map != Some(home) {
+                nav.goto(home, st.map_id);
+            }
+            return Some("Bia NV0: Vào Nhà nhận nhiệm vụ đầu...".into());
+        }
         if st.task.task_id == 0 {
             let msg = quest.run_tutorial_zero(st, nav, world, now_ms, out);
             return Some(format!("Bia NV0: {}", msg));
@@ -215,7 +242,7 @@ impl ChallengeEngine {
 
         if eff_zone < 0 {
             if !st.zones.is_empty() && now_ms - st.zones_updated_ms <= 12_000 {
-                if let Some(z) = pick_empty_village_zone(&st.zones) {
+                if let Some(z) = pick_empty_village_zone_excluding(&st.zones, &self.avoid_zones) {
                     self.picked_target_zone = z;
                     eff_zone = z;
                 }
@@ -554,7 +581,36 @@ pub fn clean_char_name(raw: &str) -> String {
     s.trim_start_matches('$').trim().to_string()
 }
 
+#[allow(dead_code)]
 pub fn pick_empty_village_zone(zones: &[ZoneEntry]) -> Option<i8> {
+    pick_empty_village_zone_excluding(zones, &HashSet::new())
+}
+
+pub fn pick_empty_village_zone_excluding(zones: &[ZoneEntry], avoid: &HashSet<i8>) -> Option<i8> {
+    if !avoid.is_empty() {
+        if let Some(z) = zones
+            .iter()
+            .rev()
+            .find(|z| z.zone_id >= 2 && z.num_players == 0 && !avoid.contains(&z.zone_id))
+        {
+            return Some(z.zone_id);
+        }
+        if let Some(z) = zones
+            .iter()
+            .rev()
+            .find(|z| z.num_players == 0 && !avoid.contains(&z.zone_id))
+        {
+            return Some(z.zone_id);
+        }
+        if let Some(z) = zones
+            .iter()
+            .rev()
+            .filter(|z| z.num_players < z.max_players.max(1) && !avoid.contains(&z.zone_id))
+            .min_by_key(|z| z.num_players)
+        {
+            return Some(z.zone_id);
+        }
+    }
     if let Some(z) = zones.iter().rev().find(|z| z.zone_id >= 2 && z.num_players == 0) {
         return Some(z.zone_id);
     }
@@ -592,179 +648,5 @@ fn pick_challenge_attack_skill(st: &SessionState, world: &SharedWorld, prefer_ra
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn detects_nv16_challenge_step_and_excludes_karin() {
-        assert!(is_challenge_quest_step(16, 0, "thachdauthang10nguoi"));
-        assert!(!is_challenge_quest_step(16, 1, "baocaovoi"));
-        assert!(!is_challenge_quest_step(10, 0, "thachdauthanmeokarin"));
-        assert!(is_challenge_quest_step(99, 0, "thachdauthang10nguoi"));
-    }
-
-    #[test]
-    fn strips_clan_brackets_and_dollar_from_char_name() {
-        assert_eq!(clean_char_name("[rrk] hero02"), "hero02");
-        assert_eq!(clean_char_name("$hero03"), "hero03");
-        assert_eq!(clean_char_name(" [abc] $hero01 "), "hero01");
-    }
-
-    #[test]
-    fn picks_high_empty_village_zone_first() {
-        let zones = vec![
-            ZoneEntry { zone_id: 0, num_players: 0, max_players: 15 },
-            ZoneEntry { zone_id: 1, num_players: 3, max_players: 15 },
-            ZoneEntry { zone_id: 5, num_players: 0, max_players: 15 },
-            ZoneEntry { zone_id: 12, num_players: 0, max_players: 15 },
-        ];
-        assert_eq!(pick_empty_village_zone(&zones), Some(12));
-    }
-
-    #[test]
-    fn pvp_dummy_disables_home_bean_and_revives_fast() {
-        let mut eng = ChallengeEngine::default();
-        eng.configure_pvp_dummy(true, 2);
-        assert!(eng.is_target_role());
-        assert!(eng.no_home_bean_active());
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let mut quest = QuestEngine::default();
-        let mut nav = Navigator::default();
-        let mut st = SessionState::default();
-        st.is_die = true;
-        st.hp = 0;
-        let mut out = Vec::new();
-        let mut evs = Vec::new();
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 1000, &mut out, &mut evs);
-        assert!(out.is_empty()); // waits 650ms before return_town
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 1700, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == -15));
-    }
-
-    #[test]
-    fn hunter_approaches_within_24px_sends_select_skill_and_resyncs_on_whiff() {
-        let mut eng = ChallengeEngine::default();
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let mut nav = Navigator::default();
-        eng.apply_assign("hunter", 14, 12, vec!["biasj8".into()], true, &mut nav);
-
-        let mut st = SessionState::default();
-        st.map_id = 14;
-        st.zone_id = 12;
-        st.c_flag = 8;
-        st.cx = 468;
-        st.cy = 408;
-        st.cdir = 1;
-        st.task.task_id = 16;
-        st.task.index = 0;
-        st.others.push(OtherCharState {
-            char_id: 777,
-            clan_id: 0,
-            name: "biasj8".into(),
-            gender: 2,
-            type_pk: 0,
-            x: 420,
-            y: 408,
-            hp: 100,
-            max_hp: 100,
-            c_flag: 8,
-            is_die: false,
-        });
-        let prof = FarmProfile::default();
-        let mut out = Vec::new();
-        let mut evs = Vec::new();
-
-        // At 48px distance (468 vs 420), hunter MUST approach closer instead of whiffing!
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 1000, &mut out, &mut evs);
-        assert!((st.cx - 420).abs() <= 24, "expected hunter to move within 24px, cx={}", st.cx);
-        assert!(!out.iter().any(|p| p.cmd == -60), "must not attack from 48px away before moving closer");
-    }
-
-    #[test]
-    fn pvp_dummy_waits_zone_settle_and_stand_x_before_ready_and_heartbeats_pos() {
-        let mut eng = ChallengeEngine::default();
-        eng.configure_pvp_dummy(true, 2);
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let mut quest = QuestEngine::default();
-        let mut nav = Navigator::default();
-        let mut st = SessionState::default();
-        st.task.task_id = 1;
-        st.gender = 2;
-        st.map_id = 14;
-        st.zone_id = 0;
-        st.map_entered_ms = 10_000;
-        st.zones = vec![ZoneEntry { zone_id: 13, num_players: 0, max_players: 15 }];
-        st.zones_updated_ms = 10_500;
-        st.char_name = "biatest".into();
-        st.cx = 684;
-        st.cy = 408;
-        st.hp = 100;
-
-        let mut out = Vec::new();
-        let mut evs = Vec::new();
-        // Before 1800ms settle, MUST NOT request zone switch (prevents ghost zone!)
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 10_900, &mut out, &mut evs);
-        assert!(!out.iter().any(|p| p.cmd == 21), "must wait 1800ms settle before switching zone");
-        // After 1800ms settle, requests zone 13
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 12_000, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == 21));
-
-        // Now in K13 with Black Flag at door x=684: MUST walk to stand_x (420) BEFORE emitting challenge_dummy_ready!
-        st.zone_id = 13;
-        st.c_flag = 8;
-        out.clear();
-        evs.clear();
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_000, &mut out, &mut evs);
-        assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready while still walking at cx={}", st.cx);
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_200, &mut out, &mut evs);
-        assert!(evs.is_empty(), "must NOT emit challenge_dummy_ready at mid-hop cx={}", st.cx);
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 13_400, &mut out, &mut evs);
-        assert!((st.cx - 420).abs() <= 48);
-        assert!(evs.is_empty(), "must wait 450ms settle after reaching stand_x");
-
-        // After 450ms settle at 420, emits challenge_dummy_ready!
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 14_000, &mut out, &mut evs);
-        assert!(evs.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "challenge_dummy_ready")));
-
-        // 4s later, emits a ±4px char_move heartbeat so any hunter with stale position resyncs!
-        out.clear();
-        let _ = eng.tick_target(&mut st, &mut quest, &world, &mut nav, 18_100, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == -7), "expected periodic char_move position heartbeat");
-    }
-
-    #[test]
-    fn hunter_waits_zone_settle_and_recovers_from_ghost_zone() {
-        let mut eng = ChallengeEngine::default();
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let mut nav = Navigator::default();
-        eng.apply_assign("hunter", 14, 14, vec!["biatest".into()], true, &mut nav);
-
-        let mut st = SessionState::default();
-        st.map_id = 14;
-        st.zone_id = 0;
-        st.map_entered_ms = 20_000;
-        st.c_flag = 8;
-        st.task.task_id = 16;
-        st.task.index = 0;
-        let prof = FarmProfile::default();
-        let mut out = Vec::new();
-        let mut evs = Vec::new();
-
-        // Must wait 1800ms after entering Map 14 before switching to K14
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 20_800, &mut out, &mut evs);
-        assert!(!out.iter().any(|p| p.cmd == 21));
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 22_000, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == 21));
-
-        // Now in K14 with zp=0 (ghost zone): 18s -> finish_load_map (-39), 28s -> bounce zone (21)
-        st.zone_id = 14;
-        out.clear();
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 25_000, &mut out, &mut evs);
-        assert!(!out.iter().any(|p| p.cmd == -39 || p.cmd == 21));
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 43_500, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == -39), "expected finish_load_map resync at 18s empty zone");
-        out.clear();
-        let _ = eng.tick_hunter(&mut st, &prof, &world, &mut nav, 53_500, &mut out, &mut evs);
-        assert!(out.iter().any(|p| p.cmd == 21), "expected ghost-zone bounce at 28s empty zone");
-    }
-}
+#[path = "challenge_tests.rs"]
+mod tests;

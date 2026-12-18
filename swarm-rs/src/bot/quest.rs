@@ -280,7 +280,7 @@ impl QuestEngine {
             return (true, false, "Vào Nhà nhận nhiệm vụ đầu".into(), false);
         }
 
-        if let Some(msg) = self.handle_pay_pay_armor_reequip(st, now_ms, out) {
+        if let Some(msg) = self.handle_pay_pay_armor_reequip(st, world, now_ms, out) {
             return (true, false, msg, false);
         }
 
@@ -406,10 +406,7 @@ impl QuestEngine {
         };
 
         if st.map_id != dst_map {
-            if matches!(st.map_id, 46 | 1)
-                && dst_map == 47
-                && (sub_fold.contains("pay") || ((8..=11).contains(&st.task.task_id) && !sub_fold.contains("thanmeo")))
-            {
+            if matches!(st.map_id, 46 | 1) && dst_map == 47 && Self::is_pay_pay_battle_step(st) {
                 if let Some(msg) = self.try_unequip_armor_at_karin(st, world, now_ms, out) {
                     return (true, false, msg, false);
                 }

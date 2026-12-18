@@ -12,7 +12,7 @@ use crate::proto::{rx, tx};
 use crate::proxy::random_session_id;
 pub use crate::session_conn::{
     adaptive_telemetry_interval, apply_server_cmd, connect_backoff_duration, wait_world_warmup,
-    ActiveSessionGuard, LiveConn, ServerEndpoint, SessionConfig, SessionOutcome,
+    ActiveSessionGuard, LiveConn, ServerEndpoint, SessionConfig, SessionOutcome, ViewerControl,
 };
 use crate::state::{ScreenPhase, SessionState};
 use crate::text::{
@@ -98,7 +98,8 @@ async fn run_session_inner(
     let mut kyc_filled = false;
     let mut create_attempts: u32 = 0;
     let mut conn_err_streak: u32 = 0;
-    let mut last_login_hb_at = Instant::now() - Duration::from_secs(30);
+    let mut last_login_hb_at: Option<Instant> = None;
+    let mut viewer = ViewerControl::default();
     let max_attempts: u32 = if farm_enabled && cfg.farm_max_secs == 0 { u32::MAX } else { 8 };
     let mut attempt: u32 = 0;
 
@@ -120,8 +121,8 @@ async fn run_session_inner(
         };
         let proxy_label = active_proxy.masked_label();
         fsm.set_state("LOGIN", &format!("Kết nối {}:{}...", cfg.server.host, cfg.server.port));
-        if last_login_hb_at.elapsed() >= Duration::from_secs(10) {
-            last_login_hb_at = Instant::now();
+        if conn_err_streak == 0 && last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+            last_login_hb_at = Some(Instant::now());
             if let Some(b) = bridge.as_ref() {
                 b.send_event("login_heartbeat", &fsm.status_text);
             }
@@ -140,10 +141,12 @@ async fn run_session_inner(
                     sticky_sid = random_session_id();
                 }
                 let wait_dur = connect_backoff_duration(conn_err_streak);
+                let first_err = conn_err_streak == 0;
                 conn_err_streak = conn_err_streak.saturating_add(1);
-                if last_login_hb_at.elapsed() >= Duration::from_secs(10) {
-                    last_login_hb_at = Instant::now();
-                    let short = format!("Chờ proxy ({}, thử lại {}s)", e.kind(), wait_dur.as_secs());
+                if first_err || last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+                    last_login_hb_at = Some(Instant::now());
+                    let detail: String = e.to_string().chars().take(72).collect();
+                    let short = format!("Chờ proxy ({}, thử lại {}s)", detail, wait_dur.as_secs());
                     fsm.set_state("LOGIN", &short);
                     if let Some(b) = bridge.as_ref() {
                         b.send_event("login_heartbeat", &short);
@@ -170,6 +173,8 @@ async fn run_session_inner(
         let mut rotate_sticky_on_reconnect = false;
         let mut last_tick_at = Instant::now();
         let mut last_tele_at = Instant::now();
+        let mut last_viewer_at = Instant::now();
+        let mut viewer_last_map_seq: u64 = u64::MAX;
         let mut last_log_at = Instant::now();
         let mut captcha_sent_seq: u64 = 0;
         let mut captcha_sent_at: Option<Instant> = None;
@@ -202,7 +207,18 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(cmd, &mut fsm, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest).await {
+                    if apply_server_cmd(
+                        cmd,
+                        &mut fsm,
+                        &mut st,
+                        &mut conn,
+                        now_ms(),
+                        &mut pending_reg_ack_user,
+                        &mut live_is_guest,
+                        &mut viewer,
+                    )
+                    .await
+                    {
                         conn.shutdown().await;
                         return SessionOutcome::StoppedByControl;
                     }
@@ -218,33 +234,35 @@ async fn run_session_inner(
                 }
             }
 
+            let mut socket_eof_err: Option<String> = None;
             match conn.recv_timeout(Duration::from_millis(120)).await {
                 Ok(Some(pkt)) => {
                     last_rx_at = Instant::now();
                     let replies = rx::handle_packet(&pkt, &mut st, &world, now_ms());
                     if !replies.is_empty() && conn.send_all(&replies).await.is_err() {
                         need_reconnect_delay = Some(Duration::from_secs(4));
-                        break;
+                        socket_eof_err = Some("send_replies_err".into());
                     }
-                    for _ in 0..32 {
-                        match conn.recv_timeout(Duration::from_millis(1)).await {
-                            Ok(Some(p2)) => {
-                                last_rx_at = Instant::now();
-                                let r2 = rx::handle_packet(&p2, &mut st, &world, now_ms());
-                                if !r2.is_empty() && conn.send_all(&r2).await.is_err() {
-                                    need_reconnect_delay = Some(Duration::from_secs(4));
+                    if socket_eof_err.is_none() {
+                        for _ in 0..32 {
+                            match conn.recv_timeout(Duration::from_millis(1)).await {
+                                Ok(Some(p2)) => {
+                                    last_rx_at = Instant::now();
+                                    let r2 = rx::handle_packet(&p2, &mut st, &world, now_ms());
+                                    if !r2.is_empty() && conn.send_all(&r2).await.is_err() {
+                                        need_reconnect_delay = Some(Duration::from_secs(4));
+                                        socket_eof_err = Some("send_replies2_err".into());
+                                        break;
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(e) => {
+                                    need_reconnect_delay = Some(Duration::from_secs(5));
+                                    socket_eof_err = Some(e.to_string());
                                     break;
                                 }
                             }
-                            Ok(None) => break,
-                            Err(_) => {
-                                need_reconnect_delay = Some(Duration::from_secs(5));
-                                break;
-                            }
                         }
-                    }
-                    if need_reconnect_delay.is_some() {
-                        break;
                     }
                 }
                 Ok(None) => {}
@@ -253,10 +271,12 @@ async fn run_session_inner(
                         println!("[{}] socket closed: {}", cfg.cred.username, e);
                     }
                     need_reconnect_delay = Some(Duration::from_secs(if kyc_sent_at.is_some() { 7 } else { 5 }));
-                    break;
+                    socket_eof_err = Some(e.to_string());
                 }
             }
 
+            // Always process registered_user + pre-world dialogs BEFORE breaking on TCP EOF
+            // (TeaMobi frequently sends cmd=-26/-25 alert followed immediately by TCP FIN!).
             if let Some(real_user) = st.registered_user.take() {
                 live_auto_reg = false;
                 live_is_guest = true;
@@ -274,34 +294,8 @@ async fn run_session_inner(
                 }
             }
 
-            let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
-                42
-            } else {
-                18
-            };
-            if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(preworld_silence_secs) {
-                rotate_sticky_on_reconnect = true;
-                need_reconnect_delay = Some(Duration::from_secs(2));
-                break;
-            }
-
-            if !login_sent && (st.client_info_ok || connected_at.elapsed() >= Duration::from_secs(3)) {
-                let login_pkt = if live_auto_reg {
-                    tx::login2("")
-                } else if live_is_guest {
-                    tx::login_with_type(&live_username, "", 1)
-                } else {
-                    tx::login(&live_username, &live_password)
-                };
-                if conn.send(&login_pkt).await.is_err() {
-                    need_reconnect_delay = Some(Duration::from_secs(4));
-                    break;
-                }
-                login_sent = true;
-                st.phase = ScreenPhase::LoggingIn;
-            }
-
             if st.phase != ScreenPhase::InWorld {
+                let had_notices = !st.pending_dialog_queue.is_empty() || !st.pending_info_queue.is_empty();
                 let notices: Vec<String> = st
                     .pending_dialog_queue
                     .drain(..)
@@ -351,14 +345,65 @@ async fn run_session_inner(
                         }
                         CreateCharDialogAction::RetryName => {
                             if st.phase == ScreenPhase::CreateChar {
-                                create_sent_at = Some(Instant::now() - Duration::from_secs(33));
+                                create_sent_at = Instant::now().checked_sub(Duration::from_secs(33));
                             }
                         }
-                        CreateCharDialogAction::Ignore => {}
+                        CreateCharDialogAction::Ignore => {
+                            if cfg.account_role == "pvp_dummy" || live_auto_reg {
+                                if let Some(b) = bridge.as_ref() {
+                                    b.send_event("login_heartbeat", &format!("notice={}", notice.trim()));
+                                }
+                            }
+                        }
                     }
                 }
-                if need_reconnect_delay.is_some() {
+                if !had_notices {
+                    if let Some(ref eof) = socket_eof_err {
+                        if cfg.account_role == "pvp_dummy" || live_auto_reg {
+                            if let Some(b) = bridge.as_ref() {
+                                b.send_event("login_heartbeat", &format!("eof(phase={:?}, {})", st.phase, eof));
+                            }
+                        }
+                    }
+                }
+            }
+            if need_reconnect_delay.is_some() {
+                break;
+            }
+
+            let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
+                42
+            } else {
+                18
+            };
+            if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(preworld_silence_secs) {
+                rotate_sticky_on_reconnect = true;
+                need_reconnect_delay = Some(Duration::from_secs(2));
+                break;
+            }
+
+            if !login_sent && (st.client_info_ok || connected_at.elapsed() >= Duration::from_secs(3)) {
+                let login_pkt = if live_auto_reg {
+                    tx::login2("")
+                } else if live_is_guest {
+                    tx::login_with_type(&live_username, "", 1)
+                } else {
+                    tx::login(&live_username, &live_password)
+                };
+                if conn.send(&login_pkt).await.is_err() {
+                    need_reconnect_delay = Some(Duration::from_secs(4));
                     break;
+                }
+                login_sent = true;
+                st.phase = ScreenPhase::LoggingIn;
+            }
+
+            if st.phase != ScreenPhase::InWorld {
+                if last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+                    last_login_hb_at = Some(Instant::now());
+                    if let Some(b) = bridge.as_ref() {
+                        b.send_event("login_heartbeat", &format!("phase={:?}", st.phase));
+                    }
                 }
             }
 
@@ -525,6 +570,28 @@ async fn run_session_inner(
                         last_tele_at = Instant::now();
                         if let Some(b) = bridge.as_ref() {
                             b.send_telemetry(&st, &mut fsm, &world, &proxy_label, now_ms());
+                        }
+                    }
+                    if viewer.attached && (viewer.force_full_map || last_viewer_at.elapsed() >= Duration::from_millis(100)) {
+                        if viewer.force_full_map {
+                            viewer.force_full_map = false;
+                            viewer_last_map_seq = u64::MAX;
+                        }
+                        last_viewer_at = Instant::now();
+                        if let Some(b) = bridge.as_ref() {
+                            let uname = b.current_username();
+                            if let Some(line) = crate::viewer_wire::build_viewer_frame_json(
+                                b.account_id(),
+                                &uname,
+                                &st,
+                                &mut fsm,
+                                &world,
+                                &viewer.eco_mode,
+                                now_ms(),
+                                &mut viewer_last_map_seq,
+                            ) {
+                                b.send_raw(line);
+                            }
                         }
                     }
                     if verbose && last_log_at.elapsed() >= Duration::from_secs(4) {

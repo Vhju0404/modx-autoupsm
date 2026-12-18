@@ -246,13 +246,31 @@ impl LiveConn {
     }
 }
 
+pub struct ViewerControl {
+    pub attached: bool,
+    pub force_full_map: bool,
+    pub eco_mode: String,
+}
+
+impl Default for ViewerControl {
+    fn default() -> Self {
+        Self {
+            attached: false,
+            force_full_map: false,
+            eco_mode: "lite".to_string(),
+        }
+    }
+}
+
 pub async fn apply_server_cmd(
     cmd: ServerCmd,
     fsm: &mut BotFsm,
+    st: &mut crate::state::SessionState,
     conn: &mut LiveConn,
     now_ms: i64,
     pending_reg_ack_user: &mut Option<String>,
     live_is_guest: &mut bool,
+    viewer: &mut ViewerControl,
 ) -> bool {
     match cmd.cmd.as_str() {
         "pause" => fsm.paused = true,
@@ -414,7 +432,14 @@ pub async fn apply_server_cmd(
                 .and_then(|v| v.as_array())
                 .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
                 .unwrap_or_default();
-            fsm.challenge.apply_assign(role, map_id, zone_id, targets, no_bean, &mut fsm.nav);
+            let avoid_zones: Vec<i8> = cmd
+                .data
+                .get("avoid_zones")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_i64().map(|n| n as i8)).collect())
+                .unwrap_or_default();
+            fsm.challenge
+                .apply_assign_with_avoid(role, map_id, zone_id, targets, avoid_zones, no_bean, &mut fsm.nav);
         }
         "challenge_clear" => {
             fsm.challenge.clear();
@@ -476,6 +501,44 @@ pub async fn apply_server_cmd(
                     let _ = conn.send(&tx::mob_captcha_char(ch)).await;
                     sleep(Duration::from_millis(150)).await;
                 }
+            }
+        }
+        "viewer_attach" => {
+            viewer.attached = true;
+            viewer.force_full_map = true;
+        }
+        "viewer_detach" => {
+            viewer.attached = false;
+        }
+        "set_eco_mode" => {
+            if let Some(m) = cmd.data.get("mode").and_then(|v| v.as_str()) {
+                viewer.eco_mode = m.trim().to_ascii_lowercase();
+            }
+        }
+        "viewer_click_move" => {
+            if let (Some(x), Some(y)) = (
+                cmd.data.get("x").and_then(|v| v.as_i64()),
+                cmd.data.get("y").and_then(|v| v.as_i64()),
+            ) {
+                let tx_pos = (x as i16).max(24);
+                let ty_pos = (y as i16).max(24);
+                st.cdir = if tx_pos >= st.cx { 1 } else { -1 };
+                st.cx = tx_pos;
+                st.cy = ty_pos;
+                let _ = conn.send(&tx::char_move(false, tx_pos, Some(ty_pos))).await;
+            }
+        }
+        "viewer_click_npc" => {
+            if let Some(nid) = cmd.data.get("npc_id").and_then(|v| v.as_i64()) {
+                let _ = conn.send(&tx::open_menu(nid as i16)).await;
+            }
+        }
+        "viewer_menu" => {
+            if let (Some(nid), Some(sel)) = (
+                cmd.data.get("npc_id").and_then(|v| v.as_i64()),
+                cmd.data.get("select").and_then(|v| v.as_i64()),
+            ) {
+                let _ = conn.send(&tx::confirm_menu(nid as i16, sel as i8)).await;
             }
         }
         "exit" => return true,

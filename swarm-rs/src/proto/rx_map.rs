@@ -31,7 +31,7 @@ pub fn handle_map_info(
     let map_id = rd.read_u8()? as u16;
     let _planet_id = rd.read_i8()?;
     let tile_id = rd.read_i8()?;
-    let _bg_id = rd.read_i8()?;
+    let bg_id = rd.read_i8()?;
     let _type_map = rd.read_i8()?;
     let map_name = rd.read_utf()?;
     let zone_id = rd.read_i8()?;
@@ -40,6 +40,7 @@ pub fn handle_map_info(
         st.pending_map_info_raw = None;
         st.map_id = map_id;
         st.tile_id = tile_id;
+        st.bg_id = bg_id;
         st.zone_id = zone_id;
         st.map_name = map_name;
         st.tile_types = world.build_tile_types(tile_id, &grid);
@@ -50,6 +51,7 @@ pub fn handle_map_info(
         st.pending_map_info_raw = Some(full_buf[consumed..].to_vec());
         st.pending_map_id = map_id;
         st.pending_tile_id = tile_id;
+        st.pending_bg_id = bg_id;
         st.pending_zone_id = zone_id;
         st.pending_map_name = map_name;
         while st.pending_map_template_queue.len() >= 16 {
@@ -192,6 +194,7 @@ pub fn parse_load_info_map(
     st.is_loading_map = false;
     st.reset_point_count = 0;
     st.last_reset_point_ms = 0;
+    st.map_seq = st.map_seq.wrapping_add(1);
     st.map_entered_ms = now_ms;
     if matches!(st.map_id, 21..=23) && st.hp > 0 {
         st.is_die = false;

@@ -6,21 +6,68 @@ use crate::proto::codec::Reader;
 use crate::world::shared::{ItemTemplateMeta, MobTemplateMeta, NpcTemplateMeta, SharedWorld, SkillMeta};
 
 pub fn parse_tile_set(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Result<()> {
-    let n_tile = rd.read_u8()? as usize;
-    let mut sets = Vec::with_capacity(n_tile);
-    for _ in 0..n_tile {
-        let n_type = rd.read_u8()? as usize;
-        let mut rules = Vec::with_capacity(n_type);
-        for _ in 0..n_type {
-            let mask = rd.read_i32()?;
-            let n_idx = rd.read_u8()? as usize;
-            let indices = rd.read_bytes(n_idx)?.to_vec();
-            rules.push((mask, indices));
-        }
-        sets.push(rules);
+    // Match official TeaMobi `Controller.cs:950-974` (`case -82`): signed counts + incremental commit so
+    // servers whose `tile_set_info` header count exceeds serialized entries (e.g. Super 2 `n_tile=37`)
+    // preserve every complete tileset parsed before EOF instead of leaving `tile_types` all-zero.
+    let n_tile_raw = rd.read_i8()?;
+    if n_tile_raw <= 0 {
+        return Ok(());
     }
-    if let Ok(mut w) = world.tile_sets.write() {
-        w.sets = sets;
+    let n_tile = n_tile_raw as usize;
+    let mut sets = Vec::with_capacity(n_tile);
+    let mut truncated = false;
+    for _ in 0..n_tile {
+        let Ok(n_type_raw) = rd.read_i8() else {
+            truncated = true;
+            break;
+        };
+        if n_type_raw < 0 {
+            truncated = true;
+            break;
+        }
+        let n_type = n_type_raw as usize;
+        let mut rules = Vec::with_capacity(n_type);
+        let mut rule_err = false;
+        for _ in 0..n_type {
+            let Ok(mask) = rd.read_i32() else {
+                rule_err = true;
+                break;
+            };
+            let Ok(n_idx_raw) = rd.read_i8() else {
+                rule_err = true;
+                break;
+            };
+            if n_idx_raw < 0 {
+                rule_err = true;
+                break;
+            }
+            let Ok(indices) = rd.read_bytes(n_idx_raw as usize) else {
+                rule_err = true;
+                break;
+            };
+            rules.push((mask, indices.to_vec()));
+        }
+        if !rules.is_empty() || !rule_err {
+            sets.push(rules);
+        }
+        if rule_err {
+            truncated = true;
+            break;
+        }
+    }
+    if truncated {
+        eprintln!(
+            "[TILE_SET] partial parse preserved {}/{} sets (pos={} rem={})",
+            sets.len(),
+            n_tile,
+            rd.pos(),
+            rd.remaining()
+        );
+    }
+    if !sets.is_empty() {
+        if let Ok(mut w) = world.tile_sets.write() {
+            w.sets = sets;
+        }
     }
     Ok(())
 }
@@ -192,4 +239,33 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
         }
     }
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::shared::MapGrid;
+    use std::path::Path;
+
+    #[test]
+    fn parse_tile_set_preserves_completed_sets_on_trailing_eof() {
+        let world = SharedWorld::load(Path::new("."));
+        // Header claims 37 tilesets (like Super 2 `0x25`), but payload only serializes 5 complete sets.
+        let mut buf: Vec<u8> = vec![37];
+        for _ in 0..5 {
+            buf.push(2); // 2 rules
+            buf.extend_from_slice(&2i32.to_be_bytes()); // T_TOP = 2
+            buf.push(3);
+            buf.extend_from_slice(&[7, 10, 16]);
+            buf.extend_from_slice(&4096i32.to_be_bytes()); // T_SOLIDGROUND = 4096
+            buf.push(2);
+            buf.extend_from_slice(&[18, 3]);
+        }
+        let mut rd = Reader::new(&buf);
+        parse_tile_set(&mut rd, &world).expect("truncated cmd -82 must still succeed");
+
+        let grid = MapGrid { tmw: 4, tmh: 1, maps: vec![0, 16, 18, 7] };
+        let types = world.build_tile_types(5, &grid);
+        assert_eq!(types, vec![0, 2, 4096, 2], "tile_id=5 must retain T_TOP & T_SOLIDGROUND");
+    }
 }

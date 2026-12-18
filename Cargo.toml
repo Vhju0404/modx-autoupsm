@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "swarm-rs",
+    "qltk-rs",
+    "viewer-rs",
+]
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"

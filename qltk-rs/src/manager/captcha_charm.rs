@@ -1,0 +1,319 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use crate::captcha::{self, CheckResult};
+use crate::hub::CaptchaPayload;
+use crate::model::{now_unix_ms, Account};
+use super::Manager;
+
+const CAPTCHA_MIN_GAP_SAME_IMG: Duration = Duration::from_millis(3500);
+const CAPTCHA_MIN_GAP_NEW_IMG: Duration = Duration::from_millis(350);
+
+#[derive(Default)]
+pub struct CaptchaGateState {
+    pub in_flight: HashSet<String>,
+    pub pending: HashMap<String, CaptchaPayload>,
+    pub last_at: HashMap<String, Instant>,
+    pub last_req_id: HashMap<String, String>,
+    pub last_img_hash: HashMap<String, String>,
+    pub last_warn: HashMap<String, Instant>,
+}
+
+fn short_img_hash(b64: &str) -> String {
+    let h = Sha256::digest(b64.as_bytes());
+    h[..8].iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+impl Manager {
+    pub fn handle_captcha_request(self: &Arc<Self>, account_id: &str, req: CaptchaPayload) {
+        let cfg = self.store.get_settings();
+        if !cfg.captcha_auto_solve {
+            return;
+        }
+        let eff_url = captcha::effective_url(&cfg.captcha_url);
+        let api_key = cfg.captcha_api_key.trim().to_string();
+
+        if api_key.is_empty() && eff_url == captcha::DEFAULT_API_URL {
+            let should_warn = {
+                let mut g = self.captcha_gate.lock().unwrap();
+                let ok = g
+                    .last_warn
+                    .get(account_id)
+                    .map(|t| t.elapsed() >= Duration::from_secs(15))
+                    .unwrap_or(true);
+                if ok {
+                    g.last_warn.insert(account_id.to_string(), Instant::now());
+                }
+                ok
+            };
+            if should_warn {
+                self.add_log("WARN", account_id, "Chưa nhập API Key Captcha (Cài đặt -> Captcha)");
+            }
+            let _ = self.hub.send_to(
+                account_id,
+                "captcha_answer",
+                Some(serde_json::json!({
+                    "request_id": req.request_id,
+                    "error": "Chưa nhập API Key Captcha"
+                })),
+            );
+            return;
+        }
+
+        let wait_before = {
+            let mut g = self.captcha_gate.lock().unwrap();
+            if !req.request_id.is_empty()
+                && g.last_req_id.get(account_id).map(|s| s.as_str()) == Some(req.request_id.as_str())
+            {
+                return;
+            }
+            if g.in_flight.contains(account_id) {
+                // Latest-wins slot: replace older pending image
+                g.pending.insert(account_id.to_string(), req);
+                return;
+            }
+            let img_hash = short_img_hash(&req.image_b64);
+            let mut wait = Duration::ZERO;
+            if let Some(prev_at) = g.last_at.get(account_id) {
+                let elapsed = prev_at.elapsed();
+                let same = g.last_img_hash.get(account_id).map(|h| h == &img_hash).unwrap_or(false);
+                if same && elapsed < CAPTCHA_MIN_GAP_SAME_IMG {
+                    return;
+                }
+                if !same && elapsed < CAPTCHA_MIN_GAP_NEW_IMG {
+                    wait = CAPTCHA_MIN_GAP_NEW_IMG - elapsed;
+                }
+            }
+            g.in_flight.insert(account_id.to_string());
+            g.last_at.insert(account_id.to_string(), Instant::now());
+            g.last_req_id.insert(account_id.to_string(), req.request_id.clone());
+            g.last_img_hash.insert(account_id.to_string(), img_hash);
+            wait
+        };
+
+        let mgr = self.clone();
+        let aid = account_id.to_string();
+        tokio::spawn(async move {
+            if !wait_before.is_zero() {
+                tokio::time::sleep(wait_before).await;
+            }
+            mgr.run_captcha_worker(aid, req).await;
+        });
+    }
+
+    async fn run_captcha_worker(self: Arc<Self>, account_id: String, mut cur: CaptchaPayload) {
+        loop {
+            let cfg = self.store.get_settings();
+            let raw_url = cfg.captcha_url.clone();
+            let api_key = cfg.captcha_api_key.clone();
+            let img = cur.image_b64.clone();
+            let req_id = cur.request_id.clone();
+
+            let res = tokio::task::spawn_blocking(move || captcha::solve_base64(&raw_url, &api_key, &img))
+                .await
+                .unwrap_or_else(|_| Err(("worker lỗi nội bộ".into(), 0)));
+
+            let next_pending = {
+                let mut g = self.captcha_gate.lock().unwrap();
+                if let Some(p) = g.pending.remove(&account_id) {
+                    g.last_at.insert(account_id.clone(), Instant::now());
+                    g.last_req_id.insert(account_id.clone(), p.request_id.clone());
+                    g.last_img_hash.insert(account_id.clone(), short_img_hash(&p.image_b64));
+                    Some(p)
+                } else {
+                    g.in_flight.remove(&account_id);
+                    None
+                }
+            };
+
+            match res {
+                Ok((ans, ms)) => {
+                    if next_pending.is_none() {
+                        let _ = self.hub.send_to(
+                            &account_id,
+                            "captcha_answer",
+                            Some(serde_json::json!({ "request_id": req_id, "answer": ans })),
+                        );
+                        self.add_log("INFO", &account_id, &format!("Giải Captcha OK: {} ({}ms)", ans, ms));
+                    }
+                }
+                Err((err_msg, ms)) => {
+                    let _ = self.hub.send_to(
+                        &account_id,
+                        "captcha_answer",
+                        Some(serde_json::json!({ "request_id": req_id, "error": err_msg })),
+                    );
+                    self.add_log("WARN", &account_id, &format!("Giải Captcha lỗi ({}ms): {}", ms, err_msg));
+                }
+            }
+
+            if let Some(p) = next_pending {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                cur = p;
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub async fn check_captcha_key(&self, raw_url: String, api_key: String) -> CheckResult {
+        tokio::task::spawn_blocking(move || captcha::check_key(&raw_url, &api_key))
+            .await
+            .unwrap_or_else(|_| CheckResult {
+                status: "error".into(),
+                message: "Kiểm tra Captcha bị ngắt".into(),
+                ..Default::default()
+            })
+    }
+
+    // --- Charm & Skill-Learn Persistence ---
+    pub fn send_charm_sync_on_hello(&self, acc: &Account) {
+        if acc.charm_expiries.is_empty() {
+            return;
+        }
+        let cutoff = now_unix_ms() + 30_000;
+        let active: HashMap<String, i64> = acc
+            .charm_expiries
+            .iter()
+            .filter(|(_, &exp)| exp > cutoff)
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        if !active.is_empty() {
+            let _ = self.hub.send_to(&acc.id, "charm_sync", Some(serde_json::json!({ "expiries": active })));
+        }
+    }
+
+    pub fn persist_charm_expiries_if_changed(&self, account_id: &str, incoming: &HashMap<String, i64>) {
+        if incoming.is_empty() {
+            return;
+        }
+        let cutoff = now_unix_ms() + 30_000;
+        let clean: HashMap<String, i64> = incoming
+            .iter()
+            .filter(|(_, &exp)| exp > cutoff)
+            .map(|(k, &v)| (k.clone(), v))
+            .collect();
+        let _ = self.store.mutate_accounts(|accs| {
+            for a in accs.iter_mut() {
+                if a.id == account_id {
+                    let mut changed = a.charm_expiries.len() != clean.len();
+                    if !changed {
+                        for (k, &v) in &clean {
+                            match a.charm_expiries.get(k) {
+                                Some(&old) if (old - v).abs() < 90_000 => {}
+                                _ => { changed = true; break; }
+                            }
+                        }
+                    }
+                    if changed {
+                        a.charm_expiries = clean.clone();
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            false
+        });
+    }
+
+    pub fn send_skill_learn_sync_on_hello(&self, acc: &Account) {
+        if acc.skill_learn_ready_at <= 0 {
+            return;
+        }
+        let _ = self.hub.send_to(
+            &acc.id,
+            "skill_learn_sync",
+            Some(serde_json::json!({
+                "ready_at": acc.skill_learn_ready_at,
+                "label": acc.skill_learn_label,
+                "master_map": acc.skill_learn_master_map,
+                "master_npc": acc.skill_learn_master_npc,
+            })),
+        );
+    }
+
+    pub fn persist_skill_learn_if_changed(
+        &self,
+        account_id: &str,
+        ready_at: i64,
+        label: &str,
+        master_map: i32,
+        master_npc: i32,
+    ) {
+        // Guard against invalid (0,0) master pairs (GEMINI.md Rule #7.2)
+        let valid_pair = matches!((master_map, master_npc), (5, 13) | (13, 14) | (20, 15));
+        let (clean_ready, clean_label, clean_map, clean_npc) = if ready_at > 0 && valid_pair {
+            (ready_at, label.to_string(), master_map, master_npc)
+        } else {
+            (0, String::new(), 0, 0)
+        };
+        let _ = self.store.mutate_accounts(|accs| {
+            for a in accs.iter_mut() {
+                if a.id == account_id {
+                    let changed = if clean_ready <= 0 {
+                        a.skill_learn_ready_at > 0 || !a.skill_learn_label.is_empty()
+                    } else {
+                        (a.skill_learn_ready_at - clean_ready).abs() >= 30_000
+                            || a.skill_learn_label != clean_label
+                            || a.skill_learn_master_map != clean_map
+                    };
+                    if changed {
+                        a.skill_learn_ready_at = clean_ready;
+                        a.skill_learn_label = clean_label.clone();
+                        a.skill_learn_master_map = clean_map;
+                        a.skill_learn_master_npc = clean_npc;
+                        return true;
+                    }
+                    return false;
+                }
+            }
+            false
+        });
+    }
+
+    // --- Guest User Auto-Registration (-101) ---
+    pub fn try_commit_pending_reg_on_hello(&self, account_id: &str, username: &str) {
+        let u = username.trim();
+        if !u.to_ascii_lowercase().starts_with("user") {
+            return;
+        }
+        let Some(acc) = self.store.get_account_by_id(account_id) else { return };
+        if !acc.pending_reg {
+            return;
+        }
+        if let Ok((Some(updated), _)) = self.store.commit_registered_user(account_id, u) {
+            let _ = self.hub.send_to(
+                account_id,
+                "user_registered_ack",
+                Some(serde_json::json!({ "username": updated.username })),
+            );
+            self.add_log("INFO", &updated.username, "Đã nhận & lưu acc User (-101)");
+            self.notify_ui();
+        }
+    }
+
+    pub fn handle_user_registered_event(&self, account_id: &str, real_user: &str) {
+        let clean = real_user.trim();
+        if clean.is_empty() {
+            return;
+        }
+        if let Ok((Some(updated), changed)) = self.store.commit_registered_user(account_id, clean) {
+            let _ = self.hub.send_to(
+                account_id,
+                "user_registered_ack",
+                Some(serde_json::json!({ "username": updated.username })),
+            );
+            if changed {
+                let sv_name = self.store.get_server_by_id(&updated.server_id).map(|s| s.name).unwrap_or_default();
+                let cfg = self.store.get_settings();
+                let title = self.build_window_title(&updated, &sv_name, cfg.privacy_mode);
+                self.viewers.set_title(account_id, &title);
+                self.add_log("INFO", &updated.username, &format!("[AUTO-REG] Đã tạo acc User: {}", updated.username));
+                self.notify_ui();
+            }
+        }
+    }
+}

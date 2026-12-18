@@ -83,6 +83,7 @@ pub fn handle_not_map(
                 let grid = Arc::new(MapGrid { tmw, tmh, maps });
                 st.map_id = mid;
                 st.tile_id = st.pending_tile_id;
+                st.bg_id = st.pending_bg_id;
                 st.zone_id = st.pending_zone_id;
                 st.map_name = st.pending_map_name.clone();
                 st.tile_types = world.build_tile_types(st.tile_id, &grid);

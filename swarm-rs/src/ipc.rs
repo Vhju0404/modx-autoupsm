@@ -292,8 +292,16 @@ impl HubBridge {
         }
     }
 
-    fn current_username(&self) -> String {
+    pub fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    pub fn current_username(&self) -> String {
         self.username.read().map(|u| u.clone()).unwrap_or_default()
+    }
+
+    pub fn send_raw(&self, line: String) {
+        let _ = self.out_tx.try_send(line);
     }
 
     pub fn send_event(&self, kind: &str, message: &str) {
@@ -496,7 +504,7 @@ fn collect_loot(slots: &[Option<crate::state::ItemSlot>], loc: &'static str, wor
     }
 }
 
-fn base64_encode(input: &[u8]) -> String {
+pub fn base64_encode(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
     for chunk in input.chunks(3) {

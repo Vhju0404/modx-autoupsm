@@ -8,6 +8,7 @@ mod session;
 mod session_conn;
 mod state;
 mod text;
+mod viewer_wire;
 mod world;
 
 use std::env;
@@ -41,6 +42,22 @@ fn resolve_assets_dir() -> PathBuf {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let tname = thread.name().unwrap_or("unnamed");
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".into());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            *s
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.as_str()
+        } else {
+            "non-string panic payload"
+        };
+        eprintln!("[PANIC] pid={} thread={} at {}: {}", std::process::id(), tname, loc, msg);
+    }));
     let args: Vec<String> = env::args().collect();
     let mut mode = "help".to_string();
     let mut accounts_path = PathBuf::new();

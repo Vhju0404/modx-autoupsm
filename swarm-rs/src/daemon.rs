@@ -152,7 +152,28 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 if let Some(prev) = active.lock().await.remove(&account_id) {
                     let _ = prev.send(());
                 }
-                let base_proxy = ProxyConfig::parse(&proxy).unwrap_or_else(|_| ProxyConfig::direct());
+                let base_proxy = if proxy.trim().is_empty() || proxy.trim().eq_ignore_ascii_case("home") || proxy.trim().eq_ignore_ascii_case("direct") {
+                    ProxyConfig::direct()
+                } else {
+                    match ProxyConfig::parse(&proxy) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            let reason = format!("proxy error: {}", e);
+                            eprintln!("[daemon] {} fail-closed: {}", account_id, reason);
+                            emit_stdout(
+                                &stdout,
+                                &DaemonEvent {
+                                    ev: "stopped",
+                                    pid: None,
+                                    account_id: Some(&account_id),
+                                    reason: Some(&reason),
+                                },
+                            )
+                            .await;
+                            continue;
+                        }
+                    }
+                };
                 let ep_id = if server_id.trim().is_empty() { host.clone() } else { server_id };
                 let cfg = SessionConfig {
                     account_id: account_id.clone(),

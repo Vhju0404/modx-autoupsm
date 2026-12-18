@@ -73,7 +73,14 @@ fn dispatch_inner(
                 maybe_send_client_ok(st, replies);
             }
         }
-        -82 => parse_tile_set(&mut rd, world)?,
+        -82 => {
+            parse_tile_set(&mut rd, world)?;
+            if st.tile_id > 0 {
+                if let Some(grid) = st.map_grid.as_ref() {
+                    st.tile_types = world.build_tile_types(st.tile_id, grid);
+                }
+            }
+        }
         0 => {
             let n = rd.read_u8()? as usize;
             st.choose_chars.clear();

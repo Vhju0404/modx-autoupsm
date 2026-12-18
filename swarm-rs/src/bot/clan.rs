@@ -26,6 +26,8 @@ pub struct ClanCoordinator {
     leader_last_accept_ms: i64,
     leader_accepted_until_ms: HashMap<i32, i64>,
     leader_logged_msg_ids: HashSet<i32>,
+    leader_wait_since_ms: i64,
+    leader_last_resync_ms: i64,
 
     clone_last_ready_ms: i64,
     clone_req_sent: bool,
@@ -58,12 +60,14 @@ impl ClanCoordinator {
         self.leader_info_sent = false;
         self.leader_last_info_ms = 0;
         self.leader_err_sent = false;
+        self.leader_wait_since_ms = 0;
     }
 
     pub fn release_auto_leader(&mut self) {
         self.is_clan_leader = false;
         self.leader_accept_all = false;
         self.leader_allowed_chars.clear();
+        self.leader_wait_since_ms = 0;
     }
 
     pub fn is_clone_pipeline_active(&self) -> bool {
@@ -89,6 +93,7 @@ impl ClanCoordinator {
         self.leader_info_sent = false;
         self.leader_last_info_ms = 0;
         self.leader_err_sent = false;
+        self.leader_wait_since_ms = 0;
         self.clone_last_ready_ms = 0;
         self.clone_last_search_ms = 0;
         self.clone_last_req_ms = 0;
@@ -257,6 +262,7 @@ impl ClanCoordinator {
                 }
                 self.leader_accepted_until_ms.insert(req.id, now_ms + 15_000);
                 self.leader_last_accept_ms = now_ms;
+                self.leader_wait_since_ms = 0;
                 out.push(tx::join_clan(req.id, 0)); // cmd=-49, action=0 ACCEPT
                 events.push(BotEvent::Custom(
                     "clan_leader_accepted".into(),
@@ -273,6 +279,34 @@ impl ClanCoordinator {
                     st.clan_name, st.clan_curr_member, st.clan_max_member, req.player_name
                 );
             }
+        }
+
+        // TeaMobi occasionally drops live `-51` join-request broadcasts while the leader changes maps/zones,
+        // while subsequent clone retries are silently deduplicated server-side. If pending allowed clones wait
+        // >= 45s with zero matching request in `st.clan_join_requests`, reconnect once (60s cooldown) so fresh
+        // `-53` delivers the server's authoritative pending request queue immediately.
+        let waiting_for_missing_req = !self.leader_allowed_chars.is_empty()
+            && (st.clan_max_member <= 0 || st.clan_curr_member < st.clan_max_member)
+            && !st
+                .clan_join_requests
+                .iter()
+                .any(|r| self.is_char_allowed(&r.player_name));
+        if waiting_for_missing_req {
+            if self.leader_wait_since_ms == 0 {
+                self.leader_wait_since_ms = now_ms;
+            } else if now_ms - self.leader_wait_since_ms >= 45_000
+                && (self.leader_last_resync_ms == 0 || now_ms - self.leader_last_resync_ms >= 60_000)
+            {
+                self.leader_last_resync_ms = now_ms;
+                self.leader_wait_since_ms = 0;
+                events.push(BotEvent::StuckRestart(format!(
+                    "Chủ bang [{}] đồng bộ lại danh sách đơn xin vào bang (-53) sau 45s chờ",
+                    st.clan_name
+                )));
+                return format!("Chủ bang [{}]: đồng bộ lại đơn xin vào bang...", st.clan_name);
+            }
+        } else {
+            self.leader_wait_since_ms = 0;
         }
 
         let scope = if self.leader_accept_all {
@@ -535,5 +569,47 @@ mod tests {
         cc.apply_pipeline_sync(0, "", "");
         assert!(!cc.is_clone_pipeline_active());
         assert!(cc.is_clone_pipeline_done(&SessionState::default()));
+    }
+
+    #[test]
+    fn leader_triggers_resync_after_45s_waiting_for_dropped_clan_msg() {
+        let mut cc = ClanCoordinator::default();
+        cc.configure("clan_leader", 0, "", "");
+        cc.apply_leader_config(false, vec!["spnhxe5".into()], true);
+
+        let mut st = SessionState::default();
+        st.char_name = "fztcjp15".into();
+        st.clan_info_received = true;
+        st.clan_id = 1769070;
+        st.clan_name = "fztcjp15".into();
+        st.clan_curr_member = 4;
+        st.clan_max_member = 10;
+        st.clan_role = 0;
+        // Stale prior requests only (spnhxe5 live -51 was dropped)
+        st.clan_join_requests.push(ClanJoinRequest {
+            id: 1,
+            player_id: 10,
+            player_name: "egurr4g (323k)".into(),
+        });
+
+        let mut out = Vec::new();
+        let mut evs = Vec::new();
+        let _ = cc.tick_leader(&mut st, 10_000, &mut out, &mut evs);
+        assert!(!evs.iter().any(|e| matches!(e, BotEvent::StuckRestart(_))));
+
+        evs.clear();
+        let _ = cc.tick_leader(&mut st, 54_999, &mut out, &mut evs);
+        assert!(!evs.iter().any(|e| matches!(e, BotEvent::StuckRestart(_))));
+
+        evs.clear();
+        let _ = cc.tick_leader(&mut st, 55_001, &mut out, &mut evs);
+        assert!(evs.iter().any(|e| matches!(e, BotEvent::StuckRestart(_))));
+
+        // Cooldown prevents resync spam within 60s
+        cc.on_reconnect();
+        evs.clear();
+        let _ = cc.tick_leader(&mut st, 60_000, &mut out, &mut evs);
+        let _ = cc.tick_leader(&mut st, 110_000, &mut out, &mut evs);
+        assert!(!evs.iter().any(|e| matches!(e, BotEvent::StuckRestart(_))));
     }
 }

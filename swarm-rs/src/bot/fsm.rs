@@ -422,6 +422,7 @@ impl BotFsm {
         if !self.skill_learn.should_reserve_potential(st, &self.profile, world, now_ms) {
             self.tick_smart_potential(st, now_ms, &mut out);
         }
+        self.quest.lock_pay_pay_armor_if_staging(st, self.nav.target_map, self.nav.is_busy(), self.survival.boss_power_gate);
         if self.profile.auto_equip_gear || self.profile.auto_use_punch_book || self.profile.auto_use_blast_book {
             tick_auto_equip(
                 st, world, self.profile.auto_equip_gear, self.quest.hold_armor_off_for_pay_pay,
@@ -466,6 +467,9 @@ impl BotFsm {
         self.combat.abort_timed_out_sell_travel(st, &mut self.nav, now_ms);
         if self.nav.is_busy() {
             let dst = self.nav.target_map.unwrap_or(st.map_id);
+            if let Some(msg) = self.quest.try_unequip_armor_before_nav_to_47(st, world, dst, now_ms, &mut out) {
+                self.set_state("QUEST", &msg); return (out, events);
+            }
             let stuck_sec = self.nav.get_stuck_travel_sec(st.map_id, now_ms);
             let lim = self.profile.no_exp_restart_sec.max(75);
             if !st.is_training_map() && st.captcha.is_none() && self.profile.no_exp_restart_sec > 30
