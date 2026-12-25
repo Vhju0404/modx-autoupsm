@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use crate::proto::codec::{Packet, Reader};
 use crate::proto::rx_map::{
-    handle_map_info, handle_mob_change_drop, handle_mob_die, handle_my_pick_item, handle_player_drop,
-    parse_load_point, parse_other_char, read_item_array, recount_potions,
+    handle_map_info, handle_mob_change_drop, handle_mob_die, handle_mob_hp_or_miss,
+    handle_my_pick_item, handle_player_drop, parse_load_point, parse_other_char, read_item_array,
+    recount_potions,
 };
 use crate::proto::rx_shop::{parse_clan_emblems, parse_shop};
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
@@ -57,7 +58,7 @@ fn dispatch_inner(
         -28 => handle_not_map(&mut rd, st, world, now_ms, replies)?,
         -30 => handle_sub_command(&mut rd, st, world, replies)?,
         -87 => {
-            let vc_data = rd.read_i8()?;
+            let vc_data = crate::proto::rx_visual::handle_update_data_visual(&mut rd, world)?;
             if let Ok(mut m) = world.meta.write() {
                 m.vs_data = vc_data;
                 m.has_data = true;
@@ -65,6 +66,8 @@ fn dispatch_inner(
             st.pending_data = false;
             maybe_send_client_ok(st, replies);
         }
+        11 => { let _ = crate::proto::rx_visual::handle_mob_template_visual(&mut rd, world); }
+        -67 => { let _ = crate::proto::rx_visual::handle_icon_visual(&mut rd, world); }
         12 => {
             let sub = rd.read_i8()?;
             if sub == 0 {
@@ -119,12 +122,15 @@ fn dispatch_inner(
                 st.pending_info_queue.push(text);
             }
         }
-        -24 => handle_map_info(&mut rd, &pkt.data, st, world, now_ms, replies)?,
+        -24 => {
+            st.transport_pending = false;
+            handle_map_info(&mut rd, &pkt.data, st, world, now_ms, replies)?;
+        }
         -42 => parse_load_point(&mut rd, st)?,
         -37 => {
             let act = rd.read_i8()?;
             if act == 0 {
-                let _head = rd.read_i16()?;
+                st.head = rd.read_i16()?;
                 st.body = read_item_array(&mut rd)?;
             }
         }
@@ -162,19 +168,16 @@ fn dispatch_inner(
                 st.magic_tree.curr_peas = rd.read_i16()?;
                 st.magic_tree.max_peas = rd.read_i16()?;
                 st.magic_tree.is_update = false;
-                if rd.read_utf().is_ok() && rd.read_i32().is_ok() {
-                    if let Ok(cnt) = rd.read_i8() {
-                        let mut pos_ok = true;
-                        for _ in 0..cnt.max(0) {
-                            if rd.read_i8().is_err() || rd.read_i8().is_err() {
-                                pos_ok = false;
-                                break;
+                st.magic_tree.seconds = 0;
+                if rd.read_utf().is_ok() {
+                    if let Ok(secs) = rd.read_i32() {
+                        st.magic_tree.seconds = secs;
+                        if let Ok(cnt) = rd.read_i8() {
+                            let mut pos_ok = true;
+                            for _ in 0..cnt.max(0) {
+                                if rd.read_i8().is_err() || rd.read_i8().is_err() { pos_ok = false; break; }
                             }
-                        }
-                        if pos_ok {
-                            if let Ok(upd) = rd.read_bool() {
-                                st.magic_tree.is_update = upd;
-                            }
+                            if pos_ok { if let Ok(upd) = rd.read_bool() { st.magic_tree.is_update = upd; } }
                         }
                     }
                 }
@@ -234,6 +237,13 @@ fn dispatch_inner(
                 st.tdlt_item_time_sec = secs.max(0);
                 st.tdlt_item_time_at_ms = now_ms;
             }
+        }
+        -105 => {
+            let max_time = rd.read_i16().unwrap_or(0);
+            let _t_type = rd.read_i8().unwrap_or(0);
+            st.transport_pending = true;
+            st.transport_max_time = max_time;
+            st.transport_sent_ms = 0;
         }
         -103 => {
             let act = rd.read_i8()?;
@@ -318,6 +328,9 @@ fn dispatch_inner(
         38 => {
             let npc_id = rd.read_i16()?;
             let text = rd.read_utf()?;
+            if (npc_id == 23 || matches!(st.map_id, 51 | 52)) && !text.trim().is_empty() && st.pending_npc_texts.len() < 32 {
+                st.pending_npc_texts.push(text.clone());
+            }
             st.popup_text = Some((npc_id, text));
         }
         32 => {
@@ -327,6 +340,9 @@ fn dispatch_inner(
             let mut opts = Vec::with_capacity(n);
             for _ in 0..n {
                 opts.push(rd.read_utf()?);
+            }
+            if (npc_id == 23 || matches!(st.map_id, 51 | 52)) && !chat.trim().is_empty() && st.pending_npc_texts.len() < 32 {
+                st.pending_npc_texts.push(chat.clone());
             }
             st.menu = Some(MenuState {
                 npc_id,
@@ -383,13 +399,12 @@ fn dispatch_inner(
         -85 => {
             let sub = rd.read_i8()?;
             if sub == 0 {
-                let len = rd.read_u16()? as usize;
-                let png = rd.read_bytes(len)?.to_vec();
-                let challenge = rd.read_utf().unwrap_or_default();
+                let len = rd.read_u16()? as usize; let png = rd.read_bytes(len)?.to_vec();
                 st.captcha_seq = st.captcha_seq.wrapping_add(1).max(1);
-                st.captcha = Some(CaptchaState { png_bytes: png, challenge, seq: st.captcha_seq });
-            } else if sub == 2 {
-                st.captcha = None;
+                st.captcha = Some(CaptchaState { png_bytes: png, challenge: rd.read_utf().unwrap_or_default(), seq: st.captcha_seq });
+                st.captcha_verdict = None; st.captcha_answer_started_seq = 0; st.captcha_answer_sent_seq = 0;
+            } else if sub == 1 || sub == 2 {
+                if st.captcha.is_some() { st.captcha_verdict = Some((sub, now_ms)); } if sub == 2 { st.captcha = None; }
             }
         }
         -113 => {
@@ -408,7 +423,10 @@ fn dispatch_inner(
         122 => {
             let secs = rd.read_i16().unwrap_or(0);
             if secs > 0 {
-                st.pending_info_queue.push(format!("Xin chờ {} giây", secs));
+                // TeaMobi `LoginScr.timeLogin`: keep TCP socket OPEN and resend `tx::login` after `secs + 1.2s`
+                // (mirrors `SessionGuard.cs:232` `timeLogin + 1` so clock skew never fires early).
+                st.login_retry_after_ms = now_ms + (secs as i64) * 1000 + 1200;
+                st.last_dialog = Some(format!("Xin chờ {}s", secs));
             }
         }
         -110 => {
@@ -527,29 +545,17 @@ fn dispatch_inner(
             }
             if delta > 0 && (kind == 0 || kind == 2 || st.power >= 40_000_000_000) {
                 st.last_exp_ms = now_ms;
-                st.last_hit_confirm_ms = now_ms;
                 st.last_power_seen = st.power;
-            }
-        }
-        -9 => {
-            let idx = rd.read_u8()? as usize;
-            let hp = rd.read_i64()?;
-            if let Some(m) = st.mobs.get_mut(idx) {
-                if hp < m.hp {
+                // Only use EXP as ACK for non-target AoE; single/multi-target uses exact -9/45/-12/74 ACK (avoids clan-share false ACK).
+                if st.last_attack_mob_ids.is_empty()
+                    && st.last_attack_sent_ms > 0
+                    && now_ms - st.last_attack_sent_ms <= 800
+                {
                     st.last_hit_confirm_ms = now_ms;
                 }
-                m.hp = hp;
-                if hp <= 0 {
-                    m.is_die = true;
-                    m.status = 0;
-                }
             }
         }
-        45 => {
-            let idx = rd.read_u8()? as usize;
-            let hp = rd.read_i64()?;
-            if let Some(m) = st.mobs.get_mut(idx) { m.hp = hp; }
-        }
+        -9 | 45 => handle_mob_hp_or_miss(pkt.cmd, &mut rd, st, now_ms)?,
         -12 => handle_mob_die(&mut rd, st, now_ms)?,
         74 => handle_mob_change_drop(&mut rd, st, now_ms)?,
         -14 => handle_player_drop(&mut rd, st)?,
@@ -630,7 +636,7 @@ fn dispatch_inner(
         -5 => {
             let cid = rd.read_i32()?;
             let clan_id = rd.read_i32()?;
-            if let Ok(oc) = parse_other_char(cid, clan_id, &mut rd) {
+            if let Ok(oc) = parse_other_char(cid, clan_id, &mut rd, &mut st.other_parts) {
                 st.other_flags.insert(cid, oc.c_flag);
                 if let Some(ex) = st.others.iter_mut().find(|c| c.char_id == cid) {
                     *ex = oc;
@@ -642,6 +648,7 @@ fn dispatch_inner(
         -6 => {
             let cid = rd.read_i32()?;
             st.others.retain(|c| c.char_id != cid);
+            st.other_parts.remove(&cid);
         }
         -7 => {
             let cid = rd.read_i32()?;
@@ -653,32 +660,21 @@ fn dispatch_inner(
             }
         }
         56 => {
-            let cid = rd.read_i32()?;
-            let hp = rd.read_i64()?;
+            let (cid, hp) = (rd.read_i32()?, rd.read_i64()?);
             if cid == st.char_id {
                 st.hp = hp;
-                if hp > 0 {
-                    st.is_die = false;
-                }
+                if hp > 0 { st.is_die = false; }
             } else if let Some(c) = st.others.iter_mut().find(|c| c.char_id == cid) {
                 c.hp = hp;
-                if hp <= 0 {
-                    c.is_die = true;
-                }
+                if hp <= 0 { c.is_die = true; }
             }
         }
-        -17 => {
-            st.is_die = true;
-            st.hp = 0;
-        }
+        -17 => { st.is_die = true; st.hp = 0; }
         -16 => st.is_die = false,
         -69 => st.max_stamina = rd.read_i16()?,
         -68 => st.stamina = rd.read_i16()?,
-        6 => {
-            st.xu = rd.read_i64()?;
-            st.luong = rd.read_i32()?;
-            st.luong_khoa = rd.read_i32()?;
-        }
+        -76 => { let _ = crate::bot::achievement::parse_achievement_packet(&mut rd, st); }
+        6 => { st.xu = rd.read_i64()?; st.luong = rd.read_i32()?; st.luong_khoa = rd.read_i32()?; }
         _ => {}
     }
     Ok(())

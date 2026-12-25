@@ -66,6 +66,7 @@ pub struct ShopGearEngine {
     attempted_buy_tpls: HashSet<i16>,
     attempted_buy_slots: HashSet<i8>,
     slot_retry_fails: HashMap<i8, u8>,
+    wait_gold_min_xu: i64,
 }
 
 pub fn build_profile_key(prof: &FarmProfile) -> String {
@@ -338,6 +339,29 @@ impl ShopGearEngine {
                 }
                 return None;
             }
+            if !rescue {
+                if self.wait_gold_min_xu > 0 && spendable_xu < self.wait_gold_min_xu && !has_trash {
+                    return None;
+                }
+                match crate::bot::shop_gear_cache::advise_shop_trip(
+                    st, prof, world, hold_armor_off, spendable_xu, has_trash,
+                ) {
+                    crate::bot::shop_gear_cache::ShopTripAdvice::AlreadyEquipped => {
+                        if next_m > self.highest_checked_milestone {
+                            self.highest_checked_milestone = next_m;
+                        }
+                        self.wait_gold_min_xu = 0;
+                        return None;
+                    }
+                    crate::bot::shop_gear_cache::ShopTripAdvice::InsufficientGold(need_coin) => {
+                        self.wait_gold_min_xu = need_coin as i64;
+                        return None;
+                    }
+                    crate::bot::shop_gear_cache::ShopTripAdvice::Visit => {
+                        self.wait_gold_min_xu = 0;
+                    }
+                }
+            }
             self.active_session = true;
             self.survival_rescue_mode = rescue;
             self.active_milestone = next_m;
@@ -485,6 +509,7 @@ impl ShopGearEngine {
             self.finish_close(st, false);
             return None;
         }
+        crate::bot::shop_gear_cache::record_shop_candidates(st.gender, &shop_list);
 
         // Xác nhận món vừa bấm đã thực sự trừ vàng hay bị server nuốt do nhịp mua nhanh (tự retry 1 lần!)
         if let Some((p_slot, p_tpl, p_name, p_coin)) = self.pending_buy.clone() {

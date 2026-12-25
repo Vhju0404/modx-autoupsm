@@ -3,6 +3,14 @@ name = "nro-swarm"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "nro_swarm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nro-swarm"
+path = "src/main.rs"
+
 [dependencies]
 # Pinned for rustc 1.77.2 (Windows Server 2012 R2 -> Win 11 pure msvcrt.dll, zero ProcessPrng)
 tokio = { version = "=1.38.1", features = ["rt-multi-thread", "net", "io-util", "io-std", "time", "sync", "macros", "signal"] }

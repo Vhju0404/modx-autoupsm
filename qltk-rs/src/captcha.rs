@@ -1,9 +1,92 @@
 use std::time::Instant;
+use base64::Engine as _;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use crate::winhttp::{http_request, parse_url, url_encode_component};
 
 pub const DEFAULT_API_URL: &str = "https://antibug.online/api/solve-text";
 const MAX_RESP_BYTES: usize = 64 * 1024;
+const MAX_FEEDBACK_IMAGE_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct SolveMeta {
+    pub answer: String,
+    pub sample_id: String,
+    pub latency_ms: i64,
+}
+
+pub fn is_valid_sample_id(raw: &str) -> bool {
+    let s = raw.trim();
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub fn sha256_base64_bytes(raw_b64: &str) -> String {
+    let mut s = raw_b64.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if s.starts_with("data:") {
+        if let Some(idx) = s.find(',') {
+            s = &s[idx + 1..];
+        }
+    }
+    let clean: String = s.chars().filter(|c| !c.is_whitespace()).collect();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(clean.as_bytes())
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(clean.as_bytes()));
+    match decoded {
+        Ok(bytes) if !bytes.is_empty() => {
+            let h = Sha256::digest(&bytes);
+            h.iter().map(|b| format!("{:02x}", b)).collect()
+        }
+        _ => String::new(),
+    }
+}
+
+pub fn feedback_url(raw_solve_url: &str) -> Option<String> {
+    let parsed = parse_url(&effective_url(raw_solve_url)).ok()?;
+    Some(format!("{}/api/feedback", parsed.origin))
+}
+
+pub fn send_feedback(
+    raw_solve_url: &str,
+    api_key: &str,
+    sample_id: &str,
+    ok: bool,
+    predicted: &str,
+    image_b64: &str,
+) -> Result<(), String> {
+    let sid = sample_id.trim().to_ascii_lowercase();
+    let key = api_key.trim();
+    if !is_valid_sample_id(&sid) || key.is_empty() {
+        return Ok(());
+    }
+    let url = feedback_url(raw_solve_url).ok_or_else(|| "URL phản hồi Captcha không hợp lệ".to_string())?;
+    let mut payload = serde_json::json!({
+        "sample_id": sid,
+        "ok": ok,
+    });
+    if !ok {
+        let pred = predicted.trim();
+        if !pred.is_empty() {
+            payload["predicted"] = serde_json::Value::String(pred.to_string());
+        }
+        let img = image_b64.trim();
+        if !img.is_empty() && img.len() <= (MAX_FEEDBACK_IMAGE_BYTES * 4 / 3) + 64 {
+            payload["image_base64"] = serde_json::Value::String(img.to_string());
+        }
+    }
+    let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
+    let hdrs = [
+        ("Content-Type", "application/json"),
+        ("X-API-Key", key),
+    ];
+    let resp = http_request("POST", &url, &hdrs, &body, 6_000, 4096)?;
+    if resp.status_code >= 400 {
+        return Err(format!("HTTP {}", resp.status_code));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct CheckResult {
@@ -75,6 +158,14 @@ pub fn parse_answer(raw: &str) -> (String, String) {
 }
 
 pub fn solve_base64(raw_url: &str, api_key: &str, png_base64: &str) -> Result<(String, i64), (String, i64)> {
+    solve_base64_with_meta(raw_url, api_key, png_base64).map(|m| (m.answer, m.latency_ms))
+}
+
+pub fn solve_base64_with_meta(
+    raw_url: &str,
+    api_key: &str,
+    png_base64: &str,
+) -> Result<SolveMeta, (String, i64)> {
     let target = effective_url(raw_url);
     if parse_url(&target).is_err() {
         return Err(("URL API Captcha không hợp lệ".into(), 0));
@@ -118,7 +209,20 @@ pub fn solve_base64(raw_url: &str, api_key: &str, png_base64: &str) -> Result<(S
         };
         return Err((msg, ms));
     }
-    Ok((ans, ms))
+    let mut sample_id = resp.sample_id.trim().to_ascii_lowercase();
+    if !is_valid_sample_id(&sample_id) && raw_body.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw_body) {
+            if let Some(sid) = val.get("sample_id").and_then(|v| v.as_str()) {
+                if is_valid_sample_id(sid) {
+                    sample_id = sid.trim().to_ascii_lowercase();
+                }
+            }
+        }
+    }
+    if !is_valid_sample_id(&sample_id) {
+        sample_id.clear();
+    }
+    Ok(SolveMeta { answer: ans, sample_id, latency_ms: ms })
 }
 
 pub fn check_key(raw_url: &str, api_key: &str) -> CheckResult {
@@ -352,5 +456,94 @@ fn as_bool(v: Option<&serde_json::Value>) -> bool {
         Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
         Some(serde_json::Value::String(s)) => matches!(s.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod feedback_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    #[test]
+    fn sample_id_sha256_and_feedback_url_helpers() {
+        let img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let sid = sha256_base64_bytes(img);
+        assert!(is_valid_sample_id(&sid));
+        assert!(!is_valid_sample_id("short"));
+        assert_eq!(
+            feedback_url("https://antibug.online/api/solve-text").as_deref(),
+            Some("https://antibug.online/api/feedback")
+        );
+        // Empty sample_id must silently no-op (never contact third-party hosts)
+        assert!(send_feedback("http://127.0.0.1:1/api/solve-text", "ab_k", "", true, "13579", img).is_ok());
+    }
+
+    #[test]
+    fn winhttp_roundtrip_reads_x_sample_id_and_posts_feedback() {
+        let img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let sid = sha256_base64_bytes(img);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let sid_srv = sid.clone();
+
+        let srv = std::thread::spawn(move || {
+            let mut captured_fb = String::new();
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = listener.accept() {
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    let mut want_total: Option<usize> = None;
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0 { break; }
+                        raw.extend_from_slice(&buf[..n]);
+                        if want_total.is_none() {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                let hdr_end = pos + 4;
+                                let hdrs = String::from_utf8_lossy(&raw[..hdr_end]).to_ascii_lowercase();
+                                let cl = hdrs.lines()
+                                    .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                                    .unwrap_or(0);
+                                want_total = Some(hdr_end + cl);
+                            }
+                        }
+                        if let Some(tot) = want_total {
+                            if raw.len() >= tot { break; }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&raw).to_string();
+                    if req.starts_with("POST /api/solve-text ") {
+                        let body = "true|13579";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nX-Sample-Id: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sid_srv, body.len(), body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    } else if req.starts_with("POST /api/feedback ") {
+                        captured_fb = req;
+                        let body = r#"{"ok":true,"recorded":true}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(), body
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                }
+            }
+            captured_fb
+        });
+
+        let url = format!("http://127.0.0.1:{}/api/solve-text", port);
+        let meta = solve_base64_with_meta(&url, "ab_test", img).expect("solve ok");
+        assert_eq!(meta.answer, "13579");
+        assert_eq!(meta.sample_id, sid);
+
+        send_feedback(&url, "ab_test", &meta.sample_id, false, &meta.answer, img).expect("feedback ok");
+        let fb_raw = srv.join().unwrap();
+        assert!(fb_raw.contains("X-API-Key: ab_test") || fb_raw.to_ascii_lowercase().contains("x-api-key: ab_test"));
+        assert!(fb_raw.contains(&sid));
+        assert!(fb_raw.contains("\"ok\":false"));
+        assert!(fb_raw.contains(img));
     }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::text::fold_vi;
@@ -34,6 +35,7 @@ pub struct FarmProfile {
     pub auto_harvest_pea: bool,
     pub auto_upgrade_punch_lv2: bool,
     pub auto_upgrade_pea_lv2: bool,
+    pub pea_upgrade_target_level: i32,
     pub auto_join_clan: bool,
     pub target_clan_name: String,
     pub max_clones_per_clan: i32,
@@ -74,6 +76,7 @@ pub struct FarmProfile {
     pub auto_flag_type: i32, // 0=Tắt, 1..7=Cờ màu, 8=Cờ Đen (+10% TNSM)
     pub profile_clan_mode: String, // "join_list" | "auto_create_gold_mule" | "auto_create_daily" | "auto_create_farm"
     pub auto_daily_quest: bool,
+    pub auto_claim_bo_mong_gems: bool,
     pub daily_level: i32, // 0=Dễ, 1=Khó, 2=Siêu khó
     pub daily_do_mob: bool,
     pub daily_do_gold: bool,
@@ -112,6 +115,14 @@ pub struct FarmProfile {
     #[serde(default, deserialize_with = "null_to_default")]
     pub drop_item_ids: Vec<i32>,
 
+    pub game_speed: f64,
+    pub char_speed: i32,
+    pub target_fps: i32,
+    pub black_screen_vps: bool,
+    pub show_mob_graphics: bool,
+    pub show_char_graphics: bool,
+    pub fast_attack_no_anim: bool,
+
     pub attack_skill_mode: String, // "auto_all" | "punch_only" | "melee_only" | "slots"
     #[serde(default, deserialize_with = "null_to_default")]
     pub attack_skill_slots: Vec<i32>,
@@ -129,6 +140,26 @@ pub struct FarmProfile {
     pub learn_skill_plan: Vec<SkillLearnRule>,
     pub tele_to_mob_tdlt: bool,
     pub freeze_mobs: bool,
+
+    // Integrated Win DT Stage 3/4 ĐHVT settings (NV #20.1 -> NV #20.2 -> NV #21)
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub dhvt_tournament_types: Vec<u8>,
+    pub dhvt_wait_mode: String, // "sleep" | "map52" | "farm"
+    pub dhvt_wake_before_min: u8,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub dhvt_support_skills: Vec<i8>,
+    pub dhvt_role: String, // "fighter" | "feeder"
+    pub dhvt_registered_slot: String,
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub dhvt_champion_days: HashMap<String, String>,
+
+    // Win DT Stage 2 (NV #20.0: 6M -> 15M SM) optional dedicated farm map & stats
+    pub stage2_use_stage1: bool,
+    pub stage2_farm_map_id: i32,
+    pub stage2_farm_zone_id: i32,
+    pub stage2_target_hp: i32,
+    pub stage2_target_ki: i32,
+    pub stage2_target_sd: i32,
 }
 
 impl Default for FarmProfile {
@@ -149,6 +180,7 @@ impl Default for FarmProfile {
             auto_harvest_pea: true,
             auto_upgrade_punch_lv2: false,
             auto_upgrade_pea_lv2: false,
+            pea_upgrade_target_level: 0,
             auto_join_clan: false,
             target_clan_name: String::new(),
             max_clones_per_clan: 3,
@@ -185,6 +217,7 @@ impl Default for FarmProfile {
             auto_flag_type: 0,
             profile_clan_mode: "join_list".into(),
             auto_daily_quest: false,
+            auto_claim_bo_mong_gems: false,
             daily_level: 0,
             daily_do_mob: true,
             daily_do_gold: false,
@@ -214,6 +247,13 @@ impl Default for FarmProfile {
             pick_item_ids: Vec::new(),
             sell_item_ids: Vec::new(),
             drop_item_ids: Vec::new(),
+            game_speed: 1.0,
+            char_speed: 7,
+            target_fps: 30,
+            black_screen_vps: false,
+            show_mob_graphics: true,
+            show_char_graphics: true,
+            fast_attack_no_anim: true,
             attack_skill_mode: "auto_all".into(),
             attack_skill_slots: Vec::new(),
             attack_skill_ids: vec![0, 2, 4, 17],
@@ -228,6 +268,19 @@ impl Default for FarmProfile {
             learn_skill_plan: Vec::new(),
             tele_to_mob_tdlt: false,
             freeze_mobs: true,
+            dhvt_tournament_types: vec![2, 3, 4],
+            dhvt_wait_mode: "sleep".into(),
+            dhvt_wake_before_min: 2,
+            dhvt_support_skills: vec![6, 8, 12, 13, 19, 20, 21, 22, 23],
+            dhvt_role: "fighter".into(),
+            dhvt_registered_slot: String::new(),
+            dhvt_champion_days: HashMap::new(),
+            stage2_use_stage1: true,
+            stage2_farm_map_id: 19,
+            stage2_farm_zone_id: -1,
+            stage2_target_hp: 20_000,
+            stage2_target_ki: 2_000,
+            stage2_target_sd: 500,
         }
     }
 }
@@ -238,6 +291,18 @@ impl FarmProfile {
     }
     pub fn is_map12k_pipeline(&self) -> bool {
         self.milestone_mode == "moc_3_map12k" || (self.milestone_mode == "custom" && self.target_task_id == 17)
+    }
+    pub fn is_windt_pipeline(&self) -> bool {
+        matches!(self.milestone_mode.as_str(), "windt_nv17" | "windt_nv19")
+    }
+    pub fn is_windt_dhvt_enabled(&self) -> bool {
+        self.is_windt_pipeline() && self.effective_target_task_id() >= 21
+    }
+    pub fn is_dhvt_feeder(&self) -> bool {
+        self.dhvt_role.trim().eq_ignore_ascii_case("feeder")
+    }
+    pub fn is_skill_learn_standalone(&self) -> bool {
+        self.milestone_mode == "skill_learn_standalone"
     }
     pub fn effective_post_quest_map_id(&self) -> u16 {
         if self.post_quest_map_id > 0 { self.post_quest_map_id as u16 } else { 10 }
@@ -250,15 +315,18 @@ impl FarmProfile {
         )
     }
     pub fn is_ready_for_bulon(&self, power: i64, hp_goc: i32, mp_goc: i32, sd_goc: i32) -> bool {
-        if self.group_farm_target_power_enabled && self.group_farm_target_power > 0 {
+        if !self.is_map12k_pipeline()
+            && self.group_farm_target_power_enabled
+            && self.group_farm_target_power > 0
+        {
             return power >= self.group_farm_target_power;
         }
         let (hp, ki, sd) = self.effective_pre_bulon_stats();
         hp_goc >= hp && mp_goc >= ki && sd_goc >= sd
     }
     pub fn effective_target_power(&self) -> i64 {
-        if self.is_map12k_pipeline() {
-            return if self.target_power > 0 { self.target_power } else { 20_000_000 };
+        if self.is_map12k_pipeline() || self.is_windt_pipeline() {
+            return self.target_power.max(0);
         }
         match self.milestone_mode.as_str() {
             "moc_1_karin" | "moc_2_clan" | "moc_nappa" => self.target_power.max(0),
@@ -270,6 +338,10 @@ impl FarmProfile {
     pub fn effective_target_task_id(&self) -> i32 {
         if self.is_map12k_pipeline() {
             return 17;
+        }
+        if self.is_windt_pipeline() {
+            // TeaMobi NRO v250 ground truth: Tambourine/Drum/Akkuman is NV #19 -> completes on NV #20 (Nappa).
+            return self.target_task_id.max(20);
         }
         match self.milestone_mode.as_str() {
             "moc_1_karin" => if self.target_task_id > 0 { self.target_task_id } else { 10 },
@@ -480,12 +552,13 @@ mod tests {
         p.target_task_id = 17;
         p.target_power = 0;
         assert_eq!(p.effective_post_quest_map_id(), 10);
-        assert!(!evaluate_milestone_reached(&p, 3_000_000, 17, true, "tiêu diệt tambourine", ""));
+        // v3.2: Tab 1 stops immediately upon finishing NV #16 (task_id >= 17) when target_power == 0!
         assert!(!evaluate_milestone_reached(&p, 20_000_000, 16, true, "thách đấu thắng 10 người", ""));
-        assert!(evaluate_milestone_reached(&p, 20_000_000, 17, true, "tiêu diệt tambourine", ""));
+        assert!(evaluate_milestone_reached(&p, 3_000_000, 17, true, "tiêu diệt tambourine", ""));
         p.target_power = 15_000_000;
         p.post_quest_map_id = 19;
         assert_eq!(p.effective_post_quest_map_id(), 19);
+        assert!(!evaluate_milestone_reached(&p, 3_000_000, 17, true, "tiêu diệt tambourine", ""));
         assert!(evaluate_milestone_reached(&p, 15_000_000, 17, true, "tiêu diệt tambourine", ""));
         assert!(!p.is_ready_for_bulon(2_500_000, 6_000, 800, 250));
         assert!(p.is_ready_for_bulon(2_500_000, 10_000, 1_000, 300));

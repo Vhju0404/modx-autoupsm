@@ -6,6 +6,7 @@ fn is_zero_i32(v: &i32) -> bool { *v == 0 }
 fn is_zero_i64(v: &i64) -> bool { *v == 0 }
 fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 fn is_false(v: &bool) -> bool { !*v }
+fn default_true() -> bool { true }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -59,6 +60,8 @@ pub struct Account {
     pub reached_power: i64,
     #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
     pub reached_task: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
+    pub reached_task_index: i32,
     #[serde(default, skip_serializing_if = "is_false", deserialize_with = "null_default")]
     pub is_guest_user: bool,
     #[serde(default, skip_serializing_if = "is_false", deserialize_with = "null_default")]
@@ -95,6 +98,18 @@ pub struct Account {
     pub skill_learn_master_map: i32,
     #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
     pub skill_learn_master_npc: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_registered_slot: String,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_last_finished_slot: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "null_default")]
+    pub dhvt_champion_days: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
+    pub dhvt_wins: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
+    pub dhvt_losses: i32,
     #[serde(default, deserialize_with = "null_default")]
     pub created_at: i64,
 }
@@ -153,6 +168,8 @@ pub struct FarmProfile {
     #[serde(default, deserialize_with = "null_default")]
     pub auto_upgrade_pea_lv2: bool,
     #[serde(default, deserialize_with = "null_default")]
+    pub pea_upgrade_target_level: i32,
+    #[serde(default, deserialize_with = "null_default")]
     pub auto_join_clan: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub target_clan_name: String,
@@ -162,6 +179,8 @@ pub struct FarmProfile {
     pub profile_clan_mode: String,
     #[serde(default, deserialize_with = "null_default")]
     pub auto_daily_quest: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub auto_claim_bo_mong_gems: bool,
     #[serde(default, skip_serializing_if = "is_zero_i32", deserialize_with = "null_default")]
     pub daily_level: i32,
     #[serde(default, deserialize_with = "null_default")]
@@ -350,6 +369,32 @@ pub struct FarmProfile {
     pub horizontal_inventory: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub headless_mode: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "null_default")]
+    pub dhvt_tournament_types: Vec<u8>,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_wait_mode: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub dhvt_wake_before_min: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "null_default")]
+    pub dhvt_support_skills: Vec<i8>,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty", deserialize_with = "null_default")]
+    pub dhvt_registered_slot: String,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty", deserialize_with = "null_default")]
+    pub dhvt_champion_days: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub stage2_use_stage1: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage2_farm_map_id: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage2_farm_zone_id: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage2_target_hp: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage2_target_ki: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage2_target_sd: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -456,6 +501,10 @@ pub struct AccountRuntime {
     pub hp_goc: i32,
     pub mp_goc: i32,
     pub sd_goc: i32,
+    pub stamina: i32,
+    pub max_stamina: i32,
+    #[serde(skip_serializing_if = "is_zero_i32")]
+    pub magic_tree_level: i32,
     pub task_id: i32,
     pub task_index: i32,
     pub task_title: String,
@@ -512,6 +561,20 @@ pub struct AccountRuntime {
     pub active_proxy: String,
     pub black_screen: bool,
     pub headless: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sleeping: bool,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub next_wake_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next_wake_slot: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dhvt_in_ring: bool,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub dhvt_wins: i32,
+    #[serde(default, skip_serializing_if = "is_zero_i32")]
+    pub dhvt_losses: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dhvt_registered_slot: String,
     pub loot: Vec<LootItem>,
     pub skh_count: i32,
     pub star_count: i32,

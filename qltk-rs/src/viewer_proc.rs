@@ -1,21 +1,56 @@
-//! Tracks pure-Rust Live 2D Viewer processes (`game\nro-viewer.exe`) opened for
-//! "Mở Có Hình" or "Soi Tab", enabling instant Headless <-> Visible switching with ZERO relog!
+//! Manages full Pure Rust NRO v250 interactive client processes (`game\nro-client.exe`)
+//! launched via `--stdin-launch` (0 secrets on CLI) for "Mở Có Hình" and "Soi Tab".
+//! Mutually exclusive per-account with headless `game\nro-swarm.exe` to prevent double-login.
 
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+use crate::model::{Account, FarmProfile, ServerConfig};
+use crate::proxy::format_proxy_uri;
 use crate::win32::util;
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Clone)]
+pub struct ClientLaunchSpec {
+    pub account: Account,
+    pub server: ServerConfig,
+    pub profile: FarmProfile,
+    pub proxy_str: String,
+    pub proxy_type: String,
+    pub hub_port: u16,
+    pub relay_port: u16,
+    pub clan_join_mode: String,
+    pub window_title: String,
+    pub privacy_mode: bool,
+    pub eco_mode: String,
+}
 
 #[derive(Clone)]
 pub struct ViewerWindowInfo {
     pub pid: u32,
     pub hwnd: usize,
-    pub is_peek: bool,
     pub hidden: bool,
     pub open_seq: u64,
+    pub group_rank: u8,
+    pub stt: usize,
+}
+
+/// Extract deterministic `(group_rank, stt)` from window title so windows always auto-arrange
+/// strictly in ascending STT order (`1, 2, 3, ..., 10, 11, ...`), Tab 1 first then WinDT.
+pub fn parse_window_sort_key(title: &str) -> (u8, usize) {
+    let group_rank = if title.contains("WinDT") { 1 } else { 0 };
+    let digits: String = title.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+    let stt = digits.parse::<usize>().unwrap_or(usize::MAX);
+    (group_rank, stt)
 }
 
 pub struct ViewerManager {
@@ -26,6 +61,7 @@ pub struct ViewerManager {
 struct ViewerInner {
     next_seq: u64,
     windows: HashMap<String, ViewerWindowInfo>,
+    last_arranged_hwnds: Vec<usize>,
 }
 
 impl ViewerManager {
@@ -35,12 +71,13 @@ impl ViewerManager {
             inner: Arc::new(Mutex::new(ViewerInner {
                 next_seq: 1,
                 windows: HashMap::new(),
+                last_arranged_hwnds: Vec::new(),
             })),
         }
     }
 
-    pub fn resolve_viewer_exe(&self) -> (PathBuf, PathBuf) {
-        let exe = self.base_dir.join("game").join("nro-viewer.exe");
+    pub fn resolve_client_exe(&self) -> (PathBuf, PathBuf) {
+        let exe = self.base_dir.join("game").join("nro-client.exe");
         let assets = self.base_dir.join("game").join("assets");
         (exe, assets)
     }
@@ -50,6 +87,28 @@ impl ViewerManager {
         g.windows
             .get(account_id)
             .map(|w| util::is_process_alive(w.pid))
+            .unwrap_or(false)
+    }
+
+    pub fn get_pid(&self, account_id: &str) -> u32 {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(w) = g.windows.get(account_id) {
+            if util::is_process_alive(w.pid) {
+                return w.pid;
+            }
+            g.windows.remove(account_id);
+        }
+        0
+    }
+
+    pub fn is_client_pid(&self, account_id: &str, pid: u32) -> bool {
+        if pid == 0 {
+            return false;
+        }
+        let g = self.inner.lock().unwrap();
+        g.windows
+            .get(account_id)
+            .map(|w| w.pid == pid)
             .unwrap_or(false)
     }
 
@@ -68,18 +127,19 @@ impl ViewerManager {
         0
     }
 
-    pub fn open_viewer(
+    /// Spawn a real interactive full Pure Rust NRO v250 client (`game\nro-client.exe`)
+    /// passing credentials and full profile config exclusively through STDIN (`--stdin-launch`).
+    /// `on_closed(account_id, pid, clean_exit)` is invoked ONLY when the process exits on its own
+    /// (not when terminated by `close_viewer` / `close_all`).
+    pub fn open_client(
         &self,
-        account_id: &str,
-        title: &str,
-        hub_port: u16,
+        spec: &ClientLaunchSpec,
         width: i32,
         height: i32,
-        eco_mode: &str,
-        is_peek: bool,
-        on_closed: Arc<dyn Fn(String, bool) + Send + Sync>,
+        on_closed: Arc<dyn Fn(String, u32, bool) + Send + Sync>,
     ) -> Result<u32, String> {
-        // Reuse existing live viewer window if already open
+        let account_id = spec.account.id.as_str();
+        // Reuse existing live client window if already open
         {
             let mut g = self.inner.lock().unwrap();
             if let Some(w) = g.windows.get_mut(account_id) {
@@ -89,7 +149,7 @@ impl ViewerManager {
                     }
                     w.hidden = false;
                     if w.hwnd != 0 {
-                        util::set_window_title(w.hwnd, title);
+                        util::set_window_title(w.hwnd, &spec.window_title);
                         util::focus_window(w.hwnd);
                     }
                     return Ok(w.pid);
@@ -99,28 +159,95 @@ impl ViewerManager {
             }
         }
 
-        let (exe, assets) = self.resolve_viewer_exe();
+        let (exe, assets) = self.resolve_client_exe();
         if !exe.is_file() {
-            return Err(format!("không tìm thấy {}", exe.display()));
+            return Err(format!("không tìm thấy file game {}", exe.display()));
         }
 
-        let w_clamped = width.clamp(240, 1280);
-        let h_clamped = height.clamp(160, 768);
-        let mut child = Command::new(&exe)
-            .args([
-                "--account-id", account_id,
-                "--hub-port", &hub_port.to_string(),
-                "--title", title,
-                "--assets", &assets.to_string_lossy(),
-                "--width", &w_clamped.to_string(),
-                "--height", &h_clamped.to_string(),
-                "--eco", eco_mode,
-            ])
-            .current_dir(exe.parent().unwrap_or(&self.base_dir))
+        let zone_mode = if spec.account.zone_mode.is_empty() || spec.account.zone_mode == "profile" {
+            spec.profile.zone_strategy.clone()
+        } else {
+            spec.account.zone_mode.clone()
+        };
+        let zone_id = if spec.account.zone_mode.is_empty() || spec.account.zone_mode == "profile" {
+            spec.profile.fixed_zone_id
+        } else {
+            spec.account.zone_id
+        };
+
+        let payload = serde_json::json!({
+            "account_id": spec.account.id,
+            "username": spec.account.username,
+            "password": spec.account.password,
+            "server_id": spec.server.id,
+            "server_name": spec.server.name,
+            "host": spec.server.host,
+            "port": spec.server.port,
+            "proxy": format_proxy_uri(&spec.proxy_str, &spec.proxy_type),
+            "hub_port": spec.hub_port,
+            "relay_port": spec.relay_port,
+            "window_title": spec.window_title,
+            "map_id": spec.account.map_id,
+            "zone_mode": zone_mode,
+            "zone_id": zone_id,
+            "preferred_gender": spec.account.preferred_gender,
+            "auto_reg": spec.account.pending_reg,
+            "is_guest_user": spec.account.is_guest_user,
+            "target_task_override": spec.account.target_task_override,
+            "target_power_override": spec.account.target_power_override,
+            "account_role": spec.account.account_role,
+            "assigned_clan_id": spec.account.assigned_clan_id,
+            "assigned_clan_name": spec.account.assigned_clan_name,
+            "clan_join_mode": spec.clan_join_mode,
+            "privacy_mode": spec.privacy_mode,
+            "eco_mode": spec.eco_mode,
+            "profile": spec.profile,
+        });
+        let payload_json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+
+        // Honor user's exact configured window size (160x120..2560x1440 — e.g. 180x120 grid tabs).
+        let w_clamped = width.clamp(160, 2560);
+        let h_clamped = height.clamp(120, 1440);
+        let eco = if spec.eco_mode.trim().is_empty() {
+            "full"
+        } else {
+            spec.eco_mode.trim()
+        };
+
+        let mut cmd = Command::new(&exe);
+        cmd.args([
+            "--stdin-launch",
+            "--assets",
+            &assets.to_string_lossy(),
+            "--width",
+            &w_clamped.to_string(),
+            "--height",
+            &h_clamped.to_string(),
+            "--eco",
+            eco,
+        ])
+        .current_dir(exe.parent().unwrap_or(&self.base_dir))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let mut child = cmd
             .spawn()
-            .map_err(|e| format!("mở nro-viewer.exe lỗi: {}", e))?;
+            .map_err(|e| format!("mở nro-client.exe lỗi: {}", e))?;
+
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload_json.as_bytes());
+            let _ = stdin.write_all(b"\n");
+            let _ = stdin.flush();
+            // Drop closes STDIN immediately so `nro-client.exe` completes `read_to_string`.
+        }
 
         let pid = child.id();
+        let (group_rank, stt) = parse_window_sort_key(&spec.window_title);
         {
             let mut g = self.inner.lock().unwrap();
             let seq = g.next_seq;
@@ -130,19 +257,19 @@ impl ViewerManager {
                 ViewerWindowInfo {
                     pid,
                     hwnd: 0,
-                    is_peek,
                     hidden: false,
                     open_seq: seq,
+                    group_rank,
+                    stt,
                 },
             );
         }
 
         let inner_c = self.inner.clone();
         let aid = account_id.to_string();
-        let title_owned = title.to_string();
+        let title_owned = spec.window_title.clone();
         std::thread::spawn(move || {
-            // Discover HWND shortly after spawn
-            for _ in 0..40 {
+            for _ in 0..60 {
                 let h = util::find_any_main_window_by_pid(pid);
                 if h != 0 {
                     util::set_window_title(h, &title_owned);
@@ -159,7 +286,10 @@ impl ViewerManager {
                 }
                 std::thread::sleep(Duration::from_millis(80));
             }
-            let _ = child.wait();
+            let clean_exit = child
+                .wait()
+                .map(|st| st.success())
+                .unwrap_or(false);
             let removed = {
                 let mut g = inner_c.lock().unwrap();
                 if g.windows.get(&aid).map(|w| w.pid) == Some(pid) {
@@ -168,21 +298,24 @@ impl ViewerManager {
                     None
                 }
             };
-            if let Some(info) = removed {
-                (on_closed)(aid, info.is_peek);
+            if removed.is_some() {
+                (on_closed)(aid, pid, clean_exit);
             }
         });
 
         Ok(pid)
     }
 
-    pub fn close_viewer(&self, account_id: &str) {
+    pub fn close_viewer(&self, account_id: &str) -> bool {
         let pid = {
             let mut g = self.inner.lock().unwrap();
             g.windows.remove(account_id).map(|w| w.pid)
         };
         if let Some(pid) = pid {
             util::kill_process(pid);
+            true
+        } else {
+            false
         }
     }
 
@@ -197,6 +330,14 @@ impl ViewerManager {
     }
 
     pub fn set_title(&self, account_id: &str, title: &str) {
+        let (group_rank, stt) = parse_window_sort_key(title);
+        {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(w) = g.windows.get_mut(account_id) {
+                w.group_rank = group_rank;
+                w.stt = stt;
+            }
+        }
         let h = self.get_hwnd(account_id);
         if h != 0 {
             util::set_window_title(h, title);
@@ -244,8 +385,8 @@ impl ViewerManager {
     }
 
     pub fn resize_all(&self, width: i32, height: i32) {
-        let w = width.clamp(160, 1280);
-        let h = height.clamp(120, 768);
+        let w = width.clamp(160, 2560);
+        let h = height.clamp(120, 1440);
         let hwnds = self.visible_hwnds_ordered();
         for hwnd in hwnds {
             util::resize_window_hwnd(hwnd, w, h);
@@ -254,7 +395,7 @@ impl ViewerManager {
 
     pub fn visible_hwnds_ordered(&self) -> Vec<usize> {
         let mut g = self.inner.lock().unwrap();
-        let mut entries: Vec<(u64, usize)> = Vec::new();
+        let mut entries: Vec<(u8, usize, u64, usize)> = Vec::new();
         let mut dead = Vec::new();
         for (aid, w) in g.windows.iter_mut() {
             if !util::is_process_alive(w.pid) {
@@ -268,13 +409,26 @@ impl ViewerManager {
                 w.hwnd = util::find_any_main_window_by_pid(w.pid);
             }
             if w.hwnd != 0 {
-                entries.push((w.open_seq, w.hwnd));
+                entries.push((w.group_rank, w.stt, w.open_seq, w.hwnd));
             }
         }
         for d in dead {
             g.windows.remove(&d);
         }
-        entries.sort_by_key(|(seq, _)| *seq);
-        entries.into_iter().map(|(_, h)| h).collect()
+        entries.sort_by_key(|(grp, stt, seq, _)| (*grp, *stt, *seq));
+        entries.into_iter().map(|(_, _, _, h)| h).collect()
+    }
+
+    pub fn take_hwnds_if_layout_changed(&self, force: bool) -> Option<Vec<usize>> {
+        let hwnds = self.visible_hwnds_ordered();
+        let mut g = self.inner.lock().unwrap();
+        if !force && g.last_arranged_hwnds == hwnds {
+            return None;
+        }
+        g.last_arranged_hwnds = hwnds.clone();
+        if hwnds.is_empty() {
+            return None;
+        }
+        Some(hwnds)
     }
 }

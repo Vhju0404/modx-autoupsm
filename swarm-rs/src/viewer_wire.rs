@@ -47,6 +47,9 @@ struct ViewerMobDto {
 struct ViewerNpcDto {
     id: i8,
     name: String,
+    head: i16,
+    body: i16,
+    leg: i16,
     x: i16,
     y: i16,
     status: i8,
@@ -57,6 +60,10 @@ struct ViewerOtherDto {
     id: i32,
     name: String,
     gender: i8,
+    head: i16,
+    body: i16,
+    leg: i16,
+    bag: i16,
     x: i16,
     y: i16,
     hp: i64,
@@ -69,6 +76,7 @@ struct ViewerOtherDto {
 struct ViewerItemDto {
     id: i16,
     tpl: i16,
+    icon_id: i16,
     name: String,
     x: i16,
     y: i16,
@@ -87,9 +95,16 @@ struct ViewerFramePayload {
     #[serde(skip_serializing_if = "Option::is_none")]
     tiles_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    tile_types_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     waypoints: Option<Vec<ViewerWaypointDto>>,
+    char_id: i32,
     char_name: String,
     gender: i8,
+    head: i16,
+    body_part: i16,
+    leg_part: i16,
+    bag_id: i16,
     cx: i16,
     cy: i16,
     cdir: i8,
@@ -143,7 +158,7 @@ pub fn build_viewer_frame_json(
     last_sent_map_seq: &mut u64,
 ) -> Option<String> {
     let send_map_data = st.map_seq != *last_sent_map_seq && st.map_grid.is_some();
-    let (tmw, tmh, tiles_b64, waypoints) = if let Some(g) = st.map_grid.as_ref() {
+    let (tmw, tmh, tiles_b64, tile_types_b64, waypoints) = if let Some(g) = st.map_grid.as_ref() {
         if send_map_data {
             *last_sent_map_seq = st.map_seq;
             let wps = st
@@ -157,12 +172,21 @@ pub fn build_viewer_frame_json(
                     name: w.name.clone(),
                 })
                 .collect();
-            (g.tmw, g.tmh, Some(base64_encode(&g.maps)), Some(wps))
+            let tt_b64 = if !st.tile_types.is_empty() {
+                let mut raw = Vec::with_capacity(st.tile_types.len() * 4);
+                for &v in &st.tile_types {
+                    raw.extend_from_slice(&v.to_le_bytes());
+                }
+                Some(base64_encode(&raw))
+            } else {
+                None
+            };
+            (g.tmw, g.tmh, Some(base64_encode(&g.maps)), tt_b64, Some(wps))
         } else {
-            (g.tmw, g.tmh, None, None)
+            (g.tmw, g.tmh, None, None, None)
         }
     } else {
-        (0, 0, None, None)
+        (0, 0, None, None, None)
     };
 
     let mobs = st
@@ -194,9 +218,13 @@ pub fn build_viewer_frame_json(
                 .and_then(|m| m.npcs.get(&n.template_id).map(|t| t.name.clone()))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| format!("NPC#{}", n.template_id));
+            let (nh, nb, nl) = world.npc_parts(n.template_id);
             ViewerNpcDto {
                 id: n.template_id,
                 name,
+                head: nh,
+                body: nb,
+                leg: nl,
                 x: n.x,
                 y: n.y,
                 status: n.status,
@@ -207,16 +235,27 @@ pub fn build_viewer_frame_json(
     let others = st
         .others
         .iter()
-        .map(|o| ViewerOtherDto {
-            id: o.char_id,
-            name: o.name.clone(),
-            gender: o.gender,
-            x: o.x,
-            y: o.y,
-            hp: o.hp,
-            max_hp: o.max_hp,
-            c_flag: o.c_flag,
-            is_die: o.is_die,
+        .map(|o| {
+            let (oh, ob, ol, obag) = st
+                .other_parts
+                .get(&o.char_id)
+                .copied()
+                .unwrap_or((-1, -1, -1, -1));
+            ViewerOtherDto {
+                id: o.char_id,
+                name: o.name.clone(),
+                gender: o.gender,
+                head: oh,
+                body: ob,
+                leg: ol,
+                bag: obag,
+                x: o.x,
+                y: o.y,
+                hp: o.hp,
+                max_hp: o.max_hp,
+                c_flag: o.c_flag,
+                is_die: o.is_die,
+            }
         })
         .collect();
 
@@ -226,11 +265,27 @@ pub fn build_viewer_frame_json(
         .map(|it| ViewerItemDto {
             id: it.item_map_id,
             tpl: it.template_id,
+            icon_id: world.item_icon(it.template_id),
             name: world.item_name(it.template_id),
             x: it.x,
             y: it.y,
         })
         .collect();
+
+    let body_part = st
+        .body
+        .first()
+        .and_then(|s| s.as_ref())
+        .map(|it| world.item_part(it.template_id))
+        .filter(|&p| p > 0)
+        .unwrap_or(-1);
+    let leg_part = st
+        .body
+        .get(1)
+        .and_then(|s| s.as_ref())
+        .map(|it| world.item_part(it.template_id))
+        .filter(|&p| p > 0)
+        .unwrap_or(-1);
 
     let (menu_npc_id, menu_options) = match st.menu.as_ref() {
         Some(m) => (m.npc_id, m.options.clone()),
@@ -247,9 +302,15 @@ pub fn build_viewer_frame_json(
         tmh,
         map_seq: st.map_seq,
         tiles_b64,
+        tile_types_b64,
         waypoints,
+        char_id: st.char_id,
         char_name: st.char_name.clone(),
         gender: st.gender,
+        head: st.head,
+        body_part,
+        leg_part,
+        bag_id: st.bag_id,
         cx: st.cx,
         cy: st.cy,
         cdir: st.cdir,

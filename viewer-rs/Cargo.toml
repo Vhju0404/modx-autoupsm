@@ -1,6 +1,6 @@
 [package]
 name = "nro-viewer"
-version = "3.0.0"
+version = "3.1.0"
 edition = "2021"
 
 [[bin]]
@@ -12,3 +12,9 @@ path = "src/main.rs"
 serde = { version = "=1.0.204", features = ["derive"] }
 serde_json = "=1.0.120"
 base64 = "=0.22.1"
+nro-proto = { path = "../../nro-client-rs/crates/nro-proto" }
+nro-state = { path = "../../nro-client-rs/crates/nro-state" }
+nro-world = { path = "../../nro-client-rs/crates/nro-world" }
+nro-modkit = { path = "../../nro-client-rs/crates/nro-modkit" }
+nro-engine = { path = "../../nro-client-rs/crates/nro-engine" }
+nro-render = { path = "../../nro-client-rs/crates/nro-render" }

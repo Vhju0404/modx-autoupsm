@@ -22,6 +22,9 @@ pub enum CreateCharDialogAction {
     Maintenance,
     FatalAuth,
     IpLimitReopen,
+    /// TeaMobi create-char backend timeout/overload (e.g. "Nhân vật này đã tồn tại (21)" after ~21s):
+    /// retry on the SAME open socket with jittered backoff without tripping QLTK circuit breaker.
+    ServerBusyRetry,
 }
 
 /// Vietnamese diacritic folder matching `ModConfig.Fold` (ASCII lowercase alphanumeric only).
@@ -104,33 +107,101 @@ pub fn extract_first_number(s: &str) -> Option<i32> {
     if found { Some(val) } else { None }
 }
 
-/// Mirror `SessionGuard.ClassifyMaintenanceNotice`.
+fn has_clock_time_token(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            if let Some(&sep) = bytes.get(i + 1) {
+                if (sep == b':' || sep == b'h' || sep == b'H')
+                    && bytes.get(i + 2).map(|b| b.is_ascii_digit()).unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Strict TeaMobi maintenance notice classifier.
+/// - Never treats advance schedule notices ("lúc 03h30", "sau 15 phút", "cập nhật sau 10p", "định kỳ 3:30-4:00")
+///   or feature-scoped notices ("chức năng đang bảo trì") as active server-down maintenance!
 pub fn classify_maintenance(raw: &str) -> MaintenanceKind {
     let f = fold_vi(raw);
     if !f.contains("baotri") && !f.contains("maintenance") {
         return MaintenanceKind::None;
     }
-    if f.contains("dangbaotri") || f.contains("capnhat") || f.contains("dadong") || f.contains("tamngung") {
-        return MaintenanceKind::Active;
+    // Feature-scoped maintenance (ký gửi, shop, nạp, sự kiện, chức năng) != game server offline!
+    if f.contains("chucnang")
+        || f.contains("tinhnang")
+        || f.contains("sukien")
+        || f.contains("kigui")
+        || f.contains("kygui")
+        || f.contains("napthe")
+        || f.contains("napngoc")
+        || f.contains("trangchu")
+        || f.contains("diendan")
+    {
+        return MaintenanceKind::None;
     }
-    if f.contains("sebaotri") || f.contains("baotrisau") || f.contains("sapbaotri") {
-        if f.contains("gio") {
+    // Advance schedule / countdown notices MUST be checked BEFORE "capnhat" or generic active tokens!
+    let is_scheduled_future = f.contains("sebaotri")
+        || f.contains("baotrisau")
+        || f.contains("sapbaotri")
+        || f.contains("baotriluc")
+        || f.contains("baotrivao")
+        || f.contains("thongbaobaotri")
+        || has_clock_time_token(raw);
+    if is_scheduled_future {
+        if f.contains("gio") || f.contains("baotriluc") || f.contains("baotrivao") || has_clock_time_token(raw) {
             return MaintenanceKind::AdvanceWarning;
         }
         if f.contains("phut") {
             if let Some(mins) = extract_first_number(&f) {
-                return if mins > 1 {
-                    MaintenanceKind::AdvanceWarning
-                } else {
-                    MaintenanceKind::Imminent
-                };
+                return if mins > 1 { MaintenanceKind::AdvanceWarning } else { MaintenanceKind::Imminent };
             }
+            return MaintenanceKind::AdvanceWarning;
         }
         if f.contains("giay") {
+            if let Some(secs) = extract_first_number(&f) {
+                return if secs > 60 { MaintenanceKind::AdvanceWarning } else { MaintenanceKind::Imminent };
+            }
             return MaintenanceKind::Imminent;
         }
+        return MaintenanceKind::AdvanceWarning;
     }
-    MaintenanceKind::Active
+    if f.contains("dangbaotri")
+        || f.contains("serverdadong")
+        || f.contains("maychudadong")
+        || f.contains("hethongdadong")
+        || f.contains("tamngunghoatdong")
+        || f.contains("tamngungdebaotri")
+        || f.contains("undermaintenance")
+    {
+        return MaintenanceKind::Active;
+    }
+    MaintenanceKind::None
+}
+
+/// Extract trailing/inline numeric error code inside parentheses, e.g. `"Nhân vật này đã tồn tại (21)"` -> `Some(21)`.
+pub fn extract_paren_code(raw: &str) -> Option<i32> {
+    let mut rest = raw;
+    let mut last_code = None;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        if let Some(close) = after.find(')') {
+            let inner = after[..close].trim();
+            if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(n) = inner.parse::<i32>() {
+                    last_code = Some(n);
+                }
+            }
+            rest = &after[close + 1..];
+        } else {
+            break;
+        }
+    }
+    last_code
 }
 
 /// Mirror `UpSmCreateChar.ClassifyCreateCharDialog`.
@@ -152,16 +223,19 @@ pub fn classify_create_char_dialog(raw: &str) -> CreateCharDialogAction {
     {
         return CreateCharDialogAction::FatalAuth;
     }
-    if f.contains("nhanvatnaydatontai6")
-        || f.contains("nhanvatnaydatontai9")
-        || f.contains("datontai6")
-        || f.contains("datontai9")
-    {
-        return CreateCharDialogAction::IpLimitReopen;
+    let is_exists_err = f.contains("nhanvatnaydatontai") || f.contains("datontai");
+    if is_exists_err {
+        if let Some(code) = extract_paren_code(raw) {
+            return match code {
+                6 | 9 => CreateCharDialogAction::IpLimitReopen,
+                2 => CreateCharDialogAction::DataSyncReopen,
+                21 => CreateCharDialogAction::ServerBusyRetry,
+                _ => CreateCharDialogAction::ServerBusyRetry,
+            };
+        }
     }
     if f.contains("daconhanvat")
         || f.contains("nhanvatnaydatontai")
-        || f.contains("datontai2")
         || f.contains("dongbo")
         || f.contains("matketnoi")
         || f.contains("xincho")
@@ -225,11 +299,21 @@ mod tests {
     #[test]
     fn classifiers_match_csharp_ground_truth() {
         assert_eq!(classify_maintenance("Hệ thống sẽ bảo trì sau 25 phút nữa"), MaintenanceKind::AdvanceWarning);
+        assert_eq!(classify_maintenance("Hệ thống sẽ bảo trì cập nhật sau 15 phút nữa"), MaintenanceKind::AdvanceWarning);
+        assert_eq!(classify_maintenance("Server sẽ bảo trì lúc 03h30 - 04h00 giờ VN"), MaintenanceKind::AdvanceWarning);
+        assert_eq!(classify_maintenance("Thông báo bảo trì định kỳ 03:30 - 04:00"), MaintenanceKind::AdvanceWarning);
+        assert_eq!(classify_maintenance("Chức năng ký gửi đang bảo trì"), MaintenanceKind::None);
+        assert_eq!(classify_maintenance("Hôm nay bảo trì xong chưa ae"), MaintenanceKind::None);
         assert_eq!(classify_maintenance("Hệ thống sẽ bảo trì sau 1 phút nữa"), MaintenanceKind::Imminent);
+        assert_eq!(classify_maintenance("Server sẽ bảo trì sau 30 giây nữa"), MaintenanceKind::Imminent);
         assert_eq!(classify_maintenance("Server đang bảo trì định kỳ"), MaintenanceKind::Active);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (6)"), CreateCharDialogAction::IpLimitReopen);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (9)"), CreateCharDialogAction::IpLimitReopen);
         assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (2)"), CreateCharDialogAction::DataSyncReopen);
+        assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (21)"), CreateCharDialogAction::ServerBusyRetry);
+        assert_eq!(classify_create_char_dialog("Nhân vật này đã tồn tại (22)"), CreateCharDialogAction::ServerBusyRetry);
         assert_eq!(classify_create_char_dialog("Tên nhân vật đã tồn tại"), CreateCharDialogAction::RetryName);
+        assert_eq!(extract_paren_code("Nhân vật này đã tồn tại (21)"), Some(21));
+        assert_eq!(extract_paren_code("Tên nhân vật đã tồn tại"), None);
     }
 }

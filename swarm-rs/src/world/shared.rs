@@ -220,10 +220,63 @@ pub struct StaticMeta {
     pub has_item: bool,
     pub map_names: Vec<String>,
     pub npcs: HashMap<i8, NpcTemplateMeta>,
+    pub npc_parts: HashMap<i8, (i16, i16, i16)>,
     pub mobs: HashMap<i16, MobTemplateMeta>,
     pub skills: HashMap<i16, SkillMeta>,
     pub items: HashMap<i16, ItemTemplateMeta>,
+    pub item_icons: HashMap<i16, i16>,
+    pub item_parts: HashMap<i16, i16>,
     pub option_names: HashMap<i16, String>,
+}
+
+#[derive(Default, Clone)]
+pub struct RawStaticRelayCache {
+    pub small_ver_pkt: Option<Vec<u8>>,
+    pub client_info_pkt: Option<Vec<u8>>,
+    pub img_src_pkt: Option<Vec<u8>>,
+    pub bg_ver_pkt: Option<Vec<u8>>,
+    pub bg_item_pkt: Option<Vec<u8>>,
+    pub tile_set_pkt: Option<Vec<u8>>,
+    pub version_pkt: Option<Vec<u8>>,
+    pub update_data_pkt: Option<Vec<u8>>,
+    pub update_map_pkt: Option<Vec<u8>>,
+    pub update_skill_pkt: Option<Vec<u8>>,
+    pub item_sync_pkts: Vec<(i8, Vec<u8>)>,
+}
+
+impl RawStaticRelayCache {
+    pub fn record_packet(&mut self, cmd: i8, data: &[u8]) {
+        match cmd {
+            -111 => self.small_ver_pkt = Some(data.to_vec()),
+            -29 if data.first() == Some(&2) => self.client_info_pkt = Some(data.to_vec()),
+            -77 => self.img_src_pkt = Some(data.to_vec()),
+            -93 => self.bg_ver_pkt = Some(data.to_vec()),
+            -31 => self.bg_item_pkt = Some(data.to_vec()),
+            -82 => self.tile_set_pkt = Some(data.to_vec()),
+            -87 => self.update_data_pkt = Some(data.to_vec()),
+            -28 => match data.first().copied() {
+                Some(4) => self.version_pkt = Some(data.to_vec()),
+                Some(6) => self.update_map_pkt = Some(data.to_vec()),
+                Some(7) => self.update_skill_pkt = Some(data.to_vec()),
+                Some(8) => {
+                    // `data = [8, vcItem, type, ...]` -> reset ordered list on type == 0.
+                    if data.get(2).copied() == Some(0) {
+                        self.item_sync_pkts.clear();
+                    }
+                    if self.item_sync_pkts.len() < 12 {
+                        self.item_sync_pkts.push((-28, data.to_vec()));
+                    }
+                }
+                _ => {}
+            },
+            12 if data.first() == Some(&0) => {
+                if !self.item_sync_pkts.iter().any(|(c, _)| *c == 12) && self.item_sync_pkts.len() < 12 {
+                    self.item_sync_pkts.push((12, data.to_vec()));
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Read-only / write-once shared data across ALL sessions in the process (`Arc<SharedWorld>`).
@@ -234,9 +287,21 @@ pub struct SharedWorld {
     pub tile_sets: RwLock<TileSetTable>,
     pub map_grids: RwLock<HashMap<u16, Arc<MapGrid>>>,
     pub meta: RwLock<StaticMeta>,
+    pub raw_static: RwLock<RawStaticRelayCache>,
 }
 
 impl SharedWorld {
+    pub fn empty() -> Arc<Self> {
+        Arc::new(Self {
+            assets_res_dir: PathBuf::new(),
+            info_blob: Vec::new(),
+            tile_sets: RwLock::new(TileSetTable::default()),
+            map_grids: RwLock::new(HashMap::new()),
+            meta: RwLock::new(StaticMeta::default()),
+            raw_static: RwLock::new(RawStaticRelayCache::default()),
+        })
+    }
+
     pub fn load(assets_res_dir: &Path) -> Arc<Self> {
         let info_path = assets_res_dir.join("info");
         let info_blob = fs::read(&info_path).unwrap_or_default();
@@ -275,6 +340,7 @@ impl SharedWorld {
             tile_sets: RwLock::new(TileSetTable::default()),
             map_grids: RwLock::new(grids),
             meta: RwLock::new(StaticMeta::default()),
+            raw_static: RwLock::new(RawStaticRelayCache::default()),
         })
     }
 
@@ -317,6 +383,71 @@ impl SharedWorld {
             .ok()
             .and_then(|m| m.items.get(&tpl_id).map(|t| t.item_type))
             .unwrap_or(-1)
+    }
+
+    pub fn item_icon(&self, tpl_id: i16) -> i16 {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.item_icons.get(&tpl_id).copied())
+            .unwrap_or(-1)
+    }
+
+    pub fn item_part(&self, tpl_id: i16) -> i16 {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.item_parts.get(&tpl_id).copied())
+            .unwrap_or(-1)
+    }
+
+    pub fn npc_parts(&self, tpl_id: i8) -> (i16, i16, i16) {
+        self.meta
+            .read()
+            .ok()
+            .and_then(|m| m.npc_parts.get(&tpl_id).copied())
+            .unwrap_or((-1, -1, -1))
+    }
+
+    /// Shared disk RMS cache directory (`game\rms_cache\`) read by `nro-viewer.exe`.
+    pub fn rms_cache_dir(&self) -> PathBuf {
+        // `assets_res_dir` is typically `...\game\assets\files\res` -> walk up to `...\game\rms_cache`
+        let mut cur = self.assets_res_dir.as_path();
+        for _ in 0..4 {
+            if cur.file_name().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("assets")).unwrap_or(false) {
+                if let Some(parent) = cur.parent() {
+                    return parent.join("rms_cache");
+                }
+            }
+            match cur.parent() {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        self.assets_res_dir.join("rms_cache")
+    }
+
+    pub fn has_rms_cache(&self, key: &str) -> bool {
+        if key.is_empty() || key.contains('/') || key.contains('\\') || key.contains("..") {
+            return false;
+        }
+        self.rms_cache_dir().join(key).is_file()
+    }
+
+    pub fn save_rms_cache(&self, key: &str, data: &[u8]) {
+        if key.is_empty() || data.is_empty() || key.contains('/') || key.contains('\\') || key.contains("..") {
+            return;
+        }
+        let dir = self.rms_cache_dir();
+        let _ = fs::create_dir_all(&dir);
+        let dest = dir.join(key);
+        let tmp = dir.join(format!("{}.{}.tmp", key, std::process::id()));
+        if fs::write(&tmp, data).is_ok() {
+            if fs::rename(&tmp, &dest).is_err() {
+                let _ = fs::copy(&tmp, &dest);
+                let _ = fs::remove_file(&tmp);
+            }
+        }
     }
 
     pub fn mob_name(&self, tpl_id: i16) -> String {

@@ -233,6 +233,9 @@ impl App {
                 if prof.target_fps < 6 { prof.target_fps = 12; }
                 let saved = self.store.save_profile(prof)?;
                 self.mgr.push_profile_update(&saved);
+                if self.store.get_windt_config().share_drop_with_tab1 {
+                    self.mgr.push_windt_config_update();
+                }
                 self.mgr.sync_clan_pipeline_to_connected_clones();
                 self.bump_and_emit_now();
                 Ok(Some(serde_json::to_value(saved).map_err(|e| e.to_string())?))
@@ -241,6 +244,9 @@ impl App {
                 let id: String = decode_arg(args, 0)?;
                 if let Some(fb) = self.store.delete_profile(&id)? {
                     self.mgr.push_profile_update(&fb);
+                }
+                if self.store.get_windt_config().share_drop_with_tab1 {
+                    self.mgr.push_windt_config_update();
                 }
                 self.bump_and_emit_now();
                 Ok(None)
@@ -369,7 +375,7 @@ impl App {
                 });
                 Ok(Some(Value::Bool(true)))
             }
-            _ => self.dispatch_clan_api(method, args).await,
+            _ => self.dispatch_v320_api(method, args).await,
         }
     }
 
@@ -451,75 +457,30 @@ impl App {
         let mut skipped = 0usize;
         let raw_clean = req.raw_text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
 
+        let servers = self.store.get_servers();
         for line in raw_clean.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let sep = if line.contains('|') { '|' } else if line.contains('\t') { '\t' } else if line.contains(':') { ':' } else { ',' };
-            let parts: Vec<&str> = line.split(sep).map(|s| s.trim()).collect();
-            let user = parts.first().copied().unwrap_or("");
-            if user.is_empty() {
+            let Some(parsed) = crate::account_parser::parse_account_line(line, &def_sv, &servers) else {
                 skipped += 1;
                 continue;
-            }
-            let (pass, is_guest) = if parts.len() == 1 {
-                if user.to_ascii_lowercase().starts_with("user") {
-                    ("", true)
-                } else {
-                    skipped += 1;
-                    continue;
-                }
-            } else {
-                let p = parts[1];
-                let g = p.is_empty() && (user.to_ascii_lowercase().starts_with("user") || (parts.len() >= 3 && line.contains("||")));
-                (p, g)
             };
-
-            let mut sv_id = def_sv.clone();
-            let mut map_id = req.map_id;
-            let mut zone_mode = def_zm.clone();
-            let mut zone_id = req.zone_id;
-            let mut tag = req.tag.clone();
-            let mut proxy_id = def_proxy_id.clone();
-            let mut custom_proxy = def_custom_proxy.clone();
-
-            if parts.len() == 3 && parts[2].contains(':') {
-                if let Ok(p) = proxy::parse_line(parts[2], "http") {
-                    proxy_id = "custom".into();
-                    custom_proxy = proxy::normalize_raw(&p);
-                }
-            } else if sep == ':' && parts.len() >= 4 && parts[2].contains('.') {
-                let joined = parts[2..].join(":");
-                if let Ok(p) = proxy::parse_line(&joined, "http") {
-                    proxy_id = "custom".into();
-                    custom_proxy = proxy::normalize_raw(&p);
-                }
-            } else {
-                if let Some(&sv_tok) = parts.get(2) {
-                    if !sv_tok.is_empty() {
-                        sv_id = self.normalize_server_token(sv_tok, &def_sv);
-                    }
-                }
-                if let Some(&m_tok) = parts.get(3) {
-                    if let Ok(m) = m_tok.parse::<i32>() { map_id = m; }
-                }
-                if let Some(&z_tok) = parts.get(4) {
-                    if let Ok(z) = z_tok.parse::<i32>() {
-                        zone_id = z;
-                        if z > 0 { zone_mode = "fixed".into(); }
-                    }
-                }
-                if let Some(&t_tok) = parts.get(5) {
-                    if !t_tok.is_empty() { tag = t_tok.to_string(); }
-                }
-                if let Some(&p_tok) = parts.get(6) {
-                    if let Ok(p) = proxy::parse_line(p_tok, "http") {
-                        proxy_id = "custom".into();
-                        custom_proxy = proxy::normalize_raw(&p);
-                    }
-                }
-            }
+            let user = parsed.username;
+            let pass = parsed.password;
+            let is_guest = parsed.is_guest_user;
+            let sv_id = parsed.server_id;
+            let map_id = parsed.map_id.unwrap_or(req.map_id);
+            let (zone_mode, zone_id) = match parsed.zone_id {
+                Some(z) => (if z > 0 { "fixed".into() } else { def_zm.clone() }, z),
+                None => (def_zm.clone(), req.zone_id),
+            };
+            let tag = parsed.tag.unwrap_or_else(|| req.tag.clone());
+            let (proxy_id, custom_proxy) = match parsed.custom_proxy {
+                Some(cp) => ("custom".into(), cp),
+                None => (def_proxy_id.clone(), def_custom_proxy.clone()),
+            };
 
             let key = format!("{}@{}", user.to_lowercase(), sv_id);
             if !seen.insert(key) {
@@ -529,8 +490,8 @@ impl App {
             accounts.push(Account {
                 id: new_id("acc"),
                 tag,
-                username: user.to_string(),
-                password: pass.to_string(),
+                username: user,
+                password: pass,
                 server_id: sv_id,
                 profile_id: def_prof.clone(),
                 map_id,
@@ -558,6 +519,11 @@ impl App {
         if acc.username.is_empty() {
             return Err("tên tài khoản không được rỗng".into());
         }
+        acc.is_guest_user = crate::account_parser::normalize_single_guest_flag(
+            &acc.username,
+            &acc.password,
+            acc.is_guest_user,
+        );
         if !acc.custom_proxy.trim().is_empty() {
             let p = proxy::parse_line(&acc.custom_proxy, "http")?;
             acc.custom_proxy = proxy::normalize_raw(&p);

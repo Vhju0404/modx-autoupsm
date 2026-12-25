@@ -1,0 +1,202 @@
+//! Clean FSM helpers (`resolve_grind_map`, `handle_milestone`, `sample_power_rate`) split out of `fsm.rs`
+//! to keep every source module well under the 800-line modularity limit.
+
+use crate::bot::fsm::{BotEvent, BotFsm};
+use crate::bot::profile::evaluate_milestone_with_overrides;
+use crate::bot::quest_catalog::task_title;
+use crate::proto::codec::Packet;
+use crate::state::SessionState;
+use crate::world::graph::MapGraph;
+use crate::world::shared::SharedWorld;
+
+impl BotFsm {
+    pub(crate) fn try_tick_skill_standalone(
+        &mut self,
+        st: &mut SessionState,
+        graph: &MapGraph,
+        world: &SharedWorld,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+        events: &mut Vec<BotEvent>,
+    ) -> bool {
+        if !self.profile.is_skill_learn_standalone() {
+            return false;
+        }
+        self.combat.last_exp_ms = now_ms;
+        if let Some((fstate, label)) = self.skill_learn.tick_standalone(
+            st,
+            &self.profile,
+            &mut self.survival,
+            graph,
+            world,
+            &mut self.nav,
+            now_ms,
+            now_ms - self.world_entered_ms,
+            out,
+            events,
+        ) {
+            if self.nav.is_busy() {
+                out.extend(self.nav.tick(st, graph, world, now_ms));
+            }
+            self.set_state(if self.nav.is_busy() { "TRAVEL" } else { fstate }, &label);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn can_use_grind_map(&mut self, map_id: u16, cur_task: i32) -> bool {
+        crate::bot::daily_db::is_map_accessible_for_task(map_id, cur_task)
+            && !self.survival.is_map_locked(map_id, cur_task)
+    }
+
+    pub(crate) fn resolve_grind_map(&mut self, st: &SessionState) -> u16 {
+        let cur_task = st.task.task_id as i32;
+        let pre_clan_solo = self.profile.group_farm_enabled && self.profile.group_by_clan && !st.has_clan();
+        if !pre_clan_solo && self.group_drop.group_enabled && self.group_drop.group_map_id >= 0 {
+            let gm = self.group_drop.group_map_id as u16;
+            if self.can_use_grind_map(gm, cur_task) {
+                return gm;
+            }
+            if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(gm, cur_task, |m| {
+                self.survival.is_map_locked(m, cur_task)
+            }) {
+                return sd;
+            }
+        }
+        if self.profile.is_map12k_pipeline() && cur_task >= 17 {
+            let pm = self.profile.effective_post_quest_map_id();
+            if self.can_use_grind_map(pm, cur_task) {
+                return pm;
+            }
+        }
+        if self.profile.is_windt_pipeline() && cur_task >= 20 && !self.profile.stage2_use_stage1 && self.profile.stage2_farm_map_id >= 0 {
+            let sm = self.profile.stage2_farm_map_id as u16;
+            if self.can_use_grind_map(sm, cur_task) {
+                return sm;
+            }
+            if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(sm, cur_task, |m| {
+                self.survival.is_map_locked(m, cur_task)
+            }) {
+                return sd;
+            }
+        }
+        if self.profile.farm_map_id >= 0 {
+            let fm = self.profile.farm_map_id as u16;
+            if self.can_use_grind_map(fm, cur_task) {
+                return fm;
+            }
+            if self.profile.group_farm_enabled && !pre_clan_solo {
+                if let Some(sd) = crate::bot::daily_db::step_down_unlocked_group_map(fm, cur_task, |m| {
+                    self.survival.is_map_locked(m, cur_task)
+                }) {
+                    return sd;
+                }
+            }
+        }
+        if let Some(om) = self.override_map_id {
+            if self.can_use_grind_map(om, cur_task) {
+                return om;
+            }
+        }
+        if !self.profile.dynamic_power_map {
+            let def = match st.gender {
+                1 => self.profile.default_map_nm,
+                2 => self.profile.default_map_xd,
+                _ => self.profile.default_map_td,
+            };
+            if def >= 0 && self.can_use_grind_map(def as u16, cur_task) {
+                return def as u16;
+            }
+        }
+        self.survival.select_dynamic_power_map(st.gender, st.power, cur_task)
+    }
+
+    pub(crate) fn handle_milestone(
+        &mut self,
+        st: &mut SessionState,
+        graph: &MapGraph,
+        world: &SharedWorld,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+        events: &mut Vec<BotEvent>,
+    ) -> bool {
+        if self.clan_create.auto_create_active
+            || self
+                .clan_create
+                .should_activate_profile_auto_create(st, &self.profile, self.clan.is_clone_pipeline_active())
+        {
+            return false;
+        }
+        if self.clan.is_clone_pipeline_active() && !self.clan.is_clone_pipeline_done(st) {
+            return false;
+        }
+        let (sub, main) = (st.task.current_sub_name().to_lowercase(), st.task.name.to_lowercase());
+        let effective_has_clan =
+            st.has_clan() || (self.clan.is_clone_pipeline_active() && self.clan.is_clone_pipeline_done(st));
+        if !evaluate_milestone_with_overrides(
+            &self.profile,
+            self.target_task_override,
+            self.target_power_override,
+            st.power,
+            st.task.task_id as i32,
+            effective_has_clan,
+            &sub,
+            &main,
+        ) {
+            return false;
+        }
+        let immediate_tab1_handoff = self.profile.is_map12k_pipeline()
+            && st.task.task_id >= 17
+            && self.profile.effective_target_power() == 0;
+        if !immediate_tab1_handoff && self.achievement.wants_milestone_claim(st, &self.profile, &mut self.survival) {
+            self.achievement.begin_milestone_claim(st, now_ms);
+            if let Some(amsg) = self.achievement.tick(st, &mut self.nav, now_ms, out, events) {
+                if self.nav.is_busy() {
+                    out.extend(self.nav.tick(st, graph, world, now_ms));
+                }
+                self.set_state(if self.nav.is_busy() { "TRAVEL" } else { "DAILY" }, &amsg);
+                return true;
+            }
+        }
+        if !self.milestone_sent {
+            self.milestone_sent = true;
+            events.push(BotEvent::MilestoneDone(format!(
+                "Đạt mốc {} — SM={} | {}",
+                self.profile.milestone_mode,
+                st.power,
+                task_title(st)
+            )));
+        }
+        if self.profile.on_milestone_done == "keep_farming" {
+            return false;
+        }
+        if self.profile.on_milestone_done == "stand_home" {
+            let home = st.gender as u16 + 21;
+            if st.map_id != home {
+                self.nav.goto(home, st.map_id);
+                self.set_state("STORE", "Đạt mốc -> về nhà đứng nghỉ");
+                return true;
+            }
+            self.set_state("DONE", &format!("HOÀN THÀNH MỐC ({} SM)", st.power));
+            return true;
+        }
+        self.set_state("DONE", &format!("Đạt mốc {} SM -> xoay acc", st.power));
+        events.push(BotEvent::RequestExit);
+        true
+    }
+
+    pub(crate) fn sample_power_rate(&mut self, power: i64, now_ms: i64) {
+        if power <= 0 {
+            return;
+        }
+        if self.session_start_ms == 0 || self.session_start_power <= 0 || power < self.session_start_power {
+            self.session_start_ms = now_ms;
+            self.session_start_power = power;
+            return;
+        }
+        let elapsed = now_ms - self.session_start_ms;
+        if elapsed >= 10_000 && power > self.session_start_power {
+            self.power_per_min = (power - self.session_start_power) * 60_000 / elapsed;
+        }
+    }
+}

@@ -25,6 +25,9 @@ pub fn handle_map_info(
     st.other_flags.clear();
     st.items.clear();
     st.mobs.clear();
+    st.mob_last_1hp_ms.fill(0);
+    st.last_attack_sent_ms = 0;
+    st.last_attack_mob_ids.clear();
     st.npcs.clear();
     st.waypoints.clear();
 
@@ -307,19 +310,21 @@ pub fn parse_other_char_core(
     clan_id: i32,
     rd: &mut Reader<'_>,
     prev_flag: i8,
+    parts_out: &mut std::collections::HashMap<i32, (i16, i16, i16, i16)>,
 ) -> io::Result<OtherCharState> {
     let _lvl = rd.read_i8()?;
     let _inv = rd.read_bool()?;
     let type_pk = rd.read_i8()?;
     let _nclass = rd.read_i8()?;
     let gender = rd.read_i8()?;
-    let _head = rd.read_i16()?;
+    let head = rd.read_i16()?;
     let name = rd.read_utf()?;
     let hp = rd.read_i64()?;
     let max_hp = rd.read_i64()?;
-    let _body = rd.read_i16()?;
-    let _leg = rd.read_i16()?;
-    let _bag = rd.read_i16()?;
+    let body = rd.read_i16()?;
+    let leg = rd.read_i16()?;
+    let bag = rd.read_i16()?;
+    parts_out.insert(cid, (head, body, leg, bag));
     let _b = rd.read_i8()?;
     let x = rd.read_i16()?;
     let y = rd.read_i16()?;
@@ -348,8 +353,13 @@ pub fn parse_other_char_core(
 }
 
 /// Decode `cmd=-5` (`PLAYER_ADD`, `Controller.cs:4015-4095`): `readCharInfo` + `_tp/_monkey/_mount/cFlag`.
-pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Result<OtherCharState> {
-    let mut oc = parse_other_char_core(cid, clan_id, rd, 0)?;
+pub fn parse_other_char(
+    cid: i32,
+    clan_id: i32,
+    rd: &mut Reader<'_>,
+    parts_out: &mut std::collections::HashMap<i32, (i16, i16, i16, i16)>,
+) -> io::Result<OtherCharState> {
+    let mut oc = parse_other_char_core(cid, clan_id, rd, 0, parts_out)?;
     if rd.remaining() >= 5 {
         let _tp = rd.read_i8().ok();
         let _monkey = rd.read_i8().ok();
@@ -361,18 +371,81 @@ pub fn parse_other_char(cid: i32, clan_id: i32, rd: &mut Reader<'_>) -> io::Resu
     Ok(oc)
 }
 
+/// Decode `cmd=-9` (`MOB_HP`) & `cmd=45` (`MOB_MISS` / quái né):
+/// Mirrors `Controller.cs:4156/4179`:
+/// - `cmd=-9` with `dmg==0` resets mob `(x, y)` to `(x_first, y_first)` spawn anchor.
+/// - `cmd=-9` with `dmg==1` is TeaMobi's periodic mob HP regen tick (NOT a player hit!).
+/// - `cmd=-9` with `dmg==0 && hp==1 && prev_hp==1` within 650ms of dropping to 1 HP is server echo (NOT a hit!).
+pub fn handle_mob_hp_or_miss(cmd: i8, rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -> io::Result<()> {
+    let idx = rd.read_u8()? as usize;
+    let hp = rd.read_i64()?;
+    let dmg = if cmd == -9 && rd.remaining() >= 8 {
+        rd.read_i64().unwrap_or(1)
+    } else {
+        0
+    };
+    let (mob_id, prev_hp) = if let Some(m) = st.mobs.get_mut(idx) {
+        let php = m.hp;
+        m.hp = hp;
+        if cmd == -9 && dmg == 0 {
+            m.x = m.x_first;
+            m.y = m.y_first;
+        }
+        if cmd == -9 && hp <= 0 {
+            m.is_die = true;
+            m.status = 0;
+        } else if hp > 0 && (m.is_die || m.status == 0) {
+            m.is_die = false;
+            m.status = 5;
+        }
+        (Some(m.mob_id), php)
+    } else {
+        (None, 0)
+    };
+    if cmd == -9 && dmg == 1 {
+        return Ok(());
+    }
+    if let Some(mid) = mob_id {
+        let slot = mid as usize;
+        if cmd == -9 && dmg == 0 && hp == 1 && prev_hp == 1 && slot < st.mob_last_1hp_ms.len() {
+            let t = st.mob_last_1hp_ms[slot];
+            if t > 0 && now_ms.saturating_sub(t) <= 650 {
+                return Ok(());
+            }
+        }
+        if cmd == -9 && dmg > 1 && hp == 1 && slot < st.mob_last_1hp_ms.len() {
+            st.mob_last_1hp_ms[slot] = now_ms;
+        }
+        let ours = st.last_attack_mob_ids.contains(&mid)
+            || (st.last_attack_mob_ids.is_empty() && st.count_other_players() == 0);
+        if ours && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 800 {
+            st.last_hit_confirm_ms = now_ms;
+        }
+    }
+    Ok(())
+}
+
 /// Decode `cmd=-12` (`MOB_DIE`): mirrors `Controller.cs:4281-4327` (`b76` is signed `i8`!).
 pub fn handle_mob_die(rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -> io::Result<()> {
     let idx = rd.read_u8()? as usize;
-    st.last_hit_confirm_ms = now_ms;
-    let (mx, my) = if let Some(m) = st.mobs.get_mut(idx) {
+    let (mx, my, mob_id, was_alive) = if let Some(m) = st.mobs.get_mut(idx) {
+        let alive = !m.is_die && m.status != 0;
         m.hp = 0;
         m.is_die = true;
         m.status = 0;
-        (m.x, m.y)
+        (m.x, m.y, m.mob_id, alive)
     } else {
-        (0, 0)
+        (0, 0, idx as u8, false)
     };
+    if was_alive && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 800 {
+        let ours = st.last_attack_mob_ids.contains(&mob_id)
+            || (st.last_attack_mob_ids.is_empty()
+                && (st.count_other_players() == 0
+                    || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180)));
+        if ours {
+            st.last_hit_confirm_ms = now_ms;
+        }
+    }
     if rd.remaining() >= 9 {
         let _dmg = rd.read_i64()?;
         let _crit = rd.read_bool()?;
@@ -404,19 +477,27 @@ pub fn handle_mob_die(rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -
 /// Decode `cmd=74` (`NPC_CHANGE` — mob turns into ground item with `player_id = 0`): mirrors `Controller.cs:4328-4351`.
 pub fn handle_mob_change_drop(rd: &mut Reader<'_>, st: &mut SessionState, now_ms: i64) -> io::Result<()> {
     let idx = rd.read_u8()? as usize;
-    st.last_hit_confirm_ms = now_ms;
-    let (mx, my, active) = if let Some(m) = st.mobs.get_mut(idx) {
+    let (mx, my, mob_id, active) = if let Some(m) = st.mobs.get_mut(idx) {
         if m.status != 0 {
             m.hp = 0;
             m.is_die = true;
             m.status = 0;
-            (m.x, m.y, true)
+            (m.x, m.y, m.mob_id, true)
         } else {
-            (m.x, m.y, false)
+            (m.x, m.y, m.mob_id, false)
         }
     } else {
-        (0, 0, false)
+        (0, 0, idx as u8, false)
     };
+    if active && st.last_attack_sent_ms > 0 && now_ms - st.last_attack_sent_ms <= 800 {
+        let ours = st.last_attack_mob_ids.contains(&mob_id)
+            || (st.last_attack_mob_ids.is_empty()
+                && (st.count_other_players() == 0
+                    || ((mx - st.cx).abs() <= 240 && (my - st.cy).abs() <= 180)));
+        if ours {
+            st.last_hit_confirm_ms = now_ms;
+        }
+    }
     if active && rd.remaining() >= 8 {
         let imid = rd.read_i16()?;
         let tid = rd.read_i16()?;
@@ -566,5 +647,60 @@ mod tests {
         handle_my_pick_item(&mut Reader::new(&buf20), &mut st, &world).unwrap();
         assert_eq!(st.xu, 2250);
         assert!(!st.items.iter().any(|i| i.item_map_id == 77));
+    }
+
+    #[test]
+    fn cmd122_sets_same_socket_login_retry_without_disconnect_notice() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        let mut st = SessionState::default();
+        let pkt = crate::proto::codec::Packet {
+            cmd: 122,
+            data: 3i16.to_be_bytes().to_vec(),
+        };
+        let _ = crate::proto::rx::handle_packet(&pkt, &mut st, &world, 10_000);
+        assert_eq!(st.login_retry_after_ms, 14_200);
+        assert!(
+            st.pending_info_queue.is_empty(),
+            "cmd=122 must NOT trigger socket close via pending_info_queue"
+        );
+    }
+
+    #[test]
+    fn cmd_neg9_ignores_regen_tick_and_1hp_echo_and_resets_pos_on_dmg0() {
+        let mut st = SessionState::default();
+        st.mobs.push(MobState {
+            mob_id: 0, template_id: 54, hp: 500, max_hp: 1000,
+            x: 340, y: 200, x_first: 220, y_first: 240,
+            status: 5, level_boss: 0, is_boss: false, is_die: false,
+        });
+        st.last_attack_sent_ms = 10_000;
+        st.last_attack_mob_ids = vec![0];
+
+        // 1. Periodic regen tick (dmg==1): updates HP but MUST NOT confirm hit!
+        let mut b_regen = Vec::new();
+        b_regen.push(0u8);
+        b_regen.extend_from_slice(&520i64.to_be_bytes());
+        b_regen.extend_from_slice(&1i64.to_be_bytes());
+        handle_mob_hp_or_miss(-9, &mut Reader::new(&b_regen), &mut st, 10_050).unwrap();
+        assert_eq!(st.mobs[0].hp, 520);
+        assert_eq!(st.last_hit_confirm_ms, 0);
+
+        // 2. Real hit drops mob to 1 HP (dmg=519): confirms hit & records 1-HP timestamp.
+        let mut b_hit = Vec::new();
+        b_hit.push(0u8);
+        b_hit.extend_from_slice(&1i64.to_be_bytes());
+        b_hit.extend_from_slice(&519i64.to_be_bytes());
+        handle_mob_hp_or_miss(-9, &mut Reader::new(&b_hit), &mut st, 10_100).unwrap();
+        assert_eq!(st.last_hit_confirm_ms, 10_100);
+
+        // 3. 300ms follow-up echo (hp=1, dmg=0): resets pos to spawn anchor, MUST NOT re-confirm hit!
+        st.last_attack_sent_ms = 10_350;
+        let mut b_echo = Vec::new();
+        b_echo.push(0u8);
+        b_echo.extend_from_slice(&1i64.to_be_bytes());
+        b_echo.extend_from_slice(&0i64.to_be_bytes());
+        handle_mob_hp_or_miss(-9, &mut Reader::new(&b_echo), &mut st, 10_400).unwrap();
+        assert_eq!((st.mobs[0].x, st.mobs[0].y), (220, 240));
+        assert_eq!(st.last_hit_confirm_ms, 10_100);
     }
 }

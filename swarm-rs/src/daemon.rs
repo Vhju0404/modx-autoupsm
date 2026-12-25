@@ -87,7 +87,8 @@ async fn emit_stdout(out_mu: &Arc<Mutex<io::Stdout>>, ev: &DaemonEvent<'_>) {
 /// Automatically stops every active session when STDIN hits EOF (Go QLTK exits).
 pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    let active: Arc<Mutex<HashMap<String, oneshot::Sender<()>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let active: Arc<Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>> = Arc::new(Mutex::new(HashMap::new()));
+    let mut next_gen: u64 = 1;
 
     emit_stdout(
         &stdout,
@@ -149,7 +150,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 profile,
             } => {
                 // Cancel any prior task for the same account_id
-                if let Some(prev) = active.lock().await.remove(&account_id) {
+                if let Some((_, prev)) = active.lock().await.remove(&account_id) {
                     let _ = prev.send(());
                 }
                 let base_proxy = if proxy.trim().is_empty() || proxy.trim().eq_ignore_ascii_case("home") || proxy.trim().eq_ignore_ascii_case("direct") {
@@ -198,8 +199,10 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                     assigned_clan_name,
                     clan_join_mode,
                 };
+                let my_gen = next_gen;
+                next_gen = next_gen.wrapping_add(1);
                 let (stop_tx, stop_rx) = oneshot::channel();
-                active.lock().await.insert(account_id.clone(), stop_tx);
+                active.lock().await.insert(account_id.clone(), (my_gen, stop_tx));
                 emit_stdout(
                     &stdout,
                     &DaemonEvent {
@@ -218,7 +221,12 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 let aid = account_id.clone();
                 tokio::spawn(async move {
                     let outcome = run_farm_session(&cfg, w, g, profile, Some(stop_rx), false).await;
-                    act_ref.lock().await.remove(&aid);
+                    {
+                        let mut guard = act_ref.lock().await;
+                        if guard.get(&aid).map(|(gen, _)| *gen) == Some(my_gen) {
+                            guard.remove(&aid);
+                        }
+                    }
                     let reason = format!("{:?}", outcome);
                     emit_stdout(
                         &out_ref,
@@ -233,7 +241,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 });
             }
             DaemonOp::Stop { account_id } => {
-                if let Some(tx) = active.lock().await.remove(&account_id) {
+                if let Some((_, tx)) = active.lock().await.remove(&account_id) {
                     let _ = tx.send(());
                 }
             }
@@ -243,7 +251,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
 
     // Cancel all active sessions cleanly before exit
     let mut map = active.lock().await;
-    for (_, tx) in map.drain() {
+    for (_, (_, tx)) in map.drain() {
         let _ = tx.send(());
     }
 }

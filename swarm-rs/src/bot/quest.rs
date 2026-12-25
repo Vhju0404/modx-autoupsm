@@ -231,6 +231,11 @@ impl QuestEngine {
         if crate::bot::challenge::is_challenge_quest_step(st.task.task_id, st.task.index, &sub_fold) {
             return true;
         }
+        if prof.is_windt_dhvt_enabled()
+            && crate::bot::dhvt_rules::is_on_task20_dhvt(st.task.task_id, st.task.index, st.task.current_sub_name())
+        {
+            return false;
+        }
         if !self.should_run_quest_now_with_override(st, prof, task_ov) {
             return false;
         }
@@ -352,6 +357,12 @@ impl QuestEngine {
 
         let req_pow = extract_power_requirement(&sub_low);
         if (req_pow > 0 && st.power < req_pow) || (task_map_id == -3 && req_pow <= 0) {
+            return (false, false, String::new(), false);
+        }
+        // Yield NV #20.1 (Đại hội võ thuật) to integrated `DhvtEngine` (so `"farm"` wait mode falls through to FARM cleanly)
+        if prof.is_windt_dhvt_enabled()
+            && crate::bot::dhvt_rules::is_on_task20_dhvt(st.task.task_id, st.task.index, st.task.current_sub_name())
+        {
             return (false, false, String::new(), false);
         }
 

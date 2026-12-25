@@ -307,6 +307,8 @@ pub struct SkillLearnEngine {
     pub buy_sent_ms: i64,
     pub backoff_until_ms: i64,
     pub active_session: bool,
+    pub last_timer_emitted_ms: i64,
+    pub standalone_done_emitted: bool,
 }
 
 impl SkillLearnEngine {
@@ -315,6 +317,7 @@ impl SkillLearnEngine {
         self.travel_started_ms = 0;
         self.buy_sent_ms = 0;
         self.active_session = false;
+        self.standalone_done_emitted = false;
     }
 
     pub fn apply_synced_learn_state(&mut self, ready_unix_ms: i64, label: &str, master_map: i32, master_npc: i32) {
@@ -372,7 +375,7 @@ impl SkillLearnEngine {
         None
     }
 
-    fn read_current_skill_levels(st: &SessionState, world: &SharedWorld) -> HashMap<i32, i32> {
+    pub(crate) fn read_current_skill_levels(st: &SessionState, world: &SharedWorld) -> HashMap<i32, i32> {
         let mut map = HashMap::new();
         let Ok(meta) = world.meta.read() else { return map };
         for sid in &st.skill_ids {

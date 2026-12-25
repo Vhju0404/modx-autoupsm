@@ -501,6 +501,14 @@ pub fn with_sticky_session(mut item: ProxyItem, session_id: &str) -> ProxyItem {
         return item;
     }
     let low = item.username.to_ascii_lowercase();
+    if let Some(pos) = low.find("{session}") {
+        let mut rebuilt = String::with_capacity(item.username.len() + sid.len());
+        rebuilt.push_str(&item.username[..pos]);
+        rebuilt.push_str(&sid);
+        rebuilt.push_str(&item.username[pos + "{session}".len()..]);
+        item.username = rebuilt;
+        return item;
+    }
     for marker in ["-session-", "_session_"] {
         if let Some(pos) = low.find(marker) {
             let val_start = pos + marker.len();
@@ -516,13 +524,6 @@ pub fn with_sticky_session(mut item: ProxyItem, session_id: &str) -> ProxyItem {
             item.username = rebuilt;
             return item;
         }
-    }
-    if let Some(pos) = low.find("{session}") {
-        let mut rebuilt = String::with_capacity(item.username.len() + sid.len());
-        rebuilt.push_str(&item.username[..pos]);
-        rebuilt.push_str(&sid);
-        rebuilt.push_str(&item.username[pos + "{session}".len()..]);
-        item.username = rebuilt;
     }
     item
 }

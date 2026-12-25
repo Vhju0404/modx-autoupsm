@@ -87,10 +87,10 @@ window.MX.SettingsTab = (function () {
           </div>
           <div class="field"><label>Cổng Socket nội bộ (127.0.0.1)</label><input type="number" id="s-port" value="${cfg.socket_port || 20278}" min="1024" max="65535" /></div>
           <div class="field"><label>Cổng Web UI nội bộ (127.0.0.1)</label><input type="number" id="s-uiport" value="${cfg.ui_port || 20279}" min="1024" max="65535" /></div>
-          <div class="field" style="grid-column:span 2;"><label>Đường dẫn file Game (.exe)</label><input type="${privOn ? 'password' : 'text'}" id="s-exe" value="${esc(cfg.game_exe_path || 'game\\NroClient250.exe')}" /></div>
+          <div class="field" style="grid-column:span 2;"><label>Đường dẫn file Game (.exe)</label><input type="${privOn ? 'password' : 'text'}" id="s-exe" value="${esc(cfg.game_exe_path || 'game\\nro-client.exe')}" /></div>
         </div>
         <div class="small-sub" style="margin-top:8px;">
-          🛡️ <b>Chống tắt oan 3 chốt khi gặp Boss / map đông:</b> Vượt ngưỡng sẽ xả nhẹ RAM trước (.NET GC + EmptyWorkingSet) → chỉ restart mềm nếu giữ vượt ngưỡng <b>liên tục ≥ 3 phút</b> và đang yên ổn ở trạng thái <b>FARM</b> (không cắt ngang lúc cất đồ / bán rác / mua buff).
+          🛡️ <b>Chống tắt oan 3 chốt khi gặp Boss / map đông:</b> Vượt ngưỡng sẽ xả nhẹ RAM trước (EmptyWorkingSet) → chỉ restart mềm nếu giữ vượt ngưỡng <b>liên tục ≥ 3 phút</b> và đang yên ổn ở trạng thái <b>FARM</b> (không cắt ngang lúc cất đồ / bán rác / mua buff).
         </div>
         <div class="check-grid" style="margin-top:10px;">
           <label class="check-row"><input type="checkbox" id="s-grid" ${cfg.auto_arrange_grid ? 'checked' : ''} /> Tự động sắp xếp tab (cũ lên trước, mới ra sau, tắt tự dồn)</label>
@@ -117,14 +117,17 @@ window.MX.SettingsTab = (function () {
         </div>
 
         <div class="card">
-          <div class="card-title">🌙 Bảo Trì Thông Minh (Tự Bắt Mốc ≤ 1 Phút &amp; Dò 60s)</div>
-          <div class="small-sub" style="margin-bottom:10px;color:var(--green);">
-            ✅ <b>Chế độ tự động luôn bật 24/7:</b> Game báo bảo trì trước 30p/15p/5p vẫn tiếp tục farm; tới khi game báo còn <b>≤ 1 phút</b> (hoặc bảo trì đột xuất vài phút) sẽ tự đóng sạch tab cho VPS nghỉ → tự dò bắt tay máy chủ NRO mỗi <b>60 giây</b> → bung lại ngay khi server lên!
+          <div class="card-title">
+            <span>🌙 Bảo Trì Thông Minh (Giờ Việt Nam · UTC+7)</span>
+            <span class="badge b-sky" style="font-size:11px;">🕒 Giờ VN: ${(() => { const d = new Date(Date.now() + 7 * 3600000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()} (UTC+7)</span>
           </div>
-          <label class="check-row" style="margin-bottom:10px;"><input type="checkbox" id="s-maint-on" ${cfg.maintenance_enabled ? 'checked' : ''} /> Bật thêm khung giờ nghỉ cố định dự phòng (tùy chọn)</label>
+          <div class="small-sub" style="margin-bottom:10px;color:var(--green);">
+            ✅ <b>Chế độ tự động luôn bật 24/7:</b> Luôn tính theo <b>giờ Việt Nam (UTC+7)</b> (không bị lệch múi giờ VPS). Game báo trước (30p/15p/lúc 03h30) vẫn farm bình thường; chỉ nghỉ khi còn <b>≤ 1 phút</b> hoặc dò bắt tay máy chủ đang chạy thật sự mất kết nối → tự dò lại mỗi <b>20 giây</b>!
+          </div>
+          <label class="check-row" style="margin-bottom:10px;"><input type="checkbox" id="s-maint-on" ${cfg.maintenance_enabled ? 'checked' : ''} /> Bật khung giờ nghỉ định kỳ hằng ngày theo giờ VN (mặc định NRO 03:30 – 04:00, chưa tính bảo trì đột xuất)</label>
           <div class="form-grid">
-            <div class="field"><label>Giờ bắt đầu nghỉ (HH:MM)</label><input type="text" id="s-maint-s" value="${esc(cfg.maintenance_start || '02:55')}" /></div>
-            <div class="field"><label>Giờ mở lại (HH:MM)</label><input type="text" id="s-maint-e" value="${esc(cfg.maintenance_end || '04:05')}" /></div>
+            <div class="field"><label>Giờ bắt đầu nghỉ (HH:MM · giờ VN)</label><input type="text" id="s-maint-s" value="${esc(cfg.maintenance_start || '03:30')}" /></div>
+            <div class="field"><label>Giờ mở lại (HH:MM · giờ VN)</label><input type="text" id="s-maint-e" value="${esc(cfg.maintenance_end || '04:00')}" /></div>
           </div>
         </div>
       </div>
@@ -165,9 +168,7 @@ window.MX.SettingsTab = (function () {
         </div>
         <div class="check-grid" style="margin-top:8px;">
           <label class="check-row"><input type="checkbox" id="s-tg-mile" ${cfg.notify_on_milestone !== false ? 'checked' : ''} /> 🏆 Hoàn thành Mốc Sức Mạnh / Nhiệm Vụ</label>
-          <label class="check-row"><input type="checkbox" id="s-tg-skh" ${cfg.notify_on_skh ? 'checked' : ''} /> Rớt đồ SKH phụ</label>
-          <label class="check-row"><input type="checkbox" id="s-tg-box" ${cfg.notify_on_box_full ? 'checked' : ''} /> Full rương nhà</label>
-          <label class="check-row"><input type="checkbox" id="s-tg-gem" ${cfg.notify_on_low_gem ? 'checked' : ''} /> Sắp hết ngọc</label>
+          <label class="check-row"><input type="checkbox" id="s-tg-gem" ${cfg.notify_on_low_gem ? 'checked' : ''} /> 💎 Sắp hết ngọc</label>
         </div>
       </div>
 
@@ -276,9 +277,9 @@ window.MX.SettingsTab = (function () {
           telegram_bot_token: document.getElementById('s-tg-token').value.trim(),
           telegram_chat_id: document.getElementById('s-tg-chat').value.trim(),
           notify_on_milestone: document.getElementById('s-tg-mile').checked,
-          notify_on_skh: document.getElementById('s-tg-skh').checked,
-          notify_on_full_set: true,
-          notify_on_box_full: document.getElementById('s-tg-box').checked,
+          notify_on_skh: false,
+          notify_on_full_set: false,
+          notify_on_box_full: false,
           notify_on_low_gem: document.getElementById('s-tg-gem').checked,
           notify_on_proxy_die: true,
           privacy_mode: Boolean(window.MX.privacy.isOn()),

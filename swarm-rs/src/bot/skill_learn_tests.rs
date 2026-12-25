@@ -125,7 +125,7 @@ fn full_lifecycle_buy_confirm_never_captoc_and_claim() {
     // Step 3: skill shop open -> buy_item(3, 123, 0) for TTNL Lv2 (step-by-step Lv1 -> Lv2, NOT skipping to Lv3!)
     st.shop_open = true;
     st.shop_type = 1;
-    st.shop_items.push(ShopItem { template_id: 123, buy_coin: 0, buy_gold: 0, power_require: 120_000, options: vec![] });
+    st.shop_items.push(ShopItem { template_id: 123, buy_coin: 0, buy_gold: 0, power_require: 120_000, options: vec![], ..Default::default() });
     assert!(eng.tick_learn_skills_at(&mut st, &prof, &mut surv, &graph, &world, &mut nav, 12_000, 12_000, &mut out, &mut evs).is_some());
     assert!(out.iter().any(|p| p.cmd == 6 && p.data[0] == 3));
     out.clear();

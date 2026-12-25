@@ -8,6 +8,9 @@ window.MX.state = {
   clan_rows: [],
   clan_summary: {},
   clan_config: {},
+  clan_join: {},
+  windt: {},
+  skill_tool: {},
   gold_mules: [],
   profiles: [],
   servers: [],
@@ -193,13 +196,16 @@ function applyLiveSnapshot(snap, forceAccept) {
   window.MX.state.clan_rows = snap.clan_rows || [];
   window.MX.state.clan_summary = snap.clan_summary || {};
   if (snap.clan_config) window.MX.state.clan_config = snap.clan_config;
+  if (snap.clan_join) window.MX.state.clan_join = snap.clan_join;
+  if (snap.windt) window.MX.state.windt = snap.windt;
+  if (snap.skill_tool) window.MX.state.skill_tool = snap.skill_tool;
   if (Array.isArray(snap.gold_mules)) window.MX.state.gold_mules = snap.gold_mules;
   window.MX.state.loot_report = snap.loot_report || {};
   window.MX.state.loot_history = snap.loot_history || [];
   window.MX.state.logs = snap.logs || [];
   renderGlobalChrome();
   const privChanged = prevPriv !== window.MX.privacy.isOn();
-  if (privChanged || window.MX.state.activeTab === 'accounts' || window.MX.state.activeTab === 'loot' || window.MX.state.activeTab === 'clan') {
+  if (privChanged || window.MX.state.activeTab === 'accounts' || window.MX.state.activeTab === 'loot' || window.MX.state.activeTab === 'clan' || window.MX.state.activeTab === 'windt' || window.MX.state.activeTab === 'skill') {
     renderActiveTab(privChanged);
   }
 }
@@ -271,7 +277,20 @@ function renderGlobalChrome() {
 
   document.getElementById('badge-accounts').textContent = s.total_accounts || 0;
   const clanBadge = document.getElementById('badge-clan');
-  if (clanBadge) clanBadge.textContent = (window.MX.state.clan_rows || []).length;
+  if (clanBadge) {
+    const cj = window.MX.state.clan_join || {};
+    clanBadge.textContent = Array.isArray(cj.leaders) ? cj.leaders.length : 0;
+  }
+  const windtBadge = document.getElementById('badge-windt');
+  if (windtBadge) {
+    const wdt = window.MX.state.windt || {};
+    windtBadge.textContent = Array.isArray(wdt.rows) ? wdt.rows.length : 0;
+  }
+  const skillBadge = document.getElementById('badge-skill');
+  if (skillBadge) {
+    const skl = window.MX.state.skill_tool || {};
+    skillBadge.textContent = Array.isArray(skl.rows) ? skl.rows.length : 0;
+  }
   document.getElementById('badge-profiles').textContent = (window.MX.state.profiles || []).length;
   document.getElementById('badge-skh').textContent = s.done_accounts || 0;
   document.getElementById('badge-proxy').textContent = s.total_proxies || 0;
@@ -347,9 +366,12 @@ function renderLogs() {
 
 function renderActiveTab(force) {
   const tab = window.MX.state.activeTab;
+  document.body.classList.toggle('theme-windt', tab === 'windt');
   if (tab === 'accounts') window.MX.AccountsTab.render();
-  else if (tab === 'clan' && window.MX.ClanTab) window.MX.ClanTab.render();
+  else if (tab === 'clan' && window.MX.ClanTab) window.MX.ClanTab.render(force);
   else if (tab === 'profiles' && force) window.MX.ProfilesTab.render();
+  else if (tab === 'windt' && window.MX.WinDtTab) window.MX.WinDtTab.render(force);
+  else if (tab === 'skill' && window.MX.SkillTab) window.MX.SkillTab.render(force);
   else if (tab === 'loot') window.MX.LootTab.render();
   else if (tab === 'proxy' && force) window.MX.ProxyTab.render();
   else if (tab === 'settings' && force) window.MX.SettingsTab.render();
@@ -369,6 +391,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.onclick = () => {
       const tab = btn.dataset.tab;
       window.MX.state.activeTab = tab;
+      document.body.classList.toggle('theme-windt', tab === 'windt');
       document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
       document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
       renderActiveTab(true);
@@ -383,7 +406,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
           <button type="button" id="run-mode-visible" class="btn btn-secondary" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 12px;text-align:left;height:auto;border:1px solid var(--border);border-radius:10px;">
             <span style="font-size:14px;font-weight:700;color:#fff;">👁 1. Chạy hiện tab</span>
-            <span style="font-size:11.5px;color:var(--text-dim);font-weight:400;line-height:1.4;white-space:normal;">Mở cửa sổ <b>NroClient250.exe</b> có hình trực tiếp để soi / cầm tay (hợp dàn nhỏ).</span>
+            <span style="font-size:11.5px;color:var(--text-dim);font-weight:400;line-height:1.4;white-space:normal;">Mở cửa sổ <b>Client Rust Full v250</b> (<code>nro-client.exe</code>) đủ giao diện gốc để soi / cầm tay.</span>
           </button>
           <button type="button" id="run-mode-headless" class="btn btn-sky" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 12px;text-align:left;height:auto;border:1px solid rgba(56,189,248,0.45);border-radius:10px;">
             <span style="font-size:14px;font-weight:700;color:#7dd3fc;">👻 2. Chạy ẩn tab</span>

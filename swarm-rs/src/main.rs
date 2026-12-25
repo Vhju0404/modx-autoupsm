@@ -1,16 +1,3 @@
-mod accounts;
-mod bot;
-mod daemon;
-mod ipc;
-mod proto;
-mod proxy;
-mod session;
-mod session_conn;
-mod state;
-mod text;
-mod viewer_wire;
-mod world;
-
 use std::env;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,13 +6,13 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
-use crate::accounts::load_accounts_file;
-use crate::bot::profile::FarmProfile;
-use crate::daemon::run_daemon;
-use crate::proxy::ProxyConfig;
-use crate::session::{run_farm_session, run_to_world, ServerEndpoint, SessionConfig, SessionOutcome};
-use crate::world::graph::MapGraph;
-use crate::world::shared::SharedWorld;
+use nro_swarm::accounts::load_accounts_file;
+use nro_swarm::bot::profile::FarmProfile;
+use nro_swarm::daemon::run_daemon;
+use nro_swarm::proxy::ProxyConfig;
+use nro_swarm::session::{run_farm_session, run_to_world, ServerEndpoint, SessionConfig, SessionOutcome};
+use nro_swarm::world::graph::MapGraph;
+use nro_swarm::world::shared::SharedWorld;
 
 fn resolve_assets_dir() -> PathBuf {
     for cand in [
@@ -135,6 +122,12 @@ async fn main() {
         return;
     }
 
+    if let Ok(cache_p) = env::var("NRO_SHOP_CACHE_PATH") {
+        let trimmed = cache_p.trim();
+        if !trimmed.is_empty() {
+            nro_swarm::bot::shop_gear_cache::init_disk_cache(std::path::Path::new(trimmed));
+        }
+    }
     let world = SharedWorld::load(&assets_dir);
     let graph = Arc::new(MapGraph::nro_default());
 

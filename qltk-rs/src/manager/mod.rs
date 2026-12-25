@@ -3,10 +3,16 @@ pub mod challenge;
 pub mod challenge_pool;
 pub mod clan;
 pub mod clan_aux;
+pub mod clan_join;
 pub mod events;
 pub mod group_farm;
 pub mod ops;
+pub mod skill_tool;
 pub mod watchdog;
+pub mod windt;
+pub mod windt_auto;
+pub mod windt_dhvt;
+pub mod windt_group;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -20,14 +26,17 @@ use crate::model::{now_unix_ms, Account, AccountRuntime, AppSettings, LogEntry};
 use crate::notify::TelegramClient;
 use crate::shard_pool::{ShardPool, SwarmLaunchSpec};
 use crate::store::{layout, Store};
-use crate::viewer_proc::ViewerManager;
+use crate::viewer_proc::{ClientLaunchSpec, ViewerManager};
 
 use self::captcha_charm::CaptchaGateState;
 use self::challenge::ChallengeCoordinator;
 use self::clan::ClanState;
+use self::clan_join::ClanJoinLiveState;
 use self::events::ManagerHubBridge;
 use self::group_farm::GroupFarmEngine;
+use self::skill_tool::SkillToolLiveState;
 use self::watchdog::MaintState;
+use self::windt::WinDtLiveState;
 
 const MAX_LOG_ENTRIES: usize = 500;
 const SAME_IP_LAUNCH_GAP_MS: i64 = 1200;
@@ -167,6 +176,9 @@ pub struct Manager {
     pub maint: Mutex<MaintState>,
     pub captcha_gate: Mutex<CaptchaGateState>,
     pub clan_state: Mutex<ClanState>,
+    pub cj_state: Mutex<ClanJoinLiveState>,
+    pub windt_state: Mutex<WinDtLiveState>,
+    pub skill_state: Mutex<SkillToolLiveState>,
     pub clan_coord_lock: AsyncMutex<()>,
     pub group_farm: Mutex<GroupFarmEngine>,
     pub challenge: Mutex<ChallengeCoordinator>,
@@ -190,7 +202,8 @@ impl Manager {
             }
         });
 
-        let shards = Arc::new(ShardPool::new(base_dir.clone(), on_swarm_exit));
+        let shop_cache = store.data_dir().join("shop_gear_cache.json");
+        let shards = Arc::new(ShardPool::new(base_dir.clone(), shop_cache, on_swarm_exit));
         let viewers = Arc::new(ViewerManager::new(base_dir));
 
         let mgr = Arc::new(Self {
@@ -203,6 +216,9 @@ impl Manager {
             maint: Mutex::new(MaintState::default()),
             captcha_gate: Mutex::new(CaptchaGateState::default()),
             clan_state: Mutex::new(ClanState::default()),
+            cj_state: Mutex::new(ClanJoinLiveState::default()),
+            windt_state: Mutex::new(WinDtLiveState::default()),
+            skill_state: Mutex::new(SkillToolLiveState::default()),
             clan_coord_lock: AsyncMutex::new(()),
             group_farm: Mutex::new(GroupFarmEngine::default()),
             challenge: Mutex::new(ChallengeCoordinator::default()),
@@ -223,6 +239,9 @@ impl Manager {
 
     pub async fn stop(self: &Arc<Self>) {
         self.set_auto_running_with_mode(false, "");
+        self.stop_clan_join().await;
+        self.stop_all_windt().await;
+        self.stop_all_skill_tool().await;
         self.stop_all_tabs().await;
         self.viewers.close_all();
         self.shards.shutdown();
@@ -246,11 +265,8 @@ impl Manager {
             "visible" => "visible",
             _ => "",
         };
-        {
-            let mut st = self.state.lock().unwrap();
-            st.auto_running = on;
-            st.auto_run_mode = if on { clean.to_string() } else { String::new() };
-        }
+        if on { self.clear_dynamic_maintenance(); }
+        { let mut st = self.state.lock().unwrap(); st.auto_running = on; st.auto_run_mode = if on { clean.to_string() } else { String::new() }; }
         self.notify_ui();
     }
 
@@ -280,6 +296,7 @@ impl Manager {
     }
 
     fn plan_batch_start(&self, ids: &[String], mode: &str) -> Vec<String> {
+        self.clear_dynamic_maintenance();
         let cfg = self.store.get_settings();
         let max_tabs = self.effective_max_tabs(&cfg);
         let accs: HashMap<String, Account> = self.store.get_accounts().into_iter().map(|a| (a.id.clone(), a)).collect();
@@ -291,7 +308,7 @@ impl Manager {
 
         for id in ids {
             let Some(acc) = accs.get(id) else { continue };
-            if acc.done {
+            if self.check_and_finalize_tab1_done_before_start(acc) {
                 st.desired_running.remove(id);
                 st.remove_from_queue_locked(id);
                 let rt = st.runtimes.entry(id.clone()).or_default();
@@ -336,10 +353,6 @@ impl Manager {
 
     pub async fn start_headless(self: &Arc<Self>, ids: &[String]) {
         self.reset_circuit_breaker(ids);
-        // Close any open viewers so they cleanly become headless without reconnecting!
-        for id in ids {
-            self.viewers.close_viewer(id);
-        }
         let immediate = self.plan_batch_start(ids, "headless");
         self.notify_ui();
         self.launch_parallel(immediate, Some("headless"), false).await;
@@ -354,25 +367,95 @@ impl Manager {
         if cfg.auto_arrange_grid {
             let mgr = self.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(650)).await;
+                tokio::time::sleep(Duration::from_millis(900)).await;
                 mgr.arrange_all_windows_opts(true);
             });
         }
     }
 
-    /// Instant "Soi Tab": attaches live Rust `nro-viewer.exe` to an already-running headless account
-    /// WITHOUT disconnecting or relogging! If stopped, starts it + opens viewer.
+    fn is_swarm_in_world(&self, account_id: &str) -> bool {
+        if !self.shards.is_account_active(account_id) {
+            return false;
+        }
+        let st = self.state.lock().unwrap();
+        st.runtimes
+            .get(account_id)
+            .map(|r| r.connected && (r.map_id >= 0 || !r.char_name.is_empty()))
+            .unwrap_or(false)
+    }
+
+    /// "Soi Tab": focuses an already-open full Rust client (`game\nro-client.exe`),
+    /// attaches ZERO-DISCONNECT live relay on an already-InWorld headless swarm account (`< 1s`,
+    /// 0 logout, 0 `cmd=122`), or launches standalone `game\nro-client.exe` when stopped/pre-world.
     pub async fn peek_account(self: &Arc<Self>, id: &str) {
         self.reset_circuit_breaker(&[id.to_string()]);
-        let already_alive = self.shards.is_account_active(id);
-        if already_alive {
-            let _ = self.open_viewer_for_account(id, true);
-            self.notify_ui();
+        if self.viewers.focus_or_show(id) {
+            return;
+        }
+        if self.is_swarm_in_world(id) && self.hub.send_to(id, "open_live_relay", None) {
             return;
         }
         let immediate = self.plan_batch_start(&[id.to_string()], "visible");
         self.notify_ui();
         self.launch_parallel(immediate, Some("visible"), true).await;
+    }
+
+    /// Spawn zero-disconnect `game\nro-client.exe` attached to an active `nro-swarm` local loopback relay.
+    pub fn open_live_relay_viewer(self: &Arc<Self>, account_id: &str, relay_port: u16) {
+        if relay_port == 0 || !self.shards.is_account_active(account_id) {
+            return;
+        }
+        if self.viewers.focus_or_show(account_id) {
+            return;
+        }
+        let Some(mut acc) = self.store.get_account_by_id(account_id) else {
+            return;
+        };
+        let Some(server) = self.store.get_server_by_id(&acc.server_id) else {
+            return;
+        };
+        let prof = self.store.get_profile_by_id(&acc.profile_id).unwrap_or_default();
+        let cfg = self.store.get_settings();
+        let title = self.build_window_title(&acc, &server.name, cfg.privacy_mode);
+        acc.password.clear();
+        acc.password_enc.clear();
+        let cspec = ClientLaunchSpec {
+            account: acc.clone(),
+            server,
+            profile: prof,
+            proxy_str: "home".to_string(),
+            proxy_type: "direct".to_string(),
+            hub_port: 0,
+            relay_port,
+            clan_join_mode: String::new(),
+            window_title: title,
+            privacy_mode: cfg.privacy_mode,
+            eco_mode: "grid".to_string(),
+        };
+        let mgr_weak = Arc::downgrade(self);
+        let on_closed = Arc::new(move |aid: String, pid: u32, clean_exit: bool| {
+            if let Some(m) = mgr_weak.upgrade() {
+                m.handle_client_window_exit(&aid, pid, clean_exit);
+            }
+        });
+        match self.viewers.open_client(&cspec, cfg.window_width, cfg.window_height, on_closed) {
+            Ok(_) => {
+                if let Some(rt) = self.state.lock().unwrap().runtimes.get_mut(account_id) {
+                    rt.headless = false;
+                }
+                if cfg.auto_arrange_grid {
+                    let mgr = self.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        mgr.arrange_all_windows_opts(false);
+                    });
+                }
+                self.notify_ui();
+            }
+            Err(e) => {
+                self.add_log("ERROR", &acc.username, &format!("Mở Soi Tab lỗi: {}", e));
+            }
+        }
     }
 
     async fn launch_parallel(self: &Arc<Self>, ids: Vec<String>, force_mode: Option<&str>, is_peek: bool) {
@@ -406,7 +489,7 @@ impl Manager {
             self.state.lock().unwrap().start_batch_pending.remove(account_id);
             return Err("không tìm thấy tài khoản".into());
         };
-        if acc.done {
+        if self.check_and_finalize_tab1_done_before_start(&acc) {
             self.state.lock().unwrap().start_batch_pending.remove(account_id);
             return Ok(());
         }
@@ -435,17 +518,43 @@ impl Manager {
             }
         };
 
-        // If already running in Rust swarm, instant toggle viewer without restarting!
-        if self.shards.is_account_active(account_id) {
+        // Mutual exclusion between `game\nro-client.exe` (Visible Full Client) and `game\nro-swarm.exe` (Headless SLL).
+        // Two engines MUST NEVER log into the same account simultaneously!
+        if want_visible && self.viewers.is_open(account_id) {
             self.state.lock().unwrap().start_batch_pending.remove(account_id);
-            if want_visible {
-                let _ = self.open_viewer_for_account(account_id, is_peek);
-            } else {
-                self.viewers.close_viewer(account_id);
-            }
+            let _ = self.viewers.focus_or_show(account_id);
             self.notify_ui();
             return Ok(());
         }
+        if !want_visible && self.shards.is_account_active(account_id) {
+            self.state.lock().unwrap().start_batch_pending.remove(account_id);
+            self.viewers.close_viewer(account_id);
+            self.notify_ui();
+            return Ok(());
+        }
+
+        // Zero-disconnect attachment when user opens visible view on an InWorld headless account!
+        if want_visible && self.is_swarm_in_world(account_id) && self.hub.send_to(account_id, "open_live_relay", None) {
+            self.state.lock().unwrap().start_batch_pending.remove(account_id);
+            self.notify_ui();
+            return Ok(());
+        }
+
+        // Switching engine mode: cleanly stop the previous engine first so old TCP session closes before new login.
+        let switching_from_swarm = want_visible && self.shards.is_account_active(account_id);
+        let switching_from_client = !want_visible && self.viewers.is_open(account_id);
+        if switching_from_swarm {
+            let _ = self.hub.send_to(account_id, "exit", None);
+            self.shards.stop_account(account_id);
+            self.hub.disconnect(account_id);
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        } else if switching_from_client {
+            let _ = self.hub.send_to(account_id, "exit", None);
+            self.viewers.close_viewer(account_id);
+            self.hub.disconnect(account_id);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let _ = is_peek;
 
         // Acquire launching lock & generation token (`session_gen` anti-race invariant!)
         let my_gen = {
@@ -473,7 +582,11 @@ impl Manager {
             rt.launch_seq = seq;
             rt.last_heartbeat = rt.started_at;
             rt.fsm_state = "LOGIN".into();
-            rt.status_text = "Đang khởi động Rust Engine...".into();
+            rt.status_text = if want_visible {
+                "Đang khởi động Client Rust Full...".into()
+            } else {
+                "Đang khởi động Rust Swarm...".into()
+            };
             rt.headless = !want_visible;
             gen
         };
@@ -518,17 +631,43 @@ impl Manager {
             return Ok(());
         }
 
-        let spec = SwarmLaunchSpec {
-            account: acc.clone(),
-            server,
-            profile: prof,
-            proxy_str,
-            proxy_type,
-            hub_port: self.hub.port(),
-            clan_join_mode: self.resolve_clan_join_mode(&acc),
+        let clan_join_mode = self.resolve_clan_join_mode(&acc);
+        let spawn_res = if want_visible {
+            let title = self.build_window_title(&acc, &server.name, cfg.privacy_mode);
+            let eco_mode = "grid".to_string();
+            let cspec = ClientLaunchSpec {
+                account: acc.clone(),
+                server,
+                profile: prof,
+                proxy_str,
+                proxy_type,
+                hub_port: self.hub.port(),
+                relay_port: 0,
+                clan_join_mode,
+                window_title: title,
+                privacy_mode: cfg.privacy_mode,
+                eco_mode,
+            };
+            let mgr_weak = Arc::downgrade(self);
+            let on_closed = Arc::new(move |aid: String, pid: u32, clean_exit: bool| {
+                if let Some(m) = mgr_weak.upgrade() {
+                    m.handle_client_window_exit(&aid, pid, clean_exit);
+                }
+            });
+            self.viewers
+                .open_client(&cspec, cfg.window_width, cfg.window_height, on_closed)
+        } else {
+            let spec = SwarmLaunchSpec {
+                account: acc.clone(),
+                server,
+                profile: prof,
+                proxy_str,
+                proxy_type,
+                hub_port: self.hub.port(),
+                clan_join_mode,
+            };
+            self.shards.start_account(spec).await
         };
-
-        let spawn_res = self.shards.start_account(spec).await;
 
         // Re-check `desired_running && session_gen == my_gen` right AFTER spawning!
         let post_valid = {
@@ -560,15 +699,16 @@ impl Manager {
         };
 
         if !post_valid {
-            self.shards.stop_account(account_id);
+            if want_visible {
+                self.viewers.close_viewer(account_id);
+            } else {
+                self.shards.stop_account(account_id);
+            }
             return Ok(());
         }
 
         match spawn_res {
             Ok(_) => {
-                if want_visible {
-                    let _ = self.open_viewer_for_account(account_id, is_peek);
-                }
                 self.notify_ui();
                 Ok(())
             }
@@ -580,51 +720,58 @@ impl Manager {
         }
     }
 
-    pub fn open_viewer_for_account(self: &Arc<Self>, account_id: &str, is_peek: bool) -> Result<u32, String> {
-        let acc = self.store.get_account_by_id(account_id).ok_or("không tìm thấy acc")?;
-        let sv_name = self.store.get_server_by_id(&acc.server_id).map(|s| s.name).unwrap_or_else(|| acc.server_id.clone());
-        let cfg = self.store.get_settings();
-        let title = self.build_window_title(&acc, &sv_name, cfg.privacy_mode);
-        let eco = "lite";
-        let mgr_weak = Arc::downgrade(self);
-        let on_closed = Arc::new(move |aid: String, _was_peek: bool| {
-            // Closing the viewer window seamlessly returns the tab to headless SLL without stopping the bot!
-            if let Some(m) = mgr_weak.upgrade() {
-                {
-                    let mut st = m.state.lock().unwrap();
-                    if let Some(rt) = st.runtimes.get_mut(&aid) {
-                        rt.headless = true;
-                        rt.hwnd = 0;
-                    }
+    pub fn handle_client_window_exit(&self, account_id: &str, pid: u32, clean_exit: bool) {
+        // Zero-disconnect relay viewer closed: `nro-swarm` stays connected & farming nonstop!
+        if self.shards.is_account_active(account_id) {
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(rt) = st.runtimes.get_mut(account_id) {
+                    rt.hwnd = 0;
+                    rt.headless = true;
                 }
-                m.notify_ui();
             }
-        });
-        let pid = self.viewers.open_viewer(
-            account_id,
-            &title,
-            self.hub.port(),
-            cfg.window_width,
-            cfg.window_height,
-            eco,
-            is_peek,
-            on_closed,
-        )?;
+            self.auto_arrange_if_enabled(true); self.notify_ui();
+            return;
+        }
+        self.hub.disconnect(account_id);
         {
             let mut st = self.state.lock().unwrap();
+            let same_proc = st
+                .runtimes
+                .get(account_id)
+                .map(|r| r.pid == 0 || r.pid == pid)
+                .unwrap_or(true);
+            if !same_proc {
+                return;
+            }
+            if clean_exit {
+                // User clicked X or client exited normally -> do not zombie-reopen via watchdog.
+                st.desired_running.remove(account_id);
+                st.launch_mode_override.remove(account_id);
+                st.remove_from_queue_locked(account_id);
+            }
             if let Some(rt) = st.runtimes.get_mut(account_id) {
-                rt.headless = false;
+                rt.running = false;
+                rt.connected = false;
+                rt.pid = 0;
+                rt.hwnd = 0;
+                rt.launch_seq = 0;
+                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                    rt.fsm_state = "IDLE".into();
+                    rt.status_text = if clean_exit {
+                        "Đã đóng cửa sổ game".into()
+                    } else {
+                        "Cửa sổ game vừa thoát — Watchdog chuẩn bị mở lại...".into()
+                    };
+                }
             }
         }
-        Ok(pid)
-    }
-
-    pub fn build_window_title(&self, acc: &Account, server_name: &str, privacy: bool) -> String {
-        let label = if privacy {
-            "Acc ***".to_string()
-        } else {
-            acc.username.clone()
-        };
-        format!("{} | {} | {}", layout::window_title_prefix(), label, server_name)
+        if !clean_exit {
+            self.record_restart(account_id);
+        }
+        self.on_clan_client_disconnect(account_id);
+        self.on_challenge_client_disconnect(account_id);
+        self.auto_arrange_if_enabled(true);
+        self.notify_ui();
     }
 }

@@ -13,7 +13,8 @@ namespace Mod.UpSm
         DataSyncReopen = 2,
         Maintenance = 3,
         FatalAuth = 4,
-        IpLimitReopen = 5
+        IpLimitReopen = 5,
+        ServerBusyRetry = 6
     }
 
     /// <summary>
@@ -62,6 +63,23 @@ namespace Mod.UpSm
         /// Phân loại thông báo từ server khi đang ở CreateCharScr (DST-testable).
         /// Phân biệt "Tên nhân vật đã tồn tại" (RetryName) với "Nhân vật này đã tồn tại (2)" / "Đã có nhân vật" (DataSyncReopen).
         /// </summary>
+        private static int ExtractParenCode(string raw)
+        {
+            int last = -1;
+            int idx = 0;
+            while (idx < raw.Length)
+            {
+                int open = raw.IndexOf('(', idx);
+                if (open < 0) break;
+                int close = raw.IndexOf(')', open + 1);
+                if (close < 0) break;
+                string inner = raw.Substring(open + 1, close - open - 1).Trim();
+                if (inner.Length > 0 && int.TryParse(inner, out int code)) last = code;
+                idx = close + 1;
+            }
+            return last;
+        }
+
         public static CreateCharDialogAction ClassifyCreateCharDialog(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return CreateCharDialogAction.Ignore;
@@ -75,10 +93,14 @@ namespace Mod.UpSm
             if (f.Contains("saitaikhoan") || f.Contains("saimatkhau") || f.Contains("khongchinhxac")
                 || f.Contains("bikhoa") || f.Contains("vinhvien"))
                 return CreateCharDialogAction.FatalAuth;
-            if (f.Contains("nhanvatnaydatontai6") || f.Contains("nhanvatnaydatontai9")
-                || f.Contains("datontai6") || f.Contains("datontai9"))
-                return CreateCharDialogAction.IpLimitReopen;
-            if (f.Contains("daconhanvat") || f.Contains("nhanvatnaydatontai") || f.Contains("datontai2")
+            if (f.Contains("nhanvatnaydatontai") || f.Contains("datontai"))
+            {
+                int code = ExtractParenCode(raw);
+                if (code == 6 || code == 9) return CreateCharDialogAction.IpLimitReopen;
+                if (code == 2) return CreateCharDialogAction.DataSyncReopen;
+                if (code >= 0) return CreateCharDialogAction.ServerBusyRetry;
+            }
+            if (f.Contains("daconhanvat") || f.Contains("nhanvatnaydatontai")
                 || f.Contains("dongbo") || f.Contains("matketnoi") || f.Contains("xincho"))
                 return CreateCharDialogAction.DataSyncReopen;
             return CreateCharDialogAction.RetryName;
@@ -124,6 +146,12 @@ namespace Mod.UpSm
                 if (action == CreateCharDialogAction.DataSyncReopen)
                 {
                     bridge?.SendEvent("data_sync_reopen", "Tạo NV: " + clean);
+                    return true;
+                }
+                if (action == CreateCharDialogAction.ServerBusyRetry)
+                {
+                    bridge?.SendEvent("create_char_busy", "Chờ tạo NV: " + clean);
+                    nextCreateCharAtMs = nowMs + 10000L;
                     return true;
                 }
                 nextCreateCharAtMs = nowMs + 2500L;

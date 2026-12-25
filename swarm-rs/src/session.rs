@@ -1,8 +1,7 @@
-use std::io::Write;
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedSemaphorePermit};
 use tokio::time::sleep;
 
 use crate::bot::fsm::{BotEvent, BotFsm};
@@ -10,9 +9,12 @@ use crate::bot::profile::FarmProfile;
 use crate::ipc::HubBridge;
 use crate::proto::{rx, tx};
 use crate::proxy::random_session_id;
+use crate::relay::{drive_session_relay, on_server_rx, LiveRelayServer, SessionRelayCache};
 pub use crate::session_conn::{
-    adaptive_telemetry_interval, apply_server_cmd, connect_backoff_duration, wait_world_warmup,
-    ActiveSessionGuard, LiveConn, ServerEndpoint, SessionConfig, SessionOutcome, ViewerControl,
+    adaptive_telemetry_interval, apply_server_cmd, backup_registered_user, connect_backoff_duration,
+    create_char_busy_backoff, is_stop_signaled, preserve_login_cooldown_delay,
+    try_acquire_create_char_slot, wait_world_warmup, ActiveSessionGuard, LiveConn, ServerEndpoint,
+    SessionConfig, SessionOutcome, ViewerControl,
 };
 use crate::state::{ScreenPhase, SessionState};
 use crate::text::{
@@ -72,13 +74,12 @@ async fn run_session_inner(
     fsm.override_zone_id = cfg.override_zone_id;
     fsm.target_task_override = cfg.target_task_override;
     fsm.target_power_override = cfg.target_power_override;
-    fsm.clan.configure(
+    fsm.configure_clan_roles(
         &cfg.account_role,
         cfg.assigned_clan_id,
         &cfg.assigned_clan_name,
         &cfg.clan_join_mode,
     );
-    fsm.clan_create.configure_role(&cfg.account_role);
     fsm.challenge.configure_pvp_dummy(cfg.account_role == "pvp_dummy", cfg.preferred_gender);
 
     let mut live_auto_reg = cfg.auto_reg;
@@ -88,7 +89,10 @@ async fn run_session_inner(
     let mut pending_reg_ack_user: Option<String> = None;
     let mut last_reg_ack_emit = Instant::now();
 
-    let mut sticky_sid = if cfg.base_proxy.is_sticky_template() {
+    // Preserve per-account concrete `-session-<id>` allocated by QLTK; only mint if `{session}` is unexpanded.
+    let mut sticky_sid = if cfg.base_proxy.kind != crate::proxy::ProxyKind::Direct
+        && cfg.base_proxy.username.contains("{session}")
+    {
         random_session_id()
     } else {
         String::new()
@@ -105,10 +109,8 @@ async fn run_session_inner(
 
     while attempt < max_attempts {
         attempt += 1;
-        if let Some(rx_s) = stop_rx.as_mut() {
-            if rx_s.try_recv().is_ok() {
-                return SessionOutcome::StoppedByControl;
-            }
+        if is_stop_signaled(&mut stop_rx) {
+            return SessionOutcome::StoppedByControl;
         }
         if farm_enabled && cfg.farm_max_secs > 0 && start_epoch.elapsed().as_secs() >= cfg.farm_max_secs {
             return SessionOutcome::StoppedByControl;
@@ -121,7 +123,7 @@ async fn run_session_inner(
         };
         let proxy_label = active_proxy.masked_label();
         fsm.set_state("LOGIN", &format!("Kết nối {}:{}...", cfg.server.host, cfg.server.port));
-        if conn_err_streak == 0 && last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+        if last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(12)).unwrap_or(true) {
             last_login_hb_at = Some(Instant::now());
             if let Some(b) = bridge.as_ref() {
                 b.send_event("login_heartbeat", &fsm.status_text);
@@ -129,20 +131,22 @@ async fn run_session_inner(
         }
 
         let mut conn = match LiveConn::connect_and_handshake(&active_proxy, &cfg.server, &world.info_blob).await {
-            Ok(c) => {
+            Ok(mut c) => {
                 conn_err_streak = 0;
+                c.set_keep_visual_cmds(viewer.attached);
                 c
             }
             Err(e) => {
                 if verbose {
                     println!("[{}] connect err: {}", cfg.cred.username, e);
                 }
-                if cfg.base_proxy.is_sticky_template() {
-                    sticky_sid = random_session_id();
-                }
                 let wait_dur = connect_backoff_duration(conn_err_streak);
                 let first_err = conn_err_streak == 0;
                 conn_err_streak = conn_err_streak.saturating_add(1);
+                // Keep live sticky IP across transient single connect hiccups; rotate every 3 consecutive errors.
+                if cfg.base_proxy.is_sticky_template() && conn_err_streak % 3 == 0 {
+                    sticky_sid = random_session_id();
+                }
                 if first_err || last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
                     last_login_hb_at = Some(Instant::now());
                     let detail: String = e.to_string().chars().take(72).collect();
@@ -152,7 +156,7 @@ async fn run_session_inner(
                         b.send_event("login_heartbeat", &short);
                     }
                 }
-                if sleep_or_stop(&mut stop_rx, wait_dur).await {
+                if sleep_or_stop_hb(&mut stop_rx, wait_dur, bridge.as_ref(), &fsm.status_text, &mut last_login_hb_at).await {
                     return SessionOutcome::StoppedByControl;
                 }
                 continue;
@@ -168,6 +172,9 @@ async fn run_session_inner(
         let mut login_sent = false;
         let mut kyc_sent_at: Option<Instant> = None;
         let mut create_sent_at: Option<Instant> = None;
+        let mut create_permit: Option<OwnedSemaphorePermit> = None;
+        let mut next_create_at: Option<Instant> = None;
+        let mut create_busy_streak: u32 = 0;
         let mut choose_sent = false;
         let mut need_reconnect_delay: Option<Duration> = None;
         let mut rotate_sticky_on_reconnect = false;
@@ -181,13 +188,13 @@ async fn run_session_inner(
         let mut captcha_retries: u8 = 0;
         let mut last_map_id: u16 = u16::MAX;
         let mut world_entered_at: Option<Instant> = None;
+        let mut relay_cache = SessionRelayCache::default();
+        let mut live_relay: Option<LiveRelayServer> = None;
 
         loop {
-            if let Some(rx_s) = stop_rx.as_mut() {
-                if rx_s.try_recv().is_ok() {
-                    conn.shutdown().await;
-                    return SessionOutcome::StoppedByControl;
-                }
+            if is_stop_signaled(&mut stop_rx) {
+                conn.shutdown().await;
+                return SessionOutcome::StoppedByControl;
             }
             if farm_enabled && cfg.farm_max_secs > 0 && start_epoch.elapsed().as_secs() >= cfg.farm_max_secs {
                 let out = SessionOutcome::InWorld {
@@ -211,6 +218,7 @@ async fn run_session_inner(
                         cmd,
                         &mut fsm,
                         &mut st,
+                        &world,
                         &mut conn,
                         now_ms(),
                         &mut pending_reg_ack_user,
@@ -235,10 +243,20 @@ async fn run_session_inner(
             }
 
             let mut socket_eof_err: Option<String> = None;
-            match conn.recv_timeout(Duration::from_millis(120)).await {
+            let relay_handshaking = live_relay.as_ref().map(|r| !r.is_live()).unwrap_or(false);
+            let tick_cadence = Duration::from_millis(16);
+            let poll_dur = if relay_handshaking {
+                Duration::from_millis(2)
+            } else if st.phase == ScreenPhase::InWorld {
+                tick_cadence.saturating_sub(last_tick_at.elapsed()).max(Duration::from_millis(2))
+            } else {
+                Duration::from_millis(80)
+            };
+            match conn.recv_timeout(poll_dur).await {
                 Ok(Some(pkt)) => {
                     last_rx_at = Instant::now();
                     let replies = rx::handle_packet(&pkt, &mut st, &world, now_ms());
+                    on_server_rx(&pkt, &world, &mut relay_cache, &mut live_relay, st.char_id);
                     if !replies.is_empty() && conn.send_all(&replies).await.is_err() {
                         need_reconnect_delay = Some(Duration::from_secs(4));
                         socket_eof_err = Some("send_replies_err".into());
@@ -249,6 +267,7 @@ async fn run_session_inner(
                                 Ok(Some(p2)) => {
                                     last_rx_at = Instant::now();
                                     let r2 = rx::handle_packet(&p2, &mut st, &world, now_ms());
+                                    on_server_rx(&p2, &world, &mut relay_cache, &mut live_relay, st.char_id);
                                     if !r2.is_empty() && conn.send_all(&r2).await.is_err() {
                                         need_reconnect_delay = Some(Duration::from_secs(4));
                                         socket_eof_err = Some("send_replies2_err".into());
@@ -273,6 +292,11 @@ async fn run_session_inner(
                     need_reconnect_delay = Some(Duration::from_secs(if kyc_sent_at.is_some() { 7 } else { 5 }));
                     socket_eof_err = Some(e.to_string());
                 }
+            }
+            if socket_eof_err.is_none()
+                && !drive_session_relay(&mut live_relay, &mut viewer, &mut conn, bridge.as_ref(), &world, &relay_cache, &mut st, &mut fsm).await
+            {
+                need_reconnect_delay = Some(Duration::from_secs(4));
             }
 
             // Always process registered_user + pre-world dialogs BEFORE breaking on TCP EOF
@@ -302,6 +326,9 @@ async fn run_session_inner(
                     .chain(st.pending_info_queue.drain(..))
                     .collect();
                 for notice in notices {
+                    if verbose {
+                        println!("[{}] DIALOG: {}", cfg.cred.username, notice.trim());
+                    }
                     let f = crate::text::fold_vi(&notice);
                     if st.phase == ScreenPhase::RegisterKyc && kyc_sent_at.is_some() {
                         continue;
@@ -316,6 +343,17 @@ async fn run_session_inner(
                         need_reconnect_delay = Some(Duration::from_secs(wait_s + 2));
                         break;
                     }
+                    if f.contains("vuilongcho") || f.contains("quatai") {
+                        let wait_s: u64 = if f.contains("quatai") { 8 } else { 10 };
+                        let msg = format!("Server bận ({}) — chờ {}s thử lại...", notice.trim(), wait_s);
+                        fsm.set_state("LOGIN", &msg);
+                        if let Some(b) = bridge.as_ref() {
+                            b.send_event("login_heartbeat", &msg);
+                        }
+                        rotate_sticky_on_reconnect = true;
+                        need_reconnect_delay = Some(Duration::from_secs(wait_s));
+                        break;
+                    }
                     match classify_create_char_dialog(&notice) {
                         CreateCharDialogAction::FatalAuth => {
                             if let Some(b) = bridge.as_ref() { b.send_event("fatal_error", &notice); }
@@ -328,6 +366,8 @@ async fn run_session_inner(
                             return SessionOutcome::Maintenance(notice);
                         }
                         CreateCharDialogAction::IpLimitReopen => {
+                            create_permit = None;
+                            create_sent_at = None;
                             if let Some(b) = bridge.as_ref() { b.send_event("create_char_ip_limit", &notice); }
                             if cfg.base_proxy.is_sticky_template() {
                                 rotate_sticky_on_reconnect = true;
@@ -338,14 +378,45 @@ async fn run_session_inner(
                                 return SessionOutcome::Error(format!("IP limit (6/9): {}", notice));
                             }
                         }
+                        CreateCharDialogAction::ServerBusyRetry => {
+                            create_permit = None;
+                            create_sent_at = None;
+                            last_rx_at = Instant::now();
+                            create_busy_streak = create_busy_streak.saturating_add(1);
+                            let wait_dur = create_char_busy_backoff(create_busy_streak);
+                            let msg = format!(
+                                "Chờ tạo NV ({}s): {}",
+                                wait_dur.as_secs(),
+                                notice.trim()
+                            );
+                            fsm.set_state("LOGIN", &msg);
+                            if let Some(b) = bridge.as_ref() {
+                                b.send_event("create_char_busy", &msg);
+                            }
+                            if create_busy_streak >= 6 {
+                                rotate_sticky_on_reconnect = true;
+                                need_reconnect_delay = Some(Duration::from_secs(22));
+                                break;
+                            }
+                            next_create_at = Some(Instant::now() + wait_dur);
+                        }
                         CreateCharDialogAction::DataSyncReopen => {
+                            create_permit = None;
+                            create_sent_at = None;
                             if let Some(b) = bridge.as_ref() { b.send_event("create_char_data_sync", &notice); }
                             need_reconnect_delay = Some(Duration::from_secs(18));
                             break;
                         }
                         CreateCharDialogAction::RetryName => {
                             if st.phase == ScreenPhase::CreateChar {
-                                create_sent_at = Instant::now().checked_sub(Duration::from_secs(33));
+                                create_permit = None;
+                                create_sent_at = None;
+                                next_create_at = Some(Instant::now() + Duration::from_millis(2200));
+                                let msg = format!("Tạo NV: {}", notice.trim());
+                                fsm.set_state("LOGIN", &msg);
+                                if let Some(b) = bridge.as_ref() {
+                                    b.send_event("login_heartbeat", &msg);
+                                }
                             }
                         }
                         CreateCharDialogAction::Ignore => {
@@ -367,16 +438,36 @@ async fn run_session_inner(
                     }
                 }
             }
-            if need_reconnect_delay.is_some() {
+            if let Some(base_d) = need_reconnect_delay {
+                need_reconnect_delay = Some(preserve_login_cooldown_delay(base_d, st.login_retry_after_ms, now_ms()));
                 break;
             }
 
-            let preworld_silence_secs = if st.phase == ScreenPhase::CreateChar && create_sent_at.is_some() {
-                42
+            if st.phase != ScreenPhase::CreateChar && create_permit.is_some() {
+                create_permit = None;
+                create_sent_at = None;
+            }
+            let now_cur = now_ms();
+            if st.login_retry_after_ms > 0 {
+                if now_cur >= st.login_retry_after_ms {
+                    st.login_retry_after_ms = 0;
+                    login_sent = false;
+                } else {
+                    let rem_s = ((st.login_retry_after_ms - now_cur + 999) / 1000).max(1);
+                    fsm.set_state("LOGIN", &format!("Chờ cooldown vào game ({}s)...", rem_s));
+                }
+            }
+            let preworld_silence_secs = if st.login_retry_after_ms > 0 {
+                60
+            } else if st.phase == ScreenPhase::CreateChar {
+                if create_sent_at.is_some() { 48 } else { 300 }
+            } else if st.phase == ScreenPhase::RegisterKyc {
+                25
             } else {
                 18
             };
             if st.phase != ScreenPhase::InWorld && last_rx_at.elapsed() >= Duration::from_secs(preworld_silence_secs) {
+                create_permit = None;
                 rotate_sticky_on_reconnect = true;
                 need_reconnect_delay = Some(Duration::from_secs(2));
                 break;
@@ -402,13 +493,27 @@ async fn run_session_inner(
                 if last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
                     last_login_hb_at = Some(Instant::now());
                     if let Some(b) = bridge.as_ref() {
-                        b.send_event("login_heartbeat", &format!("phase={:?}", st.phase));
+                        let hb_txt = match st.phase {
+                            ScreenPhase::CreateChar => {
+                                if !fsm.status_text.is_empty() && fsm.status_text.contains("tạo NV") {
+                                    fsm.status_text.clone()
+                                } else if create_sent_at.is_some() {
+                                    "Đang tạo nhân vật...".to_string()
+                                } else {
+                                    "Chờ lượt tạo NV...".to_string()
+                                }
+                            }
+                            ScreenPhase::RegisterKyc => "Đang khai báo 18+...".to_string(),
+                            _ => format!("phase={:?}", st.phase),
+                        };
+                        b.send_event("login_heartbeat", &hb_txt);
                     }
                 }
             }
 
             match st.phase {
                 ScreenPhase::RegisterKyc => {
+                    create_permit = None;
                     if kyc_sent_at.is_none() {
                         sleep(Duration::from_millis(650)).await;
                         let _ = conn.send(&tx::kyc_char_info()).await;
@@ -420,29 +525,48 @@ async fn run_session_inner(
                     }
                 }
                 ScreenPhase::CreateChar => {
-                    let due = create_sent_at.map(|t| t.elapsed() >= Duration::from_secs(35)).unwrap_or(true);
-                    if due {
-                        create_attempts += 1;
-                        if create_attempts > 5 {
-                            rotate_sticky_on_reconnect = true;
-                            need_reconnect_delay = Some(Duration::from_secs(8));
-                            break;
+                    if let Some(sent_at) = create_sent_at {
+                        if sent_at.elapsed() >= Duration::from_secs(38) {
+                            create_permit = None;
+                            create_sent_at = None;
+                            next_create_at = Some(Instant::now() + Duration::from_secs(8));
+                            fsm.set_state("LOGIN", "Chờ tạo NV (quá 38s, thử lại)...");
                         }
-                        sleep(Duration::from_millis(850)).await;
-                        let gender = if (0..=2).contains(&cfg.preferred_gender) {
-                            cfg.preferred_gender
-                        } else {
-                            let h: usize = cfg.cred.username.bytes().map(|b| b as usize).sum();
-                            ((h + create_attempts as usize) % 3) as i8
-                        };
-                        let hair = HAIR_IDS[gender as usize][((create_attempts - 1) % 3) as usize];
-                        let cname = generate_clean_char_name(&cfg.char_name_prefix, create_attempts);
-                        if conn.send(&tx::create_char(&cname, gender, hair)).await.is_err() {
-                            need_reconnect_delay = Some(Duration::from_secs(5));
-                            break;
+                    } else if next_create_at.map(|t| Instant::now() >= t).unwrap_or(true) {
+                        if let Some(permit) = try_acquire_create_char_slot() {
+                            create_attempts = create_attempts.saturating_add(1);
+                            if create_attempts > 20 {
+                                drop(permit);
+                                rotate_sticky_on_reconnect = true;
+                                need_reconnect_delay = Some(Duration::from_secs(12));
+                                break;
+                            }
+                            create_permit = Some(permit);
+                            sleep(Duration::from_millis(600)).await;
+                            let gender = if (0..=2).contains(&cfg.preferred_gender) {
+                                cfg.preferred_gender
+                            } else {
+                                let h: usize = cfg.cred.username.bytes().map(|b| b as usize).sum();
+                                ((h + create_attempts as usize) % 3) as i8
+                            };
+                            let hair = HAIR_IDS[gender as usize][((create_attempts - 1) % 3) as usize];
+                            let cname = generate_clean_char_name(&cfg.char_name_prefix, create_attempts);
+                            if conn.send(&tx::create_char(&cname, gender, hair)).await.is_err() {
+                                create_permit = None;
+                                need_reconnect_delay = Some(Duration::from_secs(5));
+                                break;
+                            }
+                            created_new = true;
+                            create_sent_at = Some(Instant::now());
+                            next_create_at = None;
+                            let msg = format!("Đang tạo nhân vật ({})...", cname);
+                            fsm.set_state("LOGIN", &msg);
+                            if let Some(b) = bridge.as_ref() {
+                                b.send_event("login_heartbeat", &msg);
+                            }
+                        } else if !fsm.status_text.contains("Chờ tạo NV") {
+                            fsm.set_state("LOGIN", "Chờ lượt tạo NV...");
                         }
-                        created_new = true;
-                        create_sent_at = Some(Instant::now());
                     }
                 }
                 ScreenPhase::ChooseChar => {
@@ -512,13 +636,16 @@ async fn run_session_inner(
                         captcha_sent_at = None;
                         captcha_retries = 0;
                     }
-                    if last_tick_at.elapsed() >= Duration::from_millis(80) {
+                    if last_tick_at.elapsed() >= Duration::from_millis(16) {
                         last_tick_at = Instant::now();
                         let tms = now_ms();
                         let (pkts, evs) = fsm.tick(&mut st, &graph, &world, tms);
                         if !pkts.is_empty() && conn.send_all(&pkts).await.is_err() {
                             need_reconnect_delay = Some(Duration::from_secs(5));
                             break;
+                        }
+                        if let Some(ref mut r) = live_relay {
+                            r.send_sync(&st, &fsm, viewer.privacy_mode, false);
                         }
                         for ev in evs {
                             match ev {
@@ -607,11 +734,18 @@ async fn run_session_inner(
             }
         }
 
+        if let Some(r) = live_relay.take() {
+            if r.paused_by_relay {
+                fsm.paused = false;
+            }
+        }
+        drop(create_permit);
         conn.shutdown().await;
         if rotate_sticky_on_reconnect && cfg.base_proxy.is_sticky_template() {
             sticky_sid = random_session_id();
         }
-        if sleep_or_stop(&mut stop_rx, need_reconnect_delay.unwrap_or(Duration::from_secs(5))).await {
+        let delay = need_reconnect_delay.unwrap_or(Duration::from_secs(5));
+        if sleep_or_stop_hb(&mut stop_rx, delay, bridge.as_ref(), &fsm.status_text, &mut last_login_hb_at).await {
             return SessionOutcome::StoppedByControl;
         }
     }
@@ -620,32 +754,45 @@ async fn run_session_inner(
 }
 
 async fn sleep_or_stop(stop_rx: &mut Option<oneshot::Receiver<()>>, dur: Duration) -> bool {
+    if is_stop_signaled(stop_rx) {
+        return true;
+    }
     let Some(rx) = stop_rx.as_mut() else {
         sleep(dur).await;
         return false;
     };
-    tokio::select! {
+    let stopped = tokio::select! {
         _ = sleep(dur) => false,
         _ = rx => true,
+    };
+    if stopped {
+        *stop_rx = None;
     }
+    stopped
 }
 
-fn backup_registered_user(real_user: String, server_id: String) {
-    static BACKUP_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
-    let mu = BACKUP_LOCK.get_or_init(|| StdMutex::new(()));
-    tokio::task::spawn_blocking(move || {
-        let _guard = match mu.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let dir = std::path::Path::new("reg_backup");
-        let _ = std::fs::create_dir_all(dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("registered_users.txt"))
-        {
-            let _ = writeln!(f, "{}||{}", real_user.trim(), server_id.trim());
+/// Sleep while keeping QLTK's 75s heartbeat watchdog alive during long login-cooldown / proxy-backoff waits.
+/// Only advances `last_hb_at` when an actual `login_heartbeat` packet is emitted (never fakes a send on short sleeps).
+async fn sleep_or_stop_hb(
+    stop_rx: &mut Option<oneshot::Receiver<()>>,
+    mut rem: Duration,
+    bridge: Option<&HubBridge>,
+    status: &str,
+    last_hb_at: &mut Option<Instant>,
+) -> bool {
+    const CHUNK: Duration = Duration::from_secs(12);
+    while rem > Duration::ZERO {
+        let step = rem.min(CHUNK);
+        if sleep_or_stop(stop_rx, step).await {
+            return true;
         }
-    });
+        rem = rem.saturating_sub(step);
+        if last_hb_at.map(|t| t.elapsed() >= CHUNK).unwrap_or(true) {
+            *last_hb_at = Some(Instant::now());
+            if let Some(b) = bridge {
+                b.send_event("login_heartbeat", status);
+            }
+        }
+    }
+    false
 }

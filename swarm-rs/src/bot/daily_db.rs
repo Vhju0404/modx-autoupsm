@@ -92,7 +92,7 @@ pub fn min_task_for_map(map_id: u16) -> i32 {
         27 | 28 | 31 | 32 | 35 | 36 => 13, // Heo rừng / Da xanh / Xayda
         29 | 33 | 37 => 14,                // Nam Kamê / Nam Guru / Thung lũng Đen (mở sau khi xong NV #13)
         30 | 34 | 38 | 84 => 15,           // Đảo Bulông / Đông Nam Guru / Bờ vực Đen / Siêu thị
-        6 | 10 | 19 => 17,                 // Đông Karin / Thung lũng Namek / TP Vegeta
+        6 | 10 | 19 | 111 => 17,           // Đông Karin / Thung lũng Namek / TP Vegeta / Đông Nam Karin
         63..=83 => 20,
         92..=103 => 24,
         105..=110 => 28,
@@ -114,8 +114,8 @@ where
     }
     let chain: &[u16] = match target_map {
         38 | 19 | 63..=83 | 105..=110 => &[19, 38, 37],
-        34 | 10 => &[34, 33],
-        30 | 6 | 92..=103 => &[30, 29],
+        34 | 10 => &[10, 34, 33],
+        111 | 30 | 6 | 92..=103 => &[111, 6, 30, 29],
         _ => return None,
     };
     chain

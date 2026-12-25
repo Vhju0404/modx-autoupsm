@@ -357,6 +357,7 @@ namespace Mod.UpSm
                 UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (6)") == CreateCharDialogAction.IpLimitReopen
                 && UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (9)") == CreateCharDialogAction.IpLimitReopen
                 && UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (2)") == CreateCharDialogAction.DataSyncReopen
+                && UpSmCreateChar.ClassifyCreateCharDialog("Nhân vật này đã tồn tại (21)") == CreateCharDialogAction.ServerBusyRetry
                 && act6 == HitWatchdogAction.ResyncMove
                 && act12 == HitWatchdogAction.SkipMob
                 && blAfter12

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(non_snake_case)]
 
+pub mod account_parser;
 pub mod app;
 pub mod captcha;
 pub mod hub;
@@ -17,6 +18,8 @@ pub mod winhttp;
 
 #[cfg(test)]
 mod cross_tests;
+#[cfg(test)]
+mod v320_qltk_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

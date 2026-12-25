@@ -270,6 +270,144 @@ fn test_hub_live_viewer_attach_frame_cmd_detach_zero_disconnect() {
     });
 }
 
+#[test]
+fn test_create_char_busy_watchdog_and_event_never_trip_circuit_breaker() {
+    use crate::manager::watchdog::is_stuck_login_candidate;
+
+    // Valid pre-world CreateChar / (21) / KYC / sync / proxy-retry states MUST NOT be killed by 150s stuck-login watchdog.
+    assert!(!is_stuck_login_candidate("LOGIN", "phase=CreateChar"));
+    assert!(!is_stuck_login_candidate("LOGIN", "Chờ lượt tạo NV..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Chờ tạo NV (14s): Nhân vật này đã tồn tại (21)"));
+    assert!(!is_stuck_login_candidate("LOGIN", "Đang tạo nhân vật (zpr1234)..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Đợi đồng bộ NV: Nhân vật này đã tồn tại (2)"));
+    assert!(!is_stuck_login_candidate("LOGIN", "phase=RegisterKyc"));
+    assert!(!is_stuck_login_candidate("LOGIN", "Chờ cooldown đăng nhập (28s)..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Chờ proxy (early eof, thử lại 14s)"));
+    assert!(!is_stuck_login_candidate("LOGIN", "Kết nối dragonsuper3.teamobi.com:17001..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Đang khởi động Client Rust Full..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "phase=Handshake"));
+    assert!(!is_stuck_login_candidate("LOGIN", "phase=LoggingIn"));
+    assert!(!is_stuck_login_candidate("LOGIN", "eof(phase=Handshake, unexpected eof)"));
+    // Unrecognized frozen LOGIN state MUST still be caught by watchdog.
+    assert!(is_stuck_login_candidate("LOGIN", "Màn hình đăng nhập bị treo"));
+    assert!(is_stuck_login_candidate("LOGIN", ""));
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let tmp = make_temp_dir("create_char_busy");
+    let _ = std::fs::create_dir_all(tmp.join("data"));
+    let _ = std::fs::write(
+        tmp.join("data").join("settings.json"),
+        r#"{"socket_port":38421,"ui_port":38420}"#,
+    );
+    let _ = std::fs::write(
+        tmp.join("data").join("accounts.json"),
+        r#"[{"id":"acc_s3_test","username":"s3test01","password":"pass123","server_id":"super3","profile_id":"prof_default","preferred_gender":2},{"id":"acc_cb_exp","username":"s3cb02","password":"pass123","server_id":"super3","profile_id":"prof_default","preferred_gender":2},{"id":"acc_cb_act","username":"s3cb03","password":"pass123","server_id":"super3","profile_id":"prof_default","preferred_gender":2},{"id":"acc_fatal","username":"s3fat04","password":"pass123","server_id":"super3","profile_id":"prof_default","preferred_gender":2}]"#,
+    );
+
+    rt.block_on(async {
+        let app = App::new(tmp.clone()).expect("App::new");
+        let acc_id = "acc_s3_test".to_string();
+
+        for i in 1..=6 {
+            app.mgr.handle_event(
+                &acc_id,
+                EventPayload {
+                    kind: "create_char_busy".into(),
+                    message: format!("Chờ tạo NV ({}s): Nhân vật này đã tồn tại (21)", 8 + i),
+                    item: None,
+                },
+            );
+        }
+
+        {
+            let st = app.mgr.state.lock().unwrap();
+            let rt_acc = st.runtimes.get(&acc_id).expect("runtime entry");
+            assert_eq!(rt_acc.fsm_state, "LOGIN");
+            assert!(rt_acc.status_text.contains("(21)"), "status must expose (21): {}", rt_acc.status_text);
+            assert_eq!(rt_acc.restart_count, 0, "create_char_busy must never trip circuit breaker");
+            assert!(st.logs.iter().any(|l| l.message.contains("(21)")), "QLTK log must record (21)");
+        }
+
+        // Verify circuit-breaker auto-recovery clears expired transient ERRORs while preserving active & fatal ERRORs.
+        {
+            let mut st = app.mgr.state.lock().unwrap();
+            let now = crate::model::now_unix_ms();
+            // Expired circuit breaker (>10 min old timestamps)
+            st.restart_times.insert("acc_cb_exp".into(), vec![now - 700_000; 5]);
+            let rt_exp = st.runtimes.entry("acc_cb_exp".into()).or_default();
+            rt_exp.fsm_state = "ERROR".into();
+            rt_exp.status_text = "Ngắt mạch: khởi động lại quá 5 lần / 10 phút".into();
+            // Active circuit breaker (5 restarts within last 60s — MUST stay ERROR until 10m passes)
+            st.restart_times.insert("acc_cb_act".into(), vec![now - 30_000; 5]);
+            let rt_act = st.runtimes.entry("acc_cb_act".into()).or_default();
+            rt_act.fsm_state = "ERROR".into();
+            rt_act.status_text = "Ngắt mạch: khởi động lại quá 5 lần / 10 phút".into();
+            // Fatal auth error MUST NOT be auto-cleared
+            st.fatal_errors.insert("acc_fatal".into(), "Sai mật khẩu".into());
+            let rt_fat = st.runtimes.entry("acc_fatal".into()).or_default();
+            rt_fat.fsm_state = "ERROR".into();
+            rt_fat.last_error = "Sai mật khẩu".into();
+            rt_fat.status_text = "Ngắt mạch: Sai mật khẩu".into();
+        }
+        let rec = app.mgr.recover_expired_circuit_breakers(5);
+        assert_eq!(rec, 1, "only expired transient circuit breaker should recover");
+        {
+            let st = app.mgr.state.lock().unwrap();
+            let rt_exp = st.runtimes.get("acc_cb_exp").unwrap();
+            assert_eq!(rt_exp.fsm_state, "IDLE");
+            assert!(rt_exp.status_text.contains("Hết ngắt mạch"));
+            let rt_act = st.runtimes.get("acc_cb_act").unwrap();
+            assert_eq!(rt_act.fsm_state, "ERROR", "active circuit breaker must wait out 10m window");
+            let rt_fat = st.runtimes.get("acc_fatal").unwrap();
+            assert_eq!(rt_fat.fsm_state, "ERROR", "fatal auth error must remain ERROR");
+        }
+        app.shutdown().await;
+    });
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_watchdog_exempts_server_busy_and_cooldown_from_stuck_login() {
+    use crate::manager::watchdog::is_stuck_login_candidate;
+    assert!(!is_stuck_login_candidate("LOGIN", "Server bận (Server quá tải vui lòng thoát game. [2]) — đổi IP, chờ 8s thử lại..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Server bận (Vui lòng chờ một lát nữa [2]) — chờ 10s thử lại..."));
+    assert!(!is_stuck_login_candidate("LOGIN", "Chờ cooldown vào game (24s)..."));
+    assert!(is_stuck_login_candidate("LOGIN", "Đang đăng nhập vào game..."));
+}
+
+#[test]
+fn test_notify_ui_from_non_tokio_os_thread_never_panics_or_poisons() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let tmp = make_temp_dir("notify_os_thread");
+    let _ = std::fs::create_dir_all(tmp.join("data"));
+    let _ = std::fs::write(
+        tmp.join("data").join("settings.json"),
+        r#"{"socket_port":38431,"ui_port":38430}"#,
+    );
+    let app = App::new(tmp.clone()).expect("App::new");
+    rt.block_on(app.startup()).expect("App::startup");
+    // Simulate `viewer_proc` OS exit thread calling `notify_ui()` outside any Tokio runtime!
+    let mgr_bg = app.mgr.clone();
+    std::thread::spawn(move || {
+        mgr_bg.notify_ui();
+        mgr_bg.notify_ui();
+    })
+    .join()
+    .expect("notify_ui from plain OS thread must never panic or poison weak_cb");
+    // Calling again on main/Tokio thread must also succeed cleanly.
+    app.mgr.notify_ui();
+    rt.block_on(app.shutdown());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 async fn http_req(port: u16, method: &str, path: &str, body: Option<&str>) -> String {
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let req = if let Some(b) = body {

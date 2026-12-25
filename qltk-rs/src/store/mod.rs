@@ -1,8 +1,11 @@
 pub mod clan;
+pub mod clan_join;
 pub mod defaults;
 pub mod guest_user;
 pub mod layout;
 pub mod presets;
+pub mod skill_learn;
+pub mod windt;
 
 use std::collections::HashSet;
 use std::fs;
@@ -17,8 +20,9 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 use crate::model::{
-    Account, AppSettings, ClanPipelineConfig, ClanTarget, FarmProfile, LootHistoryEntry,
-    ProxyItem, ServerConfig,
+    Account, AppSettings, ClanJoinConfig, ClanJoinLeader, ClanJoinMember, ClanPipelineConfig,
+    ClanTarget, FarmProfile, LootHistoryEntry, ProxyItem, ServerConfig, SkillToolConfig,
+    WinDtConfig,
 };
 use self::clan::{default_clan_pipeline_config, normalize_clan_config};
 use self::defaults::{
@@ -36,6 +40,13 @@ pub struct StoreData {
     pub loot_history: Vec<LootHistoryEntry>,
     pub clans: Vec<ClanTarget>,
     pub clan_config: ClanPipelineConfig,
+    pub cj_leaders: Vec<ClanJoinLeader>,
+    pub cj_members: Vec<ClanJoinMember>,
+    pub cj_config: ClanJoinConfig,
+    pub windt_accounts: Vec<Account>,
+    pub windt_config: WinDtConfig,
+    pub skill_accounts: Vec<Account>,
+    pub skill_config: SkillToolConfig,
 }
 
 pub struct Store {
@@ -61,6 +72,13 @@ impl Store {
                 loot_history: Vec::new(),
                 clans: Vec::new(),
                 clan_config: default_clan_pipeline_config(),
+                cj_leaders: Vec::new(),
+                cj_members: Vec::new(),
+                cj_config: ClanJoinConfig::default().normalized(),
+                windt_accounts: Vec::new(),
+                windt_config: WinDtConfig::default().normalized(),
+                skill_accounts: Vec::new(),
+                skill_config: SkillToolConfig::default().normalized(),
             }),
         };
         st.load_all()?;
@@ -194,6 +212,10 @@ impl Store {
             _ => default_clan_pipeline_config(),
         };
 
+        self.load_clan_join_locked(&mut g);
+        self.load_windt_locked(&mut g);
+        self.load_skill_tool_locked(&mut g);
+
         self.prune_orphan_data_locked(&mut g);
         Ok(())
     }
@@ -297,6 +319,29 @@ impl Store {
             let _ = write_json_atomic(&self.data_dir.join("loot_history.json"), &g.loot_history);
         }
         Ok(())
+    }
+
+    pub fn persist_account_progress_if_higher(&self, account_id: &str, power: i64, task_id: i32) {
+        if account_id.is_empty() || (power <= 0 && task_id <= 0) {
+            return;
+        }
+        let _ = self.mutate_accounts(|accs| {
+            for a in accs.iter_mut() {
+                if a.id == account_id {
+                    let mut dirty = false;
+                    if task_id > a.reached_task {
+                        a.reached_task = task_id;
+                        dirty = true;
+                    }
+                    if power > a.reached_power && (dirty || power - a.reached_power >= 250_000) {
+                        a.reached_power = power;
+                        dirty = true;
+                    }
+                    return dirty;
+                }
+            }
+            false
+        });
     }
 
     pub fn mark_account_milestone_done(&self, account_id: &str, reason: &str, power: i64, task_id: i32) -> Result<(), String> {

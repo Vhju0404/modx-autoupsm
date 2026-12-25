@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rand::Rng;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 
 use crate::accounts::AccountCred;
@@ -50,6 +50,64 @@ pub fn connect_backoff_duration(streak: u32) -> Duration {
     Duration::from_secs(base) + Duration::from_millis(jitter_ms)
 }
 
+/// Cap concurrent in-flight `createChar` requests per shard + minimum inter-send spacing
+/// so 200 tabs do not blast TeaMobi simultaneously while still rotating all ~25 tabs/shard
+/// inside TeaMobi's ~60s idle CreateChar timeout (preventing idle-kick + proxy early-eof storms).
+const MAX_CONCURRENT_CREATE_CHAR_PER_SHARD: usize = 6;
+const CREATE_CHAR_SEND_GAP_MS: u64 = 700;
+
+pub fn try_acquire_create_char_slot() -> Option<OwnedSemaphorePermit> {
+    static CREATE_SEM: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    static LAST_SEND_AT: OnceLock<StdMutex<Option<Instant>>> = OnceLock::new();
+    let sem = CREATE_SEM.get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_CREATE_CHAR_PER_SHARD)));
+    let permit = sem.clone().try_acquire_owned().ok()?;
+    let lock = LAST_SEND_AT.get_or_init(|| StdMutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if let Some(prev) = *guard {
+            if prev.elapsed() < Duration::from_millis(CREATE_CHAR_SEND_GAP_MS) {
+                drop(permit);
+                return None;
+            }
+        }
+        *guard = Some(Instant::now());
+    }
+    Some(permit)
+}
+
+/// Staggered backoff when TeaMobi replies `"Nhân vật này đã tồn tại (21)"` (20s backend timeout).
+pub fn create_char_busy_backoff(streak: u32) -> Duration {
+    const BASE_SECS: [u64; 4] = [12, 20, 30, 42];
+    let idx = streak.saturating_sub(1) as usize;
+    let base = BASE_SECS[idx.min(BASE_SECS.len() - 1)];
+    let jitter_ms = rand::thread_rng().gen_range(0..5000u64);
+    Duration::from_secs(base) + Duration::from_millis(jitter_ms)
+}
+
+/// Preserve remaining `cmd=122` (`LoginScr.timeLogin`) cooldown when TeaMobi drops TCP mid-wait
+/// (mirrors `SessionGuard.cs:281` `cdPreservedOnDisc` so we never reconnect 15s early into another penalty).
+pub fn preserve_login_cooldown_delay(base: Duration, login_retry_after_ms: i64, now_ms: i64) -> Duration {
+    if login_retry_after_ms > now_ms {
+        let rem_ms = (login_retry_after_ms - now_ms).clamp(0, 45_000) as u64;
+        return base.max(Duration::from_millis(rem_ms));
+    }
+    base
+}
+
+/// Non-panicking stop signal check: consumes `stop_rx` on EITHER `Ok(())` or `Err(Closed)`
+/// so Tokio's `oneshot::Receiver` can never be polled after completion.
+pub fn is_stop_signaled(stop_rx: &mut Option<oneshot::Receiver<()>>) -> bool {
+    let Some(rx) = stop_rx.as_mut() else {
+        return false;
+    };
+    match rx.try_recv() {
+        Ok(()) | Err(oneshot::error::TryRecvError::Closed) => {
+            *stop_rx = None;
+            true
+        }
+        Err(oneshot::error::TryRecvError::Empty) => false,
+    }
+}
+
 /// Wait briefly for session #1 to populate `SharedWorld` static tables so 1K sessions don't re-download 1GB.
 pub async fn wait_world_warmup(world: &Arc<SharedWorld>, stop_rx: &mut Option<oneshot::Receiver<()>>) -> bool {
     let warm_until = Instant::now() + Duration::from_secs(5);
@@ -62,10 +120,8 @@ pub async fn wait_world_warmup(world: &Arc<SharedWorld>, stop_rx: &mut Option<on
         if warm {
             return true;
         }
-        if let Some(rx_s) = stop_rx.as_mut() {
-            if rx_s.try_recv().is_ok() {
-                return false;
-            }
+        if is_stop_signaled(stop_rx) {
+            return false;
         }
         sleep(Duration::from_millis(150)).await;
     }
@@ -206,8 +262,17 @@ impl LiveConn {
         Ok(Self { stream, cipher, decoder, read_tmp })
     }
 
+    pub fn set_keep_visual_cmds(&mut self, keep: bool) {
+        self.decoder.set_keep_visual_cmds(keep);
+    }
+
     pub async fn send(&mut self, pkt: &Packet) -> std::io::Result<()> {
-        write_frame(&mut self.stream, &mut self.cipher, pkt.cmd, &pkt.data).await
+        timeout(
+            Duration::from_secs(6),
+            write_frame(&mut self.stream, &mut self.cipher, pkt.cmd, &pkt.data),
+        )
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "write frame timeout"))?
     }
 
     pub async fn send_all(&mut self, pkts: &[Packet]) -> std::io::Result<()> {
@@ -242,13 +307,15 @@ impl LiveConn {
     }
 
     pub async fn shutdown(mut self) {
-        let _ = self.stream.shutdown().await;
+        let _ = timeout(Duration::from_secs(2), self.stream.shutdown()).await;
     }
 }
 
 pub struct ViewerControl {
     pub attached: bool,
     pub force_full_map: bool,
+    pub want_relay: bool,
+    pub privacy_mode: bool,
     pub eco_mode: String,
 }
 
@@ -257,31 +324,47 @@ impl Default for ViewerControl {
         Self {
             attached: false,
             force_full_map: false,
-            eco_mode: "lite".to_string(),
+            want_relay: false,
+            privacy_mode: false,
+            eco_mode: "full".to_string(),
         }
     }
 }
 
-pub async fn apply_server_cmd(
-    cmd: ServerCmd,
+#[derive(Debug, Default)]
+pub struct FsmCmdOutcome {
+    pub exit: bool,
+    pub captcha_answer: Option<String>,
+    pub set_privacy: Option<bool>,
+    pub reset_xmap: bool,
+}
+
+/// Pure synchronous SSOT handler for all QLTK -> Bot `ServerCmd` messages shared by
+/// both `nro-swarm.exe` (headless IOCP) and `nro-client.exe` (full 1-to-1 `nro-game` client).
+pub fn apply_fsm_server_cmd(
+    cmd: &ServerCmd,
     fsm: &mut BotFsm,
-    st: &mut crate::state::SessionState,
-    conn: &mut LiveConn,
     now_ms: i64,
     pending_reg_ack_user: &mut Option<String>,
     live_is_guest: &mut bool,
-    viewer: &mut ViewerControl,
-) -> bool {
+) -> FsmCmdOutcome {
+    let mut out = FsmCmdOutcome::default();
     match cmd.cmd.as_str() {
         "pause" => fsm.paused = true,
         "resume" => fsm.paused = false,
+        "set_privacy" => {
+            if let Some(en) = cmd.data.get("enabled").and_then(|v| v.as_bool()) {
+                out.set_privacy = Some(en);
+            }
+        }
         "profile_update" => {
-            if let Ok(p) = serde_json::from_value::<FarmProfile>(cmd.data) {
+            if let Ok(p) = serde_json::from_value::<FarmProfile>(cmd.data.clone()) {
                 let prev_en = fsm.profile.group_farm_target_power_enabled && fsm.profile.group_farm_target_power > 0;
                 let prev_pow = fsm.profile.group_farm_target_power;
                 fsm.profile = p;
                 fsm.charm.on_profile_changed(&fsm.profile);
                 fsm.shop_gear.on_profile_changed(&fsm.profile);
+                fsm.dhvt.sync_from_profile(&fsm.profile);
                 let next_en = fsm.profile.group_farm_target_power_enabled && fsm.profile.group_farm_target_power > 0;
                 let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
                     || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
@@ -464,6 +547,7 @@ pub async fn apply_server_cmd(
         }
         "group_farm_sync" => {
             let prev_hold = fsm.group_drop.hold_quest;
+            let prev_map = fsm.group_drop.group_map_id;
             let enabled = cmd.data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
             let map_id = cmd.data.get("map_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
             let zone_id = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
@@ -477,8 +561,12 @@ pub async fn apply_server_cmd(
             let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
                 || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
                 || fsm.charm.buy_active || fsm.skill_learn.active_session || fsm.shop_gear.active_session || fsm.survival.need_home_recovery;
-            if !prev_hold && fsm.group_drop.hold_quest && !svc_busy {
+            let map_changed = enabled && map_id >= 0 && map_id != prev_map;
+            if ((!prev_hold && fsm.group_drop.hold_quest) || map_changed) && !svc_busy {
                 fsm.nav.cancel();
+                if map_changed {
+                    fsm.combat.pending_zone = None;
+                }
             }
         }
         "switch_zone" => {
@@ -494,21 +582,95 @@ pub async fn apply_server_cmd(
         "force_giftcode" => {
             let _ = fsm.quest.toggle_force_giftcode(now_ms);
         }
-        "reset_milestone" => fsm.milestone_sent = false,
+        "reset_xmap" => out.reset_xmap = true,
+        "reset_milestone" => {
+            fsm.milestone_sent = false;
+            fsm.achievement.milestone_claimed = false;
+        }
         "captcha_answer" => {
             if let Some(ans) = cmd.data.get("answer").and_then(|v| v.as_str()) {
-                for ch in ans.trim().chars() {
-                    let _ = conn.send(&tx::mob_captcha_char(ch)).await;
-                    sleep(Duration::from_millis(150)).await;
-                }
+                out.captcha_answer = Some(ans.trim().to_string());
             }
         }
+        "exit" => out.exit = true,
+        _ => {}
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_server_cmd(
+    cmd: ServerCmd,
+    fsm: &mut BotFsm,
+    st: &mut crate::state::SessionState,
+    world: &Arc<SharedWorld>,
+    conn: &mut LiveConn,
+    now_ms: i64,
+    pending_reg_ack_user: &mut Option<String>,
+    live_is_guest: &mut bool,
+    viewer: &mut ViewerControl,
+) -> bool {
+    let outcome = apply_fsm_server_cmd(&cmd, fsm, now_ms, pending_reg_ack_user, live_is_guest);
+    if let Some(en) = outcome.set_privacy {
+        viewer.privacy_mode = en;
+    }
+    if outcome.exit {
+        return true;
+    }
+    if outcome.reset_xmap {
+        crate::world::xmap_reset::manual_hard_reset(&mut fsm.nav, st, now_ms);
+        fsm.set_state("TRAVEL", "Đã Reset Xmap thủ công");
+        return false;
+    }
+    if let Some(ans) = outcome.captcha_answer {
+        let seq = st.captcha_seq;
+        if seq > 0 && !ans.is_empty() {
+            st.captcha_answer_started_seq = seq;
+        }
+        for ch in ans.chars() {
+            let _ = conn.send(&tx::mob_captcha_char(ch)).await;
+            sleep(Duration::from_millis(150)).await;
+        }
+        if seq > 0 && st.captcha_seq == seq && !ans.is_empty() {
+            st.captcha_answer_sent_seq = seq;
+        }
+        return false;
+    }
+    match cmd.cmd.as_str() {
         "viewer_attach" => {
             viewer.attached = true;
             viewer.force_full_map = true;
+            conn.set_keep_visual_cmds(true);
         }
         "viewer_detach" => {
             viewer.attached = false;
+            conn.set_keep_visual_cmds(false);
+        }
+        "open_live_relay" => {
+            viewer.want_relay = true;
+        }
+        "viewer_req_assets" => {
+            conn.set_keep_visual_cmds(true);
+            if let Some(mobs) = cmd.data.get("mobs").and_then(|v| v.as_array()) {
+                for id_v in mobs.iter().take(6) {
+                    if let Some(mid) = id_v.as_i64() {
+                        let tpl = mid as i16;
+                        if tpl >= 0 && !world.has_rms_cache(&format!("1MobMeta_{}", tpl)) {
+                            let _ = conn.send(&tx::request_mob_template(tpl)).await;
+                        }
+                    }
+                }
+            }
+            if let Some(icons) = cmd.data.get("icons").and_then(|v| v.as_array()) {
+                for id_v in icons.iter().take(8) {
+                    if let Some(iid) = id_v.as_i64() {
+                        let icon_id = iid as i32;
+                        if icon_id >= 0 && !world.has_rms_cache(&format!("1Small{}", icon_id)) {
+                            let _ = conn.send(&tx::request_icon(icon_id)).await;
+                        }
+                    }
+                }
+            }
         }
         "set_eco_mode" => {
             if let Some(m) = cmd.data.get("mode").and_then(|v| v.as_str()) {
@@ -541,8 +703,68 @@ pub async fn apply_server_cmd(
                 let _ = conn.send(&tx::confirm_menu(nid as i16, sel as i8)).await;
             }
         }
-        "exit" => return true,
         _ => {}
     }
     false
+}
+
+pub fn backup_registered_user(real_user: String, server_id: String) {
+    use std::io::Write;
+    static BACKUP_LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+    let mu = BACKUP_LOCK.get_or_init(|| StdMutex::new(()));
+    tokio::task::spawn_blocking(move || {
+        let Ok(_guard) = mu.lock() else { return };
+        let dir = std::path::Path::new("reg_backup");
+        let _ = std::fs::create_dir_all(dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("registered_users.txt"))
+        {
+            let _ = writeln!(f, "{}||{}", real_user.trim(), server_id.trim());
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_stop_signaled_consumes_closed_and_sent_oneshot_without_repolling() {
+        let (tx, rx) = oneshot::channel::<()>();
+        let mut opt = Some(rx);
+        assert!(!is_stop_signaled(&mut opt));
+        assert!(opt.is_some());
+
+        // Drop sender without sending -> Err(Closed) MUST return true and clear opt to None
+        drop(tx);
+        assert!(is_stop_signaled(&mut opt));
+        assert!(opt.is_none());
+        // Calling again must never panic ("called after complete")
+        assert!(!is_stop_signaled(&mut opt));
+
+        // Explicit send(()) -> Ok(()) MUST return true and clear opt to None
+        let (tx2, rx2) = oneshot::channel::<()>();
+        let mut opt2 = Some(rx2);
+        let _ = tx2.send(());
+        assert!(is_stop_signaled(&mut opt2));
+        assert!(opt2.is_none());
+    }
+
+    #[test]
+    fn preserve_login_cooldown_delay_holds_remaining_cmd122_wait() {
+        assert_eq!(
+            preserve_login_cooldown_delay(Duration::from_secs(5), 25_000, 3_000),
+            Duration::from_secs(22)
+        );
+        assert_eq!(
+            preserve_login_cooldown_delay(Duration::from_secs(5), 6_000, 3_000),
+            Duration::from_secs(5)
+        );
+        assert_eq!(
+            preserve_login_cooldown_delay(Duration::from_secs(2), 999_000, 1_000),
+            Duration::from_secs(45)
+        );
+    }
 }

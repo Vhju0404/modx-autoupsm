@@ -121,6 +121,7 @@ window.MX.AccountsTab = (function () {
           <button class="btn btn-xs btn-secondary" data-bulk="reset_done">↺ Cày lại</button>
           <select id="bulk-more-act" class="bulk-select" title="Lệnh nhanh gửi xuống các tab đang chọn">
             <option value="">⚡ Lệnh nhanh ▾</option>
+            <option value="reset_xmap">🔄 Reset Xmap (gỡ kẹt map)</option>
             <option value="switch_zone">🔀 Đổi khu vắng</option>
             <option value="force_store">🏠 Ép cất đồ</option>
             <option value="force_sell">💰 Ép bán rác</option>
@@ -512,9 +513,18 @@ window.MX.AccountsTab = (function () {
       const rateBadge = (inGame && rt.power_per_min > 0)
         ? ` <span class="text-green" title="Tốc độ tăng Sức Mạnh trung bình">+${fmtShort(rt.power_per_min)}/p</span>`
         : '';
+      const stamHtml = (inGame && Number(rt.max_stamina || 0) > 0)
+        ? (() => {
+            const s = Number(rt.stamina || 0);
+            const ms = Number(rt.max_stamina || 0);
+            const sCls = s <= 100 ? 'text-red' : (s <= 300 ? 'text-gold' : 'text-dim');
+            const treeTip = rt.magic_tree_level > 0 ? ` · Đậu Lv${rt.magic_tree_level}` : '';
+            return ` · <span class="${sCls}" title="Thể lực hiện tại: ${s}/${ms}${treeTip}">TL ${s}/${ms}</span>`;
+          })()
+        : '';
       const powCls = curPow >= 1500000 ? 'text-emerald' : (curPow >= 340000 ? 'text-gold' : 'text-sky');
       const powerHtml = (inGame || curPow > 0)
-        ? `<b class="${powCls}" title="Sức mạnh chính xác: ${fmtNum(curPow)}">⚡ ${fmtNum(curPow)}</b><span class="small-sub">TN: ${fmtShort(rt.potential || 0)}${rateBadge}</span>`
+        ? `<b class="${powCls}" title="Sức mạnh chính xác: ${fmtNum(curPow)}">⚡ ${fmtNum(curPow)}</b><span class="small-sub">TN: ${fmtShort(rt.potential || 0)}${rateBadge}${stamHtml}</span>`
         : `<span class="text-dim">Chưa vào game</span>`;
 
       const pct = a.done ? 100 : Math.max(0, Math.min(100, Number(rt.progress_pct || 0)));
@@ -542,7 +552,7 @@ window.MX.AccountsTab = (function () {
         ? ` <span class="${rt.swarm_total_kb > 0 ? 'text-sky' : 'text-dim'}" style="font-size:10.5px;" title="${esc(ramInfo.title)}">${hlIcon}${ramInfo.text}</span>`
         : '';
       const xTitle = inGame
-        ? `Bấm để Soi X-Quang · HP:${rt.hp_goc || 0} KI:${rt.mp_goc || 0} SĐ:${rt.sd_goc || 0} · 💎${rt.gem || 0}/${rt.gem_lock || 0} · Túi ${rt.bag_used}/${rt.bag_max}`
+        ? `Bấm để Soi X-Quang · HP:${rt.hp_goc || 0} KI:${rt.mp_goc || 0} SĐ:${rt.sd_goc || 0} · TL:${rt.stamina || 0}/${rt.max_stamina || 0} · 💎${rt.gem || 0}/${rt.gem_lock || 0} · Túi ${rt.bag_used}/${rt.bag_max}`
         : 'Bấm để Soi X-Quang chi tiết acc';
 
       const prxCls = r.proxy_status === 'die' ? 'text-red' : (r.proxy_label.startsWith('Home') ? 'text-dim' : 'text-green');
@@ -582,6 +592,11 @@ window.MX.AccountsTab = (function () {
       const assignClanPill = a.assigned_clan_name
         ? ` <span class="badge b-quest" style="font-size:9.5px;padding:1px 4px;" title="Bang đích: ${esc(priv.isOn() ? 'Bang •••' : a.assigned_clan_name)}">🏰${esc(priv.isOn() ? '•••' : a.assigned_clan_name)}</span>`
         : '';
+      const pkFlagPill = (inGame && Number(rt.c_flag || 0) > 0)
+        ? (Number(rt.c_flag) === 8
+            ? ` <span class="badge b-err" style="font-size:9.5px;padding:1px 4px;" title="Đang bật Cờ Đen (+10% TNSM)">🏴CĐ</span>`
+            : ` <span class="badge b-buff" style="font-size:9.5px;padding:1px 4px;" title="Đang bật Cờ PK #${rt.c_flag}">🚩C#${rt.c_flag}</span>`)
+        : '';
 
       const charmSum = fmtCharmSummary(rt, a);
       const charmBadge = charmSum
@@ -598,7 +613,7 @@ window.MX.AccountsTab = (function () {
           <td class="text-dim">${rowNo}</td>
           <td>
             <div style="display:flex;align-items:center;gap:4px;">
-              <b class="cell-trunc cell-user" title="${esc(dispUser)}">${esc(dispUser)}</b>${userTypePill}${planetBadge(rt.planet, a.preferred_gender)}${inlineTag}
+              <b class="cell-trunc cell-user" title="${esc(dispUser)}">${esc(dispUser)}</b>${userTypePill}${planetBadge(rt.planet, a.preferred_gender)}${pkFlagPill}${inlineTag}
             </div>
             <span class="small-sub cell-trunc cell-user" title="${esc(dispChar)}">${esc(dispChar)}</span>
           </td>
@@ -655,6 +670,7 @@ window.MX.AccountsTab = (function () {
       { label: `⏹ Dừng (${ids.length} acc)`, act: 'stop' },
       { label: '↻ Khởi động lại', act: 'restart' },
       { sep: true },
+      { label: '🔄 Gửi lệnh: Reset Xmap (gỡ kẹt đường đi)', act: 'reset_xmap' },
       { label: '🔀 Gửi lệnh: Đổi khu vắng ngay', act: 'switch_zone' },
       { label: '🏠 Gửi lệnh: Ép về nhà cất đồ', act: 'force_store' },
       { label: '💰 Gửi lệnh: Ép đi bán rác', act: 'force_sell' },
@@ -760,6 +776,9 @@ window.MX.AccountsTab = (function () {
         if (ids.length > 0) openAccountXRayModal(ids[0]);
       } else if (act === 'assign') {
         openBulkAssignModal(ids);
+      } else if (act === 'reset_xmap') {
+        const n = await window.MX.api.SendHotCommand(ids, 'reset_xmap', '');
+        window.MX.toast(`🔄 Đã gửi lệnh Reset Xmap tới ${n} tab.`, 'ok');
       } else if (act === 'switch_zone') {
         const n = await window.MX.api.SendHotCommand(ids, 'switch_zone', '');
         window.MX.toast(`Đã gửi lệnh đổi khu vắng tới ${n} tab.`, 'ok');
@@ -926,8 +945,8 @@ window.MX.AccountsTab = (function () {
     const privOn = window.MX.privacy.isOn();
     const body = `
       <div class="field">
-        <label>Dán danh sách tài khoản clone (mỗi dòng 1 acc — acc trắng chưa tạo NV tool sẽ TỰ TẠO NHÂN VẬT luôn!)</label>
-        <textarea id="m-add-raw" class="${privOn ? 'privacy-mask-text' : ''}" rows="6" placeholder="clone01|matkhau01&#10;clone02|matkhau02|103.1.2.3:8080:u:p&#10;clone03|matkhau03|7|-1|0|Lo-340K"></textarea>
+        <label>Dán danh sách tài khoản (hỗ trợ cả acc thường &amp; acc User như Mod PC: <code>tk|mk</code> · <code>tk|mk|sv7</code> · <code>User123||sv7</code> · <code>User123|sv7</code> · <code>User123</code>)</label>
+        <textarea id="m-add-raw" class="${privOn ? 'privacy-mask-text' : ''}" rows="6" placeholder="clone01|matkhau01&#10;User16325001||sv7&#10;User16325002|sv7&#10;clone02|matkhau02|103.1.2.3:8080:u:p"></textarea>
       </div>
       <div class="form-grid">
         <div class="field"><label>Nhóm / Lô Clone</label><input type="text" id="m-add-tag" placeholder="Vd: Lo-340K-SV1" /></div>
@@ -1002,7 +1021,8 @@ window.MX.AccountsTab = (function () {
     const body = `
       <div class="form-grid">
         <div class="field"><label>Tên đăng nhập</label><input type="${privOn ? 'password' : 'text'}" id="e-user" value="${esc(a.username)}" /></div>
-        <div class="field"><label>Mật khẩu mới (để trống = giữ nguyên)</label><input type="password" id="e-pass" placeholder="••••••••" /></div>
+        <div class="field"><label>Mật khẩu (bỏ trống = giữ nguyên; acc User để trống)</label><input type="password" id="e-pass" placeholder="${a.is_guest_user ? 'Acc User (không cần MK)' : '••••••••'}" /></div>
+        <div class="field" style="grid-column:span 2;"><label class="check-row"><input type="checkbox" id="e-guest" ${a.is_guest_user ? 'checked' : ''} /> 👤 Đây là acc <b>User</b> không mật khẩu (đăng nhập dạng User / type=1)</label></div>
         <div class="field"><label>Nhóm / Tag</label><input type="${privOn ? 'password' : 'text'}" id="e-tag" value="${esc(a.tag || '')}" /></div>
         <div class="field"><label>Server</label><select id="e-sv">${serverOptionsHtml(a.server_id)}</select></div>
         <div class="field"><label>🎯 Profile Mốc Mục Tiêu</label><select id="e-prof">${profileOptionsHtml(a.profile_id)}</select></div>
@@ -1043,6 +1063,7 @@ window.MX.AccountsTab = (function () {
               ...a,
               username: document.getElementById('e-user').value.trim(),
               password: document.getElementById('e-pass').value,
+              is_guest_user: document.getElementById('e-guest').checked,
               tag: document.getElementById('e-tag').value.trim(),
               server_id: document.getElementById('e-sv').value,
               profile_id: document.getElementById('e-prof').value,
@@ -1193,6 +1214,7 @@ window.MX.AccountsTab = (function () {
           <div class="small-sub"><b>Sức Mạnh:</b> <b class="text-gold">${fmtNum(curPow)}</b> ${rt.target_power > 0 ? `/ ${fmtNum(rt.target_power)}` : ''} (${pct}%)</div>
           <div class="small-sub"><b>Tiềm Năng dư:</b> ${fmtNum(rt.potential || 0)} · <b>Tốc độ:</b> <span class="text-green">+${fmtShort(rt.power_per_min || 0)} SM/phút</span></div>
           <div class="small-sub"><b>Chỉ số gốc:</b> HP <b>${rt.hp_goc || 0}</b> · KI <b>${rt.mp_goc || 0}</b> · SĐ <b class="text-gold">${rt.sd_goc || 0}</b></div>
+          <div class="small-sub"><b>Thể lực:</b> <b class="${(rt.stamina || 0) <= 100 ? 'text-red' : ((rt.stamina || 0) <= 300 ? 'text-gold' : 'text-green')}">${rt.stamina || 0} / ${rt.max_stamina || 0}</b>${rt.magic_tree_level > 0 ? ` · <b>Cây đậu:</b> <span class="text-green">Lv${rt.magic_tree_level}</span>` : ''}</div>
           <div class="small-sub"><b>Nhiệm vụ:</b> <span class="text-sky">${esc(priv.maskText(rt.task_title || ('NV #' + effectiveTask(row))))}</span></div>
           <div class="small-sub"><b>Bang hội:</b> ${rt.has_clan ? `<span class="text-green">${esc(priv.isOn() ? 'Bang •••' : (rt.clan_name || ''))}</span>` : 'Chưa vào bang'}</div>
           <div class="small-sub"><b>Trạng thái FSM:</b> ${fsmBadge(rt, a)} — ${esc(priv.maskText(rt.status_text || '—'))}</div>

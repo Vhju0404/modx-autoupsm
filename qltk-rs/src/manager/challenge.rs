@@ -127,7 +127,7 @@ impl Manager {
                     if let Some(d) = sess.dummies.get_mut(account_id) {
                         d.last_hb_ms = now_unix_ms();
                         let diag = format!("{}: {}", kind, message.trim());
-                        if matches!(kind, "user_registered" | "login_heartbeat" | "create_char_ip_limit" | "create_char_data_sync" | "server_maintenance") && d.last_diag != diag {
+                        if matches!(kind, "user_registered" | "login_heartbeat" | "create_char_ip_limit" | "create_char_data_sync" | "create_char_busy" | "server_maintenance") && d.last_diag != diag {
                             log_line = Some((sv.clone(), format!("Bia {} -> {}", account_id, diag)));
                         }
                         d.last_diag = diag;

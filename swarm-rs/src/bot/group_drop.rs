@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::bot::fsm::BotEvent;
 use crate::bot::potential::should_keep_for_box;
 use crate::bot::profile::FarmProfile;
@@ -38,7 +40,10 @@ pub struct GroupDropEngine {
 
     last_drop_done_ms: i64,
     pending_drop_slot: Option<i8>,
+    pending_drop_tpl: i16,
     pending_drop_sent_ms: i64,
+    drop_fail_counts: HashMap<(i8, i16), u8>,
+    undroppable_slots: HashSet<(i8, i16)>,
 }
 
 impl GroupDropEngine {
@@ -132,6 +137,9 @@ impl GroupDropEngine {
         }
         if prof.is_map12k_pipeline() {
             return task_id == 15 && task_index <= 1 && !prof.is_ready_for_bulon(power, hp_goc, mp_goc, sd_goc);
+        }
+        if prof.is_windt_pipeline() {
+            return matches!(task_id, 17..=19) && task_index <= 3 && !prof.is_ready_for_bulon(power, hp_goc, mp_goc, sd_goc);
         }
         if prof.group_farm_target_power_enabled && prof.group_farm_target_power > 0 && power < prof.group_farm_target_power {
             if prof.group_farm_enabled && prof.group_by_clan && !has_clan {
@@ -227,6 +235,14 @@ impl GroupDropEngine {
 
     pub fn on_server_notice(&mut self, text: &str, now_ms: i64) {
         let f = fold_vi(text);
+        if let Some(pend_slot) = self.pending_drop_slot {
+            if f.contains("khongthevut") || f.contains("khongvutduoc") || f.contains("khongthebo") {
+                self.undroppable_slots.insert((pend_slot, self.pending_drop_tpl));
+                self.pending_drop_slot = None;
+                self.pending_drop_tpl = 0;
+                self.last_drop_done_ms = now_ms;
+            }
+        }
         let sat_ctx = f.contains("vetinh")
             || (self.last_sat_use_ms > 0 && now_ms - self.last_sat_use_ms <= 4_000);
         if sat_ctx
@@ -378,6 +394,46 @@ impl GroupDropEngine {
         }
     }
 
+    /// High-priority step-2 confirmation for pending auto-drop dialog (`cmd = -43`).
+    /// Must run early in `BotFsm::tick` before nav/quest/combat early-returns so dialogs never hang.
+    /// Mirrors `Panel.cs:9418`: `act != 0` -> `useItem(2, where, idx, -1)`, `act == 0` -> `useItem(3, where, idx, -1)`.
+    pub fn tick_pending_drop_confirm(
+        &mut self,
+        st: &mut SessionState,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+    ) -> bool {
+        let Some(pend_slot) = self.pending_drop_slot else {
+            return false;
+        };
+        if let Some((act, wh, idx, _)) = st.pending_item_confirm.clone() {
+            if wh == 1 && idx == pend_slot {
+                st.pending_item_confirm = None;
+                self.pending_drop_slot = None;
+                self.pending_drop_tpl = 0;
+                self.last_drop_done_ms = now_ms;
+                let confirm_type: i8 = if act != 0 { 2 } else { 3 };
+                out.push(tx::use_item(confirm_type, wh, idx, -1));
+                return true;
+            }
+        }
+        if now_ms - self.pending_drop_sent_ms > 5_000 {
+            let key = (pend_slot, self.pending_drop_tpl);
+            let still_present = st.bag.iter().flatten().any(|it| it.index_ui == pend_slot && it.template_id == self.pending_drop_tpl);
+            if still_present && self.pending_drop_tpl > 0 {
+                let cnt = self.drop_fail_counts.entry(key).or_insert(0);
+                *cnt = cnt.saturating_add(1);
+                if *cnt >= 2 {
+                    self.undroppable_slots.insert(key);
+                }
+            }
+            self.pending_drop_slot = None;
+            self.pending_drop_tpl = 0;
+            self.last_drop_done_ms = now_ms;
+        }
+        false
+    }
+
     pub fn tick_auto_drop(
         &mut self,
         st: &mut SessionState,
@@ -391,24 +447,11 @@ impl GroupDropEngine {
             return;
         }
 
-        // Bước 2: Xác nhận hộp thoại vứt đồ (cmd -43: act != 0 -> useItem(2, 1, idx, -1))
-        if let Some(pend_slot) = self.pending_drop_slot {
-            if now_ms - self.pending_drop_sent_ms <= 5000 {
-                if let Some((act, wh, idx, _)) = st.pending_item_confirm.clone() {
-                    if act != 0 && wh == 1 && idx == pend_slot {
-                        st.pending_item_confirm = None;
-                        self.pending_drop_slot = None;
-                        self.last_drop_done_ms = now_ms;
-                        out.push(tx::use_item(2, wh, idx, -1));
-                        return;
-                    }
-                }
-                if now_ms - self.pending_drop_sent_ms < 1800 {
-                    return;
-                }
-            }
-            self.pending_drop_slot = None;
-            self.last_drop_done_ms = now_ms;
+        if self.tick_pending_drop_confirm(st, now_ms, out) {
+            return;
+        }
+        if self.pending_drop_slot.is_some() {
+            return;
         }
 
         if st.menu.is_some() {
@@ -427,6 +470,9 @@ impl GroupDropEngine {
         };
 
         for it in st.bag.iter().flatten() {
+            if self.undroppable_slots.contains(&(it.index_ui, it.template_id)) {
+                continue;
+            }
             let item_type = world.item_type(it.template_id);
             let keep_box = should_keep_for_box(
                 it,
@@ -444,6 +490,7 @@ impl GroupDropEngine {
                 active_sat_id,
             ) {
                 self.pending_drop_slot = Some(it.index_ui);
+                self.pending_drop_tpl = it.template_id;
                 self.pending_drop_sent_ms = now_ms;
                 out.push(tx::use_item(1, 1, it.index_ui, -1));
                 return;
@@ -473,7 +520,7 @@ pub fn should_plant_satellite(
 }
 
 pub fn is_protected_from_drop(template_id: i32, item_type: i8, keep_for_box: bool, active_sat_id: i32) -> bool {
-    if keep_for_box || item_type == 6 || (14..=20).contains(&template_id) {
+    if keep_for_box || item_type == 6 || item_type == 23 || item_type == 24 || (14..=20).contains(&template_id) {
         return true;
     }
     if active_sat_id > 0 && template_id == active_sat_id {
@@ -489,14 +536,12 @@ pub fn should_drop_item(
     auto_drop_enabled: bool,
     drop_ids: &[i32],
     template_id: i32,
-    item_type: i8,
-    keep_for_box: bool,
-    active_sat_id: i32,
+    _item_type: i8,
+    _keep_for_box: bool,
+    _active_sat_id: i32,
 ) -> bool {
+    // User contract: "nhập ID vứt = vứt đi luôn" — never silently override explicit user drop IDs!
     if !auto_drop_enabled || drop_ids.is_empty() {
-        return false;
-    }
-    if is_protected_from_drop(template_id, item_type, keep_for_box, active_sat_id) {
         return false;
     }
     drop_ids.contains(&template_id)
@@ -522,11 +567,13 @@ mod tests {
         prof.auto_satellite = true;
         prof.satellite_item_id = 343;
 
+        // Explicit user-entered drop IDs ALWAYS drop immediately ("nhập ID nào vứt thẳng ID đó")
         assert!(should_drop_item(true, &prof.drop_item_ids, 225, 14, false, 343));
-        assert!(!should_drop_item(true, &prof.drop_item_ids, 457, 27, false, 343));
-        assert!(!should_drop_item(true, &[17, 20, 225], 17, 12, false, 343));
-        assert!(!should_drop_item(true, &prof.drop_item_ids, 343, 12, false, 343));
-        assert!(!should_drop_item(true, &prof.drop_item_ids, 225, 14, true, 343));
+        assert!(should_drop_item(true, &prof.drop_item_ids, 457, 27, false, 343));
+        assert!(should_drop_item(true, &[18, 19, 20, 225], 19, 12, false, 343));
+        assert!(should_drop_item(true, &[18, 19, 20, 225], 20, 12, false, 343));
+        assert!(!should_drop_item(true, &[18, 19, 20, 225], 17, 12, false, 343));
+        assert!(!should_drop_item(false, &[18, 19, 20, 225], 19, 12, false, 343));
         assert_eq!(clamp_drop_delay_ms(50), 300);
 
         let mut eng = GroupDropEngine::new();

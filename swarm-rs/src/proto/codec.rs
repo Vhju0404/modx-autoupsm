@@ -91,6 +91,14 @@ impl<'a> Reader<'a> {
         self.pos += len;
         Ok(s)
     }
+
+    pub fn read_byte_array_i32(&mut self) -> io::Result<Vec<u8>> {
+        let len = self.read_i32()?;
+        if len < 0 || (len as usize) > 8 * 1024 * 1024 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad byte array len"));
+        }
+        Ok(self.read_bytes(len as usize)?.to_vec())
+    }
 }
 
 /// Big-endian binary writer matching `myWriter.cs`.
@@ -248,6 +256,7 @@ pub struct FrameDecoder {
     buf: Vec<u8>,
     pos: usize,
     pending: Option<PendingFrame>,
+    keep_visual_cmds: bool,
 }
 
 struct PendingFrame {
@@ -263,7 +272,12 @@ impl FrameDecoder {
             buf: Vec::with_capacity(4096),
             pos: 0,
             pending: None,
+            keep_visual_cmds: false,
         }
+    }
+
+    pub fn set_keep_visual_cmds(&mut self, keep: bool) {
+        self.keep_visual_cmds = keep;
     }
 
     pub fn push(&mut self, data: &[u8]) {
@@ -337,7 +351,7 @@ impl FrameDecoder {
                     }
                 };
 
-                let discard = is_discardable_visual_cmd(cmd);
+                let discard = is_discardable_visual_cmd(cmd) && !self.keep_visual_cmds;
                 let payload = if discard { Vec::new() } else { Vec::with_capacity(len.min(65536)) };
                 self.pending = Some(PendingFrame {
                     cmd,

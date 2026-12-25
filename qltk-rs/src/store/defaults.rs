@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use crate::model::{AppSettings, FarmProfile, ServerConfig, SkillLearnRule, TimeWindow};
+use crate::model::{AppSettings, FarmProfile, ServerConfig, TimeWindow};
 
 pub fn default_official_servers() -> Vec<ServerConfig> {
     let rows = [
@@ -72,12 +72,12 @@ pub fn sync_official_servers(servers: &mut Vec<ServerConfig>) -> bool {
 pub fn default_farm_profiles() -> Vec<FarmProfile> {
     vec![FarmProfile {
         id: "prof_moc2_clan".into(),
-        name: "cụt".into(),
-        description: "cụt".into(),
+        name: "Mốc 3 · Hết NV #16 (Tự Nạp Win DT)".into(),
+        description: "Cày từ acc trắng tới xong NV #16 (Thách Đấu 10 người) rồi tự nạp sang Tab Win DT".into(),
         farm_mode: "sp_tdlt".into(),
-        milestone_mode: "custom".into(),
+        milestone_mode: "moc_3_map12k".into(),
         target_power: 0,
-        target_task_id: 22,
+        target_task_id: 17,
         do_main_quest: true,
         dynamic_power_map: true,
         on_milestone_done: "stop_rotate".into(),
@@ -87,11 +87,13 @@ pub fn default_farm_profiles() -> Vec<FarmProfile> {
         auto_harvest_pea: true,
         auto_upgrade_punch_lv2: true,
         auto_upgrade_pea_lv2: true,
+        pea_upgrade_target_level: 2,
         auto_join_clan: true,
         target_clan_name: String::new(),
         max_clones_per_clan: 9,
         profile_clan_mode: "auto_create_daily".into(),
         auto_daily_quest: true,
+        auto_claim_bo_mong_gems: true,
         daily_level: 0,
         daily_do_mob: true,
         daily_do_gold: false,
@@ -140,9 +142,9 @@ pub fn default_farm_profiles() -> Vec<FarmProfile> {
         auto_donate_clan_bean: true,
         auto_flag_type: 8,
         auto_up_potential: true,
-        potential_mode: "custom".into(),
-        target_hp: 0,
-        target_ki: 0,
+        potential_mode: "stage3_auto".into(),
+        target_hp: 10_000,
+        target_ki: 1_000,
         target_sd: 300,
         keep_all_skh: true,
         keep_skh_sets: vec![
@@ -181,19 +183,14 @@ pub fn default_farm_profiles() -> Vec<FarmProfile> {
         skill3_hp_ki_pct: 30,
         nm_heal_team: true,
         nm_heal_team_pct: 55,
-        auto_learn_skills: true,
+        auto_learn_skills: false,
         learn_skill_mode: "excess_tn".into(),
-        learn_skill_plan: vec![
-            SkillLearnRule { skill_id: 7, target_level: 4 },
-            SkillLearnRule { skill_id: 8, target_level: 4 },
-            SkillLearnRule { skill_id: 0, target_level: 3 },
-            SkillLearnRule { skill_id: 2, target_level: 3 },
-            SkillLearnRule { skill_id: 4, target_level: 3 },
-        ],
+        learn_skill_plan: Vec::new(),
         tele_to_mob_tdlt: false,
         freeze_mobs: true,
         horizontal_inventory: false,
         headless_mode: false,
+        ..Default::default()
     }]
 }
 
@@ -253,10 +250,24 @@ pub fn migrate_loaded_profile(p: &mut FarmProfile) -> bool {
         p.min_gem_keep = 0;
         dirty = true;
     }
+    if p.pea_upgrade_target_level == 0 && p.auto_upgrade_pea_lv2 {
+        p.pea_upgrade_target_level = 2;
+        dirty = true;
+    }
     dirty
 }
 
 pub fn normalize_profile(p: &mut FarmProfile) {
+    if p.pea_upgrade_target_level < 2 {
+        if p.pea_upgrade_target_level == 0 && p.auto_upgrade_pea_lv2 {
+            p.pea_upgrade_target_level = 2;
+        } else {
+            p.pea_upgrade_target_level = 0;
+        }
+    } else if p.pea_upgrade_target_level > 10 {
+        p.pea_upgrade_target_level = 10;
+    }
+    p.auto_upgrade_pea_lv2 = p.pea_upgrade_target_level >= 2;
     if p.charm_duration.is_empty() {
         p.charm_duration = "1h".into();
     }
@@ -349,8 +360,8 @@ pub fn default_app_settings() -> AppSettings {
         schedule_enabled: false,
         schedule_windows: default_schedule_windows(),
         maintenance_enabled: false,
-        maintenance_start: "02:55".into(),
-        maintenance_end: "04:05".into(),
+        maintenance_start: "03:30".into(),
+        maintenance_end: "04:00".into(),
         telegram_enabled: false,
         telegram_bot_token: String::new(),
         telegram_chat_id: String::new(),

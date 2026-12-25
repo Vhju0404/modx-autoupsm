@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use crate::loot::{self, LootReport};
 use crate::model::{
     now_unix_ms, Account, AccountRow, AccountRuntime, AppSettings, DashboardSummary, FarmProfile,
-    LogEntry, ProxyItem,
+    LogEntry, LootHistoryEntry, LootItem, ProxyItem,
 };
 use crate::proxy;
 use crate::store::layout;
@@ -42,6 +42,10 @@ impl Manager {
 
     pub async fn stop_all_tabs_internal(self: &Arc<Self>, reason: &str, keep_desired: bool) {
         self.stop_all_challenge_dummies();
+        if keep_desired {
+            self.pause_windt_for_maintenance(reason).await;
+            self.pause_skill_for_maintenance(reason).await;
+        }
         let active_ids: Vec<String> = {
             let mut st = self.state.lock().unwrap();
             let mut set: HashSet<String> = st.runtimes.keys().cloned().collect();
@@ -86,10 +90,13 @@ impl Manager {
                 st.remove_from_queue_locked(account_id);
             }
         }
-        self.viewers.close_viewer(account_id);
+        let closed_viewer = self.viewers.close_viewer(account_id);
         let _ = self.hub.send_to(account_id, "exit", None);
         self.shards.stop_account(account_id);
         self.hub.disconnect(account_id);
+        if closed_viewer {
+            self.auto_arrange_if_enabled(true);
+        }
         {
             let mut st = self.state.lock().unwrap();
             if let Some(rt) = st.runtimes.get_mut(account_id) {
@@ -116,7 +123,7 @@ impl Manager {
             let aid = id.clone();
             handles.push(tokio::spawn(async move {
                 let _p = sem_c.acquire().await.ok();
-                let was_vis = mgr.viewers.is_open(&aid);
+                let was_vis = mgr.viewers.is_open(&aid) && !mgr.shards.is_account_active(&aid);
                 mgr.stop_one_internal(&aid, "Đang khởi động lại...", true).await;
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 let mode = if was_vis { Some("visible") } else { None };
@@ -135,7 +142,7 @@ impl Manager {
         status_msg: &str,
         count_circuit: bool,
     ) {
-        let was_vis = self.viewers.is_open(&account_id);
+        let was_vis = self.viewers.is_open(&account_id) && !self.shards.is_account_active(&account_id);
         self.stop_one_internal(&account_id, status_msg, true).await;
         if count_circuit {
             self.record_restart(&account_id);
@@ -265,6 +272,16 @@ impl Manager {
             let title = self.build_window_title(&a, &sv_name, on);
             self.viewers.set_title(&a.id, &title);
         }
+        for a in self.store.get_windt_accounts() {
+            let sv_name = servers.get(&a.server_id).cloned().unwrap_or_else(|| a.server_id.clone());
+            let title = self.build_windt_window_title(&a, &sv_name, on, false);
+            self.viewers.set_title(&a.id, &title);
+        }
+        for a in self.store.get_skill_accounts() {
+            let sv_name = servers.get(&a.server_id).cloned().unwrap_or_else(|| a.server_id.clone());
+            let title = self.build_skill_window_title(&a, &sv_name, on, false);
+            self.viewers.set_title(&a.id, &title);
+        }
         self.hub.broadcast("set_privacy", Some(serde_json::json!({ "enabled": on })));
         self.notify_ui();
     }
@@ -273,10 +290,28 @@ impl Manager {
         self.arrange_all_windows_opts(true);
     }
 
+    pub fn auto_arrange_if_enabled(&self, force: bool) {
+        let cfg = self.store.get_settings();
+        if !cfg.auto_arrange_grid {
+            return;
+        }
+        let Some(hwnds) = self.viewers.take_hwnds_if_layout_changed(force) else {
+            return;
+        };
+        util::arrange_grid_with_options(&hwnds, cfg.window_width, cfg.window_height, false);
+    }
+
     pub fn arrange_all_windows_opts(&self, bring_to_front: bool) {
         let cfg = self.store.get_settings();
-        let hwnds = self.viewers.visible_hwnds_ordered();
-        util::arrange_grid_with_options(&hwnds, cfg.window_width, cfg.window_height, bring_to_front);
+        let Some(hwnds) = self.viewers.take_hwnds_if_layout_changed(true) else {
+            return;
+        };
+        util::arrange_grid_with_options(
+            &hwnds,
+            cfg.window_width.clamp(160, 2560),
+            cfg.window_height.clamp(120, 1440),
+            bring_to_front,
+        );
     }
 
     pub fn resize_all_visible_windows(&self, w: i32, h: i32) {
@@ -286,7 +321,11 @@ impl Manager {
 
     pub fn focus_account_window(self: &Arc<Self>, id: &str) {
         if !self.viewers.focus_or_show(id) && self.shards.is_account_active(id) {
-            let _ = self.open_viewer_for_account(id, true);
+            let mgr = self.clone();
+            let aid = id.to_string();
+            tokio::spawn(async move {
+                mgr.peek_account(&aid).await;
+            });
         }
     }
 
@@ -376,7 +415,7 @@ impl Manager {
 
     pub fn test_telegram(&self) -> Result<(), String> {
         let cfg = self.store.get_settings();
-        let html = format!("<b>{}</b>\n✅ Kết nối Telegram thành công (Full Rust v3.0)!", layout::notify_header_text());
+        let html = format!("<b>{}</b>\n✅ Kết nối Telegram thành công (Full Rust v3.1)!", layout::notify_header_text());
         self.telegram.send(&cfg.telegram_bot_token, &cfg.telegram_chat_id, "", Duration::ZERO, &html)
     }
 
@@ -434,6 +473,9 @@ impl Manager {
                 ..Default::default()
             });
             if rt.running {
+                if rt.hwnd == 0 {
+                    rt.hwnd = self.viewers.get_hwnd(&acc.id);
+                }
                 running_tabs += 1;
                 total_power_rate += rt.power_per_min;
             }
@@ -512,5 +554,87 @@ impl Manager {
         };
 
         (rows, sum, report)
+    }
+
+    pub(crate) fn on_new_skh_dropped(&self, acc: &Account, item: LootItem) {
+        let sv_name = self.store.get_server_by_id(&acc.server_id).map(|s| s.name).unwrap_or_else(|| acc.server_id.clone());
+        let entry = LootHistoryEntry {
+            id: format!("lh_{}_{}", acc.id, now_unix_ms()),
+            account_id: acc.id.clone(),
+            username: acc.username.clone(),
+            server_name: sv_name.clone(),
+            item: item.clone(),
+            found_at: now_unix_ms(),
+        };
+        let _ = self.store.append_loot_history(entry);
+        self.add_log("LOOT", &acc.username, &format!("Rớt SKH: {} [{} · {}]", item.name, item.set_name, item.slot));
+        self.send_telegram_if_enabled(
+            |c| c.notify_on_skh,
+            "",
+            Duration::ZERO,
+            &format!(
+                "<b>{}</b>\n🔥 RỚT SKH: <b>{}</b> ({} · {})\nAcc: <code>{}</code> ({})",
+                layout::notify_header_text(),
+                item.name,
+                item.set_name,
+                item.slot,
+                acc.username,
+                sv_name
+            ),
+        );
+    }
+
+    pub(crate) fn schedule_stop_after_done(self: &Arc<Self>, account_id: String) {
+        let mgr = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1800)).await;
+            mgr.stop_one_internal(&account_id, "Đã hoàn thành mốc", false).await;
+        });
+    }
+
+    pub fn send_telegram_if_enabled<F>(&self, pred: F, dedup_key: &str, cooldown: Duration, html: &str)
+    where
+        F: FnOnce(&AppSettings) -> bool,
+    {
+        let cfg = self.store.get_settings();
+        if !cfg.telegram_enabled || !pred(&cfg) || cfg.telegram_bot_token.trim().is_empty() || cfg.telegram_chat_id.trim().is_empty() {
+            return;
+        }
+        let tg = self.telegram.clone();
+        let tok = cfg.telegram_bot_token;
+        let cid = cfg.telegram_chat_id;
+        let dk = dedup_key.to_string();
+        let msg = html.to_string();
+        tokio::task::spawn_blocking(move || {
+            let _ = tg.send(&tok, &cid, &dk, cooldown, &msg);
+        });
+    }
+
+    pub fn account_stt(&self, account_id: &str) -> Option<usize> {
+        let accs = self.store.get_accounts();
+        let mut idx = 0usize;
+        for a in &accs {
+            if a.account_role == "clan_leader" || a.account_role == "gold_mule" {
+                continue;
+            }
+            idx += 1;
+            if a.id == account_id {
+                return Some(idx);
+            }
+        }
+        accs.iter().position(|a| a.id == account_id).map(|i| i + 1)
+    }
+
+    pub fn build_window_title(&self, acc: &Account, server_name: &str, privacy: bool) -> String {
+        let label = if privacy {
+            "Acc ***".to_string()
+        } else {
+            acc.username.clone()
+        };
+        if let Some(stt) = self.account_stt(&acc.id) {
+            format!("{} | {} | {} | {}", stt, label, server_name, layout::window_title_prefix())
+        } else {
+            format!("{} | {} | {}", label, server_name, layout::window_title_prefix())
+        }
     }
 }

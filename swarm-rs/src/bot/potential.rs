@@ -6,12 +6,41 @@ use crate::state::{ItemSlot, SessionState};
 use crate::text::fold_vi;
 use crate::world::shared::SharedWorld;
 
+/// Task-aware potential config resolver (supports Zone 1 fixed 3-stage ramp `stage3_auto`
+/// plus full Zone 3 custom modes):
+/// - `stage3_auto`:
+///   - `NV #0..12`: HP -> 200, leave KI untouched, dump all remaining TN into SĐ.
+///   - `NV #13..14`: HP -> 1,000, KI -> 400, SĐ -> 300.
+///   - `NV #15+`: HP -> 10,000 (or `target_hp`), KI -> 1,000 (or `target_ki`), SĐ -> 300 (or `target_sd`).
+pub fn resolve_effective_potential_config_for_task(prof: &FarmProfile, task_id: i32) -> (&str, i32, i32, i32) {
+    let mode = if prof.potential_mode.is_empty() { "default_400_sd" } else { prof.potential_mode.as_str() };
+    if mode == "stage3_auto" {
+        if task_id <= 12 {
+            return ("stage3_early", 200, 0, 0);
+        }
+        if task_id <= 14 {
+            return ("stage3_seq", 1_000, 400, 300);
+        }
+        let hp = if prof.target_hp > 0 { prof.target_hp } else { 10_000 };
+        let ki = if prof.target_ki > 0 { prof.target_ki } else { 1_000 };
+        let sd = if prof.target_sd > 0 { prof.target_sd } else { 300 };
+        return ("stage3_seq", hp, ki, sd);
+    }
+    if prof.is_windt_pipeline() && task_id >= 20 && !prof.stage2_use_stage1 {
+        let hp = if prof.stage2_target_hp > 0 { prof.stage2_target_hp } else { 20_000 };
+        let ki = if prof.stage2_target_ki > 0 { prof.stage2_target_ki } else { 2_000 };
+        let sd = if prof.stage2_target_sd > 0 { prof.stage2_target_sd } else { 500 };
+        return (mode, hp, ki, sd);
+    }
+    resolve_effective_potential_config(prof)
+}
+
 /// Mirror `UpSmPotentialAndGear.ResolveEffectivePotentialConfig` (SSOT 1-1 C#/Go):
 /// Mốc 3 để trống HP/KI/SĐ (0/0/0) — kể cả khi `potential_mode == "custom"` — tự áp mặc định `10k / 1k / 300`.
 pub fn resolve_effective_potential_config(prof: &FarmProfile) -> (&str, i32, i32, i32) {
     let mode = if prof.potential_mode.is_empty() { "default_400_sd" } else { prof.potential_mode.as_str() };
     let (hp, ki, sd) = (prof.target_hp, prof.target_ki, prof.target_sd);
-    if prof.is_map12k_pipeline() {
+    if prof.is_map12k_pipeline() || prof.is_windt_pipeline() {
         if hp <= 0 && ki <= 0 && sd <= 0 {
             return ("custom", 10_000, 1_000, 300);
         }
@@ -42,6 +71,18 @@ pub fn choose_next_stat(
     target_sd: i32,
 ) -> i8 {
     let m = if mode.is_empty() { "default_400_sd" } else { mode };
+    if m == "stage3_early" {
+        let hp_cap = if target_hp > 0 { target_hp } else { 200 };
+        if hp_goc < hp_cap { return 0; }
+        // Keep KI untouched on early quests; dump all remaining potential into SĐ
+        return 2;
+    }
+    if m == "stage3_seq" {
+        if target_hp > 0 && hp_goc < target_hp { return 0; }
+        if target_ki > 0 && mp_goc < target_ki { return 1; }
+        if target_sd > 0 && dam_goc < target_sd { return 2; }
+        return -1;
+    }
     let goal_hp = if target_hp > 0 { target_hp } else { 400 };
     let goal_ki = if target_ki > 0 { target_ki } else { 400 };
     if m == "custom" {
@@ -99,7 +140,7 @@ pub fn compute_potential_batch(
     if tiem_nang <= 0 {
         return 0;
     }
-    let is_custom = mode == "custom";
+    let is_custom = mode == "custom" || mode == "stage3_seq" || mode == "stage3_early";
     let cap: i64 = match stat {
         0 => if target_hp > 0 { target_hp as i64 } else if is_custom { 0 } else { 400 },
         1 => if target_ki > 0 { target_ki as i64 } else if is_custom { 0 } else { 400 },
@@ -380,7 +421,36 @@ pub fn tick_auto_equip(
             }
         }
 
-        // 2. Equip disguise (slot 5) or standard gear (slots 0..=4)
+        // 2. Equip hoverboard / mount (Slot 10, Item.cs:47,49,384: type 23 = getItem(4), type 24 = useItem(0,1))
+        let has_mount_equipped = st.body.get(9).and_then(|o| o.as_ref()).is_some()
+            || st.body.iter().flatten().any(|b| {
+                meta.items
+                    .get(&b.template_id)
+                    .map(|t| t.item_type == 23 || t.item_type == 24)
+                    .unwrap_or(false)
+            });
+        if !has_mount_equipped {
+            for it in st.bag.iter().flatten() {
+                let Some(tpl) = meta.items.get(&it.template_id) else { continue };
+                if tpl.item_type != 23 && tpl.item_type != 24 {
+                    continue;
+                }
+                if tpl.gender != 3 && tpl.gender != st.gender {
+                    continue;
+                }
+                if effective_str_require(&it.options, tpl.str_require as i64) > st.power {
+                    continue;
+                }
+                if tpl.item_type == 23 {
+                    out.push(tx::get_item(4, it.index_ui));
+                } else {
+                    out.push(tx::use_item(0, 1, it.index_ui, -1));
+                }
+                return;
+            }
+        }
+
+        // 3. Equip disguise (slot 5) or standard gear (slots 0..=4)
         for it in st.bag.iter().flatten() {
             let Some(tpl) = meta.items.get(&it.template_id) else { continue };
             let tp = tpl.item_type;

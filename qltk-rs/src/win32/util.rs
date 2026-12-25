@@ -262,9 +262,11 @@ pub fn resize_window_hwnd(hwnd: usize, width: i32, height: i32) {
     #[cfg(windows)]
     unsafe {
         let h = hwnd as isize;
-        let mut rc = RECT::default();
-        if GetWindowRect(h, &mut rc) != 0 {
-            MoveWindow(h, rc.left, rc.top, width, height, 1);
+        let mut cur = RECT::default();
+        if GetWindowRect(h, &mut cur) != 0 {
+            let mut adj = RECT { left: 0, top: 0, right: width.clamp(160, 2560), bottom: height.clamp(120, 1440) };
+            AdjustWindowRect(&mut adj, 0x00CF_0000 /* WS_OVERLAPPEDWINDOW */, 0);
+            MoveWindow(h, cur.left, cur.top, adj.right - adj.left, adj.bottom - adj.top, 1);
         }
     }
 }
@@ -396,7 +398,7 @@ unsafe extern "system" fn enum_crash_dialogs_proc(hwnd: isize, _lparam: isize) -
     let cn = GetClassNameW(hwnd, cbuf.as_mut_ptr(), cbuf.len() as i32);
     let cls = if cn > 0 { from_wide_buf(&cbuf[..cn as usize]).to_ascii_lowercase() } else { String::new() };
     let is_crash = title.contains("fatal error")
-        || ((title.contains("nro-swarm.exe") || title.contains("nro-viewer.exe") || title.contains("nroclient250.exe"))
+        || ((title.contains("nro-swarm.exe") || title.contains("nro-client.exe") || title.contains("nro-viewer.exe") || title.contains("nroclient250.exe"))
             && (cls == "#32770" || title.contains("application error") || title.contains("stopped working")));
     if is_crash {
         PostMessageW(hwnd, WM_CLOSE, 0, 0);

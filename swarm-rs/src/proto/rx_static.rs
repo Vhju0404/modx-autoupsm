@@ -56,13 +56,17 @@ pub fn parse_tile_set(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Resu
         }
     }
     if truncated {
-        eprintln!(
-            "[TILE_SET] partial parse preserved {}/{} sets (pos={} rem={})",
-            sets.len(),
-            n_tile,
-            rd.pos(),
-            rd.remaining()
-        );
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static LOGGED_PARTIAL: AtomicBool = AtomicBool::new(false);
+        if !LOGGED_PARTIAL.swap(true, Ordering::Relaxed) {
+            eprintln!(
+                "[TILE_SET] partial parse preserved {}/{} sets (pos={} rem={})",
+                sets.len(),
+                n_tile,
+                rd.pos(),
+                rd.remaining()
+            );
+        }
     }
     if !sets.is_empty() {
         if let Ok(mut w) = world.tile_sets.write() {
@@ -81,11 +85,12 @@ pub fn parse_update_map(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Re
     }
     let n_npc = rd.read_u8()? as usize;
     let mut npcs = HashMap::with_capacity(n_npc);
+    let mut npc_parts = HashMap::with_capacity(n_npc);
     for id in 0..n_npc {
         let name = rd.read_utf()?;
-        let _h = rd.read_i16()?;
-        let _b = rd.read_i16()?;
-        let _l = rd.read_i16()?;
+        let h = rd.read_i16()?;
+        let b = rd.read_i16()?;
+        let l = rd.read_i16()?;
         let n_menu = rd.read_u8()? as usize;
         let mut menus = Vec::with_capacity(n_menu);
         for _ in 0..n_menu {
@@ -96,6 +101,7 @@ pub fn parse_update_map(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Re
             }
             menus.push(row);
         }
+        npc_parts.insert(id as i8, (h, b, l));
         npcs.insert(id as i8, NpcTemplateMeta { id: id as i8, name, menus });
     }
     let n_mob = rd.read_u16()? as usize;
@@ -122,6 +128,7 @@ pub fn parse_update_map(rd: &mut Reader<'_>, world: &Arc<SharedWorld>) -> io::Re
         m.has_map = true;
         m.map_names = map_names;
         m.npcs = npcs;
+        m.npc_parts = npc_parts;
         m.mobs = mobs;
     }
     Ok(())
@@ -211,6 +218,8 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
     } else if t == 1 {
         let n = rd.read_u16()? as usize;
         let mut items = HashMap::with_capacity(n);
+        let mut item_icons = HashMap::with_capacity(n);
+        let mut item_parts = HashMap::with_capacity(n);
         for id in 0..n {
             let item_type = rd.read_i8()?;
             let gender = rd.read_i8()?;
@@ -218,9 +227,11 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
             let _desc = rd.read_utf()?;
             let _lvl = rd.read_i8()?;
             let str_req = rd.read_i32()?;
-            let _icon = rd.read_i16()?;
-            let _part = rd.read_i16()?;
+            let icon = rd.read_i16()?;
+            let part = rd.read_i16()?;
             let _is_up = rd.read_bool()?;
+            item_icons.insert(id as i16, icon);
+            item_parts.insert(id as i16, part);
             items.insert(
                 id as i16,
                 ItemTemplateMeta {
@@ -236,6 +247,8 @@ pub fn parse_item_new(rd: &mut Reader<'_>, world: &Arc<SharedWorld>, forced_type
             m.vs_item = vc_item;
             m.has_item = true;
             m.items = items;
+            m.item_icons = item_icons;
+            m.item_parts = item_parts;
         }
     }
     Ok(t)

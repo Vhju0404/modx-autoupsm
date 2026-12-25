@@ -78,7 +78,7 @@ window.MX.GuestUserModals = (function () {
           <label>Chế độ chạy sau khi tạo slot</label>
           <select id="reg-start-mode">
             <option value="headless" selected>👻 Chạy ngay — Treo ngầm Rust IOCP (~50KB/acc, 0 cửa sổ)</option>
-            <option value="visible">👁 Chạy ngay — Mở cửa sổ game (.NET 10)</option>
+            <option value="visible">👁 Chạy ngay — Mở cửa sổ Client Rust Full (nro-client.exe)</option>
             <option value="profile">🎯 Chạy ngay — Theo cài đặt của Profile</option>
             <option value="none">⏸ Chỉ tạo slot, chưa chạy ngay</option>
           </select>

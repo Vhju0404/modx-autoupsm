@@ -78,6 +78,7 @@ extern "system" {
 const WINHTTP_ACCESS_TYPE_DEFAULT_PROXY: u32 = 0;
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_CUSTOM: u32 = 65535;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 const WINHTTP_OPTION_SECURE_PROTOCOLS: u32 = 84;
 const WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2: u32 = 0x0000_0800;
@@ -148,6 +149,7 @@ pub fn parse_url(raw: &str) -> Result<ParsedUrl, String> {
 pub struct HttpResponse {
     pub status_code: u16,
     pub body: Vec<u8>,
+    pub sample_id: String,
 }
 
 pub fn url_encode_component(s: &str) -> String {
@@ -276,6 +278,8 @@ pub fn http_request(
             ptr::null_mut(),
         );
 
+        let sample_id = query_custom_header_utf8(h_req, "X-Sample-Id");
+
         let mut out = Vec::new();
         loop {
             let mut avail: u32 = 0;
@@ -308,8 +312,32 @@ pub fn http_request(
         Ok(HttpResponse {
             status_code: status_code as u16,
             body: out,
+            sample_id,
         })
     }
+}
+
+#[cfg(windows)]
+unsafe fn query_custom_header_utf8(h_req: *mut c_void, name: &str) -> String {
+    let w_name = to_wide_null(name);
+    let mut wide_buf = [0u16; 128];
+    let mut byte_len: u32 = (wide_buf.len() * std::mem::size_of::<u16>()) as u32;
+    if WinHttpQueryHeaders(
+        h_req,
+        WINHTTP_QUERY_CUSTOM,
+        w_name.as_ptr(),
+        wide_buf.as_mut_ptr() as *mut c_void,
+        &mut byte_len,
+        ptr::null_mut(),
+    ) == 0
+    {
+        return String::new();
+    }
+    let u16_len = (byte_len as usize / 2).min(wide_buf.len());
+    String::from_utf16_lossy(&wide_buf[..u16_len])
+        .trim_end_matches('\0')
+        .trim()
+        .to_string()
 }
 
 #[cfg(windows)]

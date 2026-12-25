@@ -293,6 +293,13 @@ pub fn magic_tree(action: i8) -> Packet {
     pkt(-34, w)
 }
 
+/// `Service.getArchivemnt(int index)` -> `cmd=-76` (claim Bò Mộng achievement ruby).
+pub fn get_achievement(index: i8) -> Packet {
+    let mut w = Writer::with_capacity(1);
+    w.write_i8(index);
+    pkt(-76, w)
+}
+
 pub fn send_client_input(fields: &[&str]) -> Packet {
     let mut w = Writer::with_capacity(32);
     w.write_u8(fields.len() as u8);
@@ -413,4 +420,28 @@ pub fn player_vs_player(action: i8, pk_type: i8, player_id: i32) -> Packet {
     w.write_i8(pk_type);
     w.write_i32(player_id);
     pkt(-59, w)
+}
+
+/// `Service.requestIcon(id)` -> `cmd=-67` (on-demand small icon download when live viewer attached).
+pub fn request_icon(id: i32) -> Packet {
+    let mut w = Writer::with_capacity(4);
+    w.write_i32(id);
+    pkt(-67, w)
+}
+
+/// `Service.requestModTemplate(id)` -> `cmd=11` (on-demand mob EffectData download when live viewer attached).
+pub fn request_mob_template(id: i16) -> Packet {
+    let mut w = Writer::with_capacity(2);
+    w.write_i16(id);
+    pkt(11, w)
+}
+
+/// `Service.transportNow()` -> `cmd=-105` (instant spaceship travel skip, 0 gems).
+pub fn transport_now() -> Packet {
+    Packet { cmd: -105, data: Vec::new() }
+}
+
+/// `Service.leaveClan()` -> `cmd=-55` (empty payload, verified against `Service.cs`).
+pub fn leave_clan() -> Packet {
+    Packet { cmd: -55, data: Vec::new() }
 }

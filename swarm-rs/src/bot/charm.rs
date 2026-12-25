@@ -646,7 +646,8 @@ impl CharmEngine {
                     self.buy_last_act_ms = now_ms;
                     self.buy_cursor += 1;
                     self.buy_count += 1;
-                    out.push(tx::buy_item(1, cid, 0));
+                    let btype = SurvivalEngine::resolve_shop_buy_type(st, cid, 1);
+                    out.push(tx::buy_item(btype, cid, 0));
                     self.add_charm_duration(cid_i32, dur_ms, now_unix);
                     return Some((
                         format!("Đã mua Bùa {}!", charm_short_name(cid_i32)),

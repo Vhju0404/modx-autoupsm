@@ -11,6 +11,17 @@ use super::Manager;
 
 const CAPTCHA_MIN_GAP_SAME_IMG: Duration = Duration::from_millis(3500);
 const CAPTCHA_MIN_GAP_NEW_IMG: Duration = Duration::from_millis(350);
+const CAPTCHA_FEEDBACK_TTL: Duration = Duration::from_secs(45);
+
+#[derive(Clone)]
+pub struct SolvedCaptchaRecord {
+    pub sample_id: String,
+    pub answer: String,
+    pub image_b64: String,
+    pub api_url: String,
+    pub api_key: String,
+    pub solved_at: Instant,
+}
 
 #[derive(Default)]
 pub struct CaptchaGateState {
@@ -20,6 +31,7 @@ pub struct CaptchaGateState {
     pub last_req_id: HashMap<String, String>,
     pub last_img_hash: HashMap<String, String>,
     pub last_warn: HashMap<String, Instant>,
+    pub last_solved: HashMap<String, SolvedCaptchaRecord>,
 }
 
 fn short_img_hash(b64: &str) -> String {
@@ -63,16 +75,34 @@ impl Manager {
             return;
         }
 
-        let wait_before = {
+        let (wait_before, replaced_wrong) = {
             let mut g = self.captcha_gate.lock().unwrap();
+            let mut wrong_prev: Option<SolvedCaptchaRecord> = None;
+            let new_sha = captcha::sha256_base64_bytes(&req.image_b64);
+            if let Some(prev) = g.last_solved.get(account_id) {
+                if !new_sha.is_empty()
+                    && !new_sha.eq_ignore_ascii_case(&prev.sample_id)
+                    && prev.solved_at.elapsed() <= CAPTCHA_FEEDBACK_TTL
+                {
+                    wrong_prev = g.last_solved.remove(account_id);
+                }
+            }
             if !req.request_id.is_empty()
                 && g.last_req_id.get(account_id).map(|s| s.as_str()) == Some(req.request_id.as_str())
             {
+                drop(g);
+                if let Some(rec) = wrong_prev {
+                    Self::spawn_captcha_feedback(rec, false);
+                }
                 return;
             }
             if g.in_flight.contains(account_id) {
                 // Latest-wins slot: replace older pending image
                 g.pending.insert(account_id.to_string(), req);
+                drop(g);
+                if let Some(rec) = wrong_prev {
+                    Self::spawn_captcha_feedback(rec, false);
+                }
                 return;
             }
             let img_hash = short_img_hash(&req.image_b64);
@@ -81,6 +111,10 @@ impl Manager {
                 let elapsed = prev_at.elapsed();
                 let same = g.last_img_hash.get(account_id).map(|h| h == &img_hash).unwrap_or(false);
                 if same && elapsed < CAPTCHA_MIN_GAP_SAME_IMG {
+                    drop(g);
+                    if let Some(rec) = wrong_prev {
+                        Self::spawn_captcha_feedback(rec, false);
+                    }
                     return;
                 }
                 if !same && elapsed < CAPTCHA_MIN_GAP_NEW_IMG {
@@ -91,8 +125,11 @@ impl Manager {
             g.last_at.insert(account_id.to_string(), Instant::now());
             g.last_req_id.insert(account_id.to_string(), req.request_id.clone());
             g.last_img_hash.insert(account_id.to_string(), img_hash);
-            wait
+            (wait, wrong_prev)
         };
+        if let Some(rec) = replaced_wrong {
+            Self::spawn_captcha_feedback(rec, false);
+        }
 
         let mgr = self.clone();
         let aid = account_id.to_string();
@@ -112,9 +149,14 @@ impl Manager {
             let img = cur.image_b64.clone();
             let req_id = cur.request_id.clone();
 
-            let res = tokio::task::spawn_blocking(move || captcha::solve_base64(&raw_url, &api_key, &img))
-                .await
-                .unwrap_or_else(|_| Err(("worker lỗi nội bộ".into(), 0)));
+            let raw_url_req = raw_url.clone();
+            let api_key_req = api_key.clone();
+            let img_req = img.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                captcha::solve_base64_with_meta(&raw_url_req, &api_key_req, &img_req)
+            })
+            .await
+            .unwrap_or_else(|_| Err(("worker lỗi nội bộ".into(), 0)));
 
             let next_pending = {
                 let mut g = self.captcha_gate.lock().unwrap();
@@ -125,19 +167,34 @@ impl Manager {
                     Some(p)
                 } else {
                     g.in_flight.remove(&account_id);
+                    if let Ok(ref meta) = res {
+                        if !meta.sample_id.is_empty() {
+                            g.last_solved.insert(
+                                account_id.clone(),
+                                SolvedCaptchaRecord {
+                                    sample_id: meta.sample_id.clone(),
+                                    answer: meta.answer.clone(),
+                                    image_b64: img.clone(),
+                                    api_url: raw_url.clone(),
+                                    api_key: api_key.clone(),
+                                    solved_at: Instant::now(),
+                                },
+                            );
+                        }
+                    }
                     None
                 }
             };
 
             match res {
-                Ok((ans, ms)) => {
+                Ok(meta) => {
                     if next_pending.is_none() {
                         let _ = self.hub.send_to(
                             &account_id,
                             "captcha_answer",
-                            Some(serde_json::json!({ "request_id": req_id, "answer": ans })),
+                            Some(serde_json::json!({ "request_id": req_id, "answer": meta.answer })),
                         );
-                        self.add_log("INFO", &account_id, &format!("Giải Captcha OK: {} ({}ms)", ans, ms));
+                        self.add_log("INFO", &account_id, &format!("Giải Captcha OK: {} ({}ms)", meta.answer, meta.latency_ms));
                     }
                 }
                 Err((err_msg, ms)) => {
@@ -157,6 +214,42 @@ impl Manager {
                 break;
             }
         }
+    }
+
+    pub fn clear_captcha_feedback(&self, account_id: &str) {
+        let mut g = self.captcha_gate.lock().unwrap();
+        g.last_solved.remove(account_id);
+    }
+
+    pub fn handle_captcha_result_event(&self, account_id: &str, message: &str) {
+        let msg = message.trim().to_ascii_lowercase();
+        let ok = match msg.as_str() {
+            "ok" | "true" => true,
+            "wrong" | "false" => false,
+            _ => return,
+        };
+        let rec = {
+            let mut g = self.captcha_gate.lock().unwrap();
+            g.last_solved.remove(account_id)
+        };
+        if let Some(r) = rec {
+            if r.solved_at.elapsed() <= CAPTCHA_FEEDBACK_TTL && !r.sample_id.is_empty() {
+                Self::spawn_captcha_feedback(r, ok);
+            }
+        }
+    }
+
+    fn spawn_captcha_feedback(rec: SolvedCaptchaRecord, ok: bool) {
+        tokio::task::spawn_blocking(move || {
+            let _ = captcha::send_feedback(
+                &rec.api_url,
+                &rec.api_key,
+                &rec.sample_id,
+                ok,
+                &rec.answer,
+                &rec.image_b64,
+            );
+        });
     }
 
     pub async fn check_captcha_key(&self, raw_url: String, api_key: String) -> CheckResult {

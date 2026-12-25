@@ -1,5 +1,7 @@
 pub mod api_clan;
 pub mod api_core;
+pub mod api_skill;
+pub mod api_windt;
 pub mod http_server;
 
 use std::path::PathBuf;
@@ -14,9 +16,9 @@ use tokio::sync::broadcast;
 use crate::loot::{self, LootReport, SetMeta};
 use crate::manager::Manager;
 use crate::model::{
-    now_unix_ms, AccountRow, AppSettings, ClanPipelineConfig, ClanPipelineSummary, ClanTargetRow,
-    DashboardSummary, FarmProfile, GoldMuleRow, LogEntry, LootHistoryEntry, ProxyItem,
-    ServerConfig,
+    now_unix_ms, AccountRow, AppSettings, ClanJoinSnapshot, ClanPipelineConfig, ClanPipelineSummary,
+    ClanTargetRow, DashboardSummary, FarmProfile, GoldMuleRow, LogEntry, LootHistoryEntry,
+    ProxyItem, ServerConfig, SkillToolSnapshot, WinDtSnapshot,
 };
 use crate::store::layout::{self, LayoutMeta};
 use crate::store::presets::{self, MapPreset};
@@ -32,6 +34,9 @@ pub struct BootstrapPayload {
     pub clan_rows: Vec<ClanTargetRow>,
     pub clan_summary: ClanPipelineSummary,
     pub clan_config: ClanPipelineConfig,
+    pub clan_join: ClanJoinSnapshot,
+    pub windt: WinDtSnapshot,
+    pub skill_tool: SkillToolSnapshot,
     pub gold_mules: Vec<GoldMuleRow>,
     pub profiles: Vec<FarmProfile>,
     pub servers: Vec<ServerConfig>,
@@ -52,6 +57,9 @@ pub struct LiveSnapshot {
     pub clan_rows: Vec<ClanTargetRow>,
     pub clan_summary: ClanPipelineSummary,
     pub clan_config: ClanPipelineConfig,
+    pub clan_join: ClanJoinSnapshot,
+    pub windt: WinDtSnapshot,
+    pub skill_tool: SkillToolSnapshot,
     pub gold_mules: Vec<GoldMuleRow>,
     pub loot_report: LootReport,
     pub loot_history: Vec<LootHistoryEntry>,
@@ -62,6 +70,7 @@ pub struct App {
     pub store: Arc<Store>,
     pub mgr: Arc<Manager>,
     pub active_ui_port: Mutex<i32>,
+    rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     started: AtomicBool,
     emit_pending: AtomicBool,
     state_seq: AtomicU64,
@@ -77,7 +86,11 @@ impl App {
         let weak_slot: Arc<Mutex<Option<std::sync::Weak<App>>>> = Arc::new(Mutex::new(None));
         let weak_cb = weak_slot.clone();
         let on_ui = Arc::new(move || {
-            if let Some(app) = weak_cb.lock().unwrap().as_ref().and_then(|w| w.upgrade()) {
+            let app_opt = {
+                let guard = weak_cb.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().and_then(|w| w.upgrade())
+            };
+            if let Some(app) = app_opt {
                 app.schedule_ui_emit();
             }
         });
@@ -87,16 +100,20 @@ impl App {
             store,
             mgr,
             active_ui_port: Mutex::new(20279),
+            rt_handle: Mutex::new(None),
             started: AtomicBool::new(false),
             emit_pending: AtomicBool::new(false),
             state_seq: AtomicU64::new(now_unix_ms().max(1) as u64),
             sse_tx,
         });
-        *weak_slot.lock().unwrap() = Some(Arc::downgrade(&app));
+        *weak_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&app));
         Ok(app)
     }
 
     pub async fn startup(self: &Arc<Self>) -> Result<(), String> {
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            *self.rt_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+        }
         self.started.store(true, Ordering::SeqCst);
         self.mgr.start().await
     }
@@ -118,8 +135,15 @@ impl App {
         if self.emit_pending.swap(true, Ordering::SeqCst) {
             return;
         }
+        let handle = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.rt_handle.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let Some(handle) = handle else {
+            self.emit_pending.store(false, Ordering::SeqCst);
+            return;
+        };
         let app = self.clone();
-        tokio::spawn(async move {
+        handle.spawn(async move {
             let n_acc = app.store.get_accounts().len();
             let delay_ms = if n_acc > 300 { 1500 } else if n_acc > 100 { 900 } else { 350 };
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
@@ -162,6 +186,9 @@ impl App {
             clan_rows,
             clan_summary,
             clan_config,
+            clan_join: self.mgr.get_clan_join_snapshot(),
+            windt: self.mgr.get_windt_snapshot(),
+            skill_tool: self.mgr.get_skill_tool_snapshot(),
             gold_mules: self.mgr.get_gold_mule_rows(),
             profiles: self.store.get_profiles(),
             servers: self.store.get_servers(),
@@ -190,6 +217,9 @@ impl App {
             clan_rows,
             clan_summary,
             clan_config,
+            clan_join: self.mgr.get_clan_join_snapshot(),
+            windt: self.mgr.get_windt_snapshot(),
+            skill_tool: self.mgr.get_skill_tool_snapshot(),
             gold_mules: self.mgr.get_gold_mule_rows(),
             loot_report: report,
             loot_history: self.store.get_loot_history(),

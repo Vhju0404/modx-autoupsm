@@ -170,12 +170,24 @@ impl ProxyConfig {
                 || self.username.contains("{session}"))
     }
 
+    /// Preserve an already-assigned concrete `-session-<id>` / `_session_<id>` (e.g. allocated per-account
+    /// by QLTK `sticky_sessions`); only mint a fresh ID when the raw `{session}` placeholder is unexpanded.
+    pub fn resolve_initial_sticky(&self) -> Self {
+        if self.kind != ProxyKind::Direct && self.username.contains("{session}") {
+            self.with_session_id(&random_session_id())
+        } else {
+            self.clone()
+        }
+    }
+
     pub fn with_session_id(&self, sid: &str) -> Self {
         if !self.is_sticky_template() || sid.is_empty() {
             return self.clone();
         }
         let mut out = self.clone();
-        if let Some(idx) = out.username.find("-session-") {
+        if out.username.contains("{session}") {
+            out.username = out.username.replace("{session}", sid);
+        } else if let Some(idx) = out.username.find("-session-") {
             let start = idx + "-session-".len();
             let end = out.username[start..]
                 .find(|c: char| !c.is_ascii_alphanumeric())
@@ -189,8 +201,6 @@ impl ProxyConfig {
                 .map(|o| start + o)
                 .unwrap_or(out.username.len());
             out.username.replace_range(start..end, sid);
-        } else if out.username.contains("{session}") {
-            out.username = out.username.replace("{session}", sid);
         }
         out
     }
@@ -398,6 +408,15 @@ mod tests {
         assert_eq!(p.kind, ProxyKind::Socks5);
         assert!(p.is_sticky_template());
         let r = p.with_session_id("abcd9876");
+        assert!(r.username.contains("-session-abcd9876"));
+        // Concrete session allocated by QLTK must be preserved verbatim on initial launch
+        let kept = r.resolve_initial_sticky();
+        assert_eq!(kept.username, r.username);
+        // Unexpanded `{session}` placeholder gets minted once
+        let tpl = ProxyConfig::parse("socks5://user-session-{session}:pw@1.2.3.4:9696").unwrap();
+        let expanded = tpl.resolve_initial_sticky();
+        assert!(!expanded.username.contains("{session}"));
+        assert!(expanded.username.contains("-session-"));
         assert_eq!(r.username, "user1-country-VN-time-60-session-abcd9876");
         assert_eq!(r.password, "pw123");
         assert_eq!(r.masked_label(), "proxy.example.com:9696 [s:abcd]");

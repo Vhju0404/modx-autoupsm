@@ -1,6 +1,6 @@
 //! Background TCP NDJSON client connecting `nro-viewer.exe` to QLTK Hub (`127.0.0.1:<hub_port>`).
 //! Sends `viewer_hello` with FNV-1a signature, receives live `viewer_frame` snapshots,
-//! computes mob HP delta floating damage popups, and forwards interactive viewer commands.
+//! tracks mob HP deltas for floating damage popups, and forwards interactive/asset commands.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -59,6 +59,12 @@ pub struct ViewerNpc {
     pub id: i8,
     #[serde(default)]
     pub name: String,
+    #[serde(default = "neg_one")]
+    pub head: i16,
+    #[serde(default = "neg_one")]
+    pub body: i16,
+    #[serde(default = "neg_one")]
+    pub leg: i16,
     #[serde(default)]
     pub x: i16,
     #[serde(default)]
@@ -75,6 +81,14 @@ pub struct ViewerOther {
     pub name: String,
     #[serde(default)]
     pub gender: i8,
+    #[serde(default = "neg_one")]
+    pub head: i16,
+    #[serde(default = "neg_one")]
+    pub body: i16,
+    #[serde(default = "neg_one")]
+    pub leg: i16,
+    #[serde(default = "neg_one")]
+    pub bag: i16,
     #[serde(default)]
     pub x: i16,
     #[serde(default)]
@@ -95,12 +109,18 @@ pub struct ViewerItem {
     pub id: i16,
     #[serde(default)]
     pub tpl: i16,
+    #[serde(default = "neg_one")]
+    pub icon_id: i16,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub x: i16,
     #[serde(default)]
     pub y: i16,
+}
+
+fn neg_one() -> i16 {
+    -1
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -124,11 +144,23 @@ pub struct ViewerFramePayload {
     #[serde(default)]
     pub tiles_b64: Option<String>,
     #[serde(default)]
+    pub tile_types_b64: Option<String>,
+    #[serde(default)]
     pub waypoints: Option<Vec<ViewerWaypoint>>,
+    #[serde(default)]
+    pub char_id: i32,
     #[serde(default)]
     pub char_name: String,
     #[serde(default)]
     pub gender: i8,
+    #[serde(default = "neg_one")]
+    pub head: i16,
+    #[serde(default = "neg_one")]
+    pub body_part: i16,
+    #[serde(default = "neg_one")]
+    pub leg_part: i16,
+    #[serde(default = "neg_one")]
+    pub bag_id: i16,
     #[serde(default)]
     pub cx: i16,
     #[serde(default)]
@@ -211,12 +243,11 @@ struct ViewerFrameEnvelope {
 }
 
 #[derive(Debug, Clone)]
-pub struct DamageFloat {
-    pub x: i16,
-    pub y: i16,
-    pub text: String,
-    pub color: u32,
-    pub created_at: Instant,
+pub struct PendingDmgEvent {
+    pub x: i32,
+    pub y: i32,
+    pub delta: i64,
+    pub is_kill: bool,
 }
 
 pub struct ViewerModel {
@@ -224,13 +255,14 @@ pub struct ViewerModel {
     pub username: String,
     pub frame: Option<ViewerFramePayload>,
     pub tiles: Vec<u8>,
+    pub tile_types: Vec<i32>,
     pub tmw: u16,
     pub tmh: u16,
     pub waypoints: Vec<ViewerWaypoint>,
     pub last_map_seq: u64,
     pub eco_override: Option<String>,
     pub mob_hp_prev: HashMap<u8, i64>,
-    pub dmg_floats: Vec<DamageFloat>,
+    pub pending_dmg: Vec<PendingDmgEvent>,
     pub last_rx_at: Instant,
 }
 
@@ -241,13 +273,14 @@ impl Default for ViewerModel {
             username: String::new(),
             frame: None,
             tiles: Vec::new(),
+            tile_types: Vec::new(),
             tmw: 0,
             tmh: 0,
             waypoints: Vec::new(),
             last_map_seq: 0,
             eco_override: None,
             mob_hp_prev: HashMap::new(),
-            dmg_floats: Vec::new(),
+            pending_dmg: Vec::new(),
             last_rx_at: Instant::now(),
         }
     }
@@ -313,6 +346,16 @@ impl ViewerWire {
         }
     }
 
+    pub fn send_req_assets(&self, mobs: &[i16], icons: &[i32]) {
+        if mobs.is_empty() && icons.is_empty() {
+            return;
+        }
+        self.send_cmd(
+            "viewer_req_assets",
+            Some(serde_json::json!({ "mobs": mobs, "icons": icons })),
+        );
+    }
+
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::SeqCst);
     }
@@ -342,7 +385,7 @@ fn wire_loop(
             }
         };
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
 
         let mut writer = match stream.try_clone() {
             Ok(w) => w,
@@ -368,10 +411,10 @@ fn wire_loop(
         }
         seq.fetch_add(1, Ordering::Relaxed);
 
-        let mut reader = BufReader::with_capacity(32 * 1024, stream);
+        let mut reader = BufReader::with_capacity(64 * 1024, stream);
         let mut line = String::new();
+        let mut last_reattach = Instant::now();
         while !stop_flag.load(Ordering::Relaxed) {
-            // Flush any pending viewer commands first
             if let Ok(rx) = rx_shared.lock() {
                 while let Ok(cmd_line) = rx.try_recv() {
                     if writeln!(writer, "{}", cmd_line).is_err() {
@@ -381,27 +424,39 @@ fn wire_loop(
                 }
             }
 
-            line.clear();
+            // Re-assert `viewer_attach` every 2.5s if no frame has arrived yet (handles reconnect/burst edge cases)
+            if last_reattach.elapsed() >= Duration::from_millis(2500) {
+                let need_frame = model.lock().map(|g| g.frame.is_none()).unwrap_or(false);
+                if need_frame {
+                    last_reattach = Instant::now();
+                    let _ = writeln!(writer, r#"{{"cmd":"viewer_attach"}}"#);
+                    let _ = writer.flush();
+                } else {
+                    last_reattach = Instant::now();
+                }
+            }
+
             match reader.read_line(&mut line) {
-                Ok(0) => break, // EOF
+                Ok(0) => break,
                 Ok(_) => {
                     let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Ok(env) = serde_json::from_str::<ViewerFrameEnvelope>(trimmed) {
-                        if env.msg_type == "viewer_frame" {
-                            if let Some(p) = env.payload {
-                                apply_frame(&model, &env.username, p);
-                                seq.fetch_add(1, Ordering::Relaxed);
+                    if !trimmed.is_empty() {
+                        if let Ok(env) = serde_json::from_str::<ViewerFrameEnvelope>(trimmed) {
+                            if env.msg_type == "viewer_frame" {
+                                if let Some(p) = env.payload {
+                                    apply_frame(&model, &env.username, p);
+                                    seq.fetch_add(1, Ordering::Relaxed);
+                                }
                             }
                         }
                     }
+                    line.clear();
                 }
                 Err(e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
                         || e.kind() == std::io::ErrorKind::TimedOut =>
                 {
+                    // Preserve any partial bytes already buffered in `line` across read_timeout!
                     continue;
                 }
                 Err(_) => break,
@@ -419,14 +474,12 @@ fn wire_loop(
 }
 
 fn apply_frame(model: &Arc<Mutex<ViewerModel>>, username: &str, p: ViewerFramePayload) {
-    let now = Instant::now();
     let Ok(mut g) = model.lock() else { return };
     if !username.is_empty() {
         g.username = username.to_string();
     }
-    g.last_rx_at = now;
+    g.last_rx_at = Instant::now();
 
-    // Decode tile bytes when new map_seq arrives
     if let Some(b64) = p.tiles_b64.as_ref() {
         if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
             g.tiles = raw;
@@ -436,54 +489,35 @@ fn apply_frame(model: &Arc<Mutex<ViewerModel>>, username: &str, p: ViewerFramePa
             g.mob_hp_prev.clear();
         }
     }
+    if let Some(b64) = p.tile_types_b64.as_ref() {
+        if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
+            let mut out = Vec::with_capacity(raw.len() / 4);
+            for chunk in raw.chunks_exact(4) {
+                out.push(i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            }
+            g.tile_types = out;
+        }
+    }
     if let Some(wps) = p.waypoints.as_ref() {
         g.waypoints = wps.clone();
     }
 
-    // Track mob HP drops to spawn crisp floating damage popups
     for m in &p.mobs {
         if let Some(&prev_hp) = g.mob_hp_prev.get(&m.id) {
             if prev_hp > m.hp && m.hp >= 0 {
                 let delta = prev_hp - m.hp;
-                let txt = if m.hp == 0 || m.is_die {
-                    format!("-{} K.O!", fmt_num(delta))
-                } else {
-                    format!("-{}", fmt_num(delta))
-                };
-                let color = if m.hp == 0 || m.is_die {
-                    0x00FF_D447 // bright gold
-                } else {
-                    0x00FF_5A5A // crisp red-orange
-                };
-                g.dmg_floats.push(DamageFloat {
-                    x: m.x,
-                    y: m.y.saturating_sub(26),
-                    text: txt,
-                    color,
-                    created_at: now,
-                });
+                if g.pending_dmg.len() < 32 {
+                    g.pending_dmg.push(PendingDmgEvent {
+                        x: m.x as i32,
+                        y: (m.y as i32).saturating_sub(24),
+                        delta,
+                        is_kill: m.hp == 0 || m.is_die,
+                    });
+                }
             }
         }
         g.mob_hp_prev.insert(m.id, m.hp);
     }
-    g.dmg_floats
-        .retain(|d| now.duration_since(d.created_at) < Duration::from_millis(950));
-    if g.dmg_floats.len() > 24 {
-        let excess = g.dmg_floats.len() - 24;
-        g.dmg_floats.drain(..excess);
-    }
 
     g.frame = Some(p);
-}
-
-pub fn fmt_num(v: i64) -> String {
-    if v >= 1_000_000_000 {
-        format!("{:.2}B", (v as f64) / 1e9)
-    } else if v >= 1_000_000 {
-        format!("{:.2}M", (v as f64) / 1e6)
-    } else if v >= 1_000 {
-        format!("{:.1}K", (v as f64) / 1e3)
-    } else {
-        v.to_string()
-    }
 }

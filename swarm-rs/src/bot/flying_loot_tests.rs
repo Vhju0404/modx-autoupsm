@@ -312,7 +312,7 @@ fn pass25_flying_beside_x_vuc_maima_chasm_hop_clamp_and_cmd45_miss() {
     assert_eq!(compute_flying_stand_x(700, 612, 1200, false), 632);
     assert_eq!(compute_flying_stand_x(612, 612, 1200, false), 592);
     assert_eq!(compute_flying_stand_x(592, 612, 1200, true), 632);
-    assert_eq!(MAX_EXTRA_MARGIN_MS, 220);
+    assert_eq!(MAX_EXTRA_MARGIN_MS, 140);
 
     // 2. Vực maima (587, 520) buried in chasm MUST escape vertically in <= 30px steps via teleport_to_capped,
     //    and normal BFS hop at max_hop=30 must not round up to 36px!

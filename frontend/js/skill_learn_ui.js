@@ -102,39 +102,43 @@ window.MX.SkillLearnUI = (function () {
     }).join('');
   }
 
-  function renderCard(p) {
+  function renderCard(p, prefix, opts) {
+    const px = prefix || 'p';
+    const standalone = Boolean(opts && opts.standalone);
     const plan = normalizePlan(p.learn_skill_plan);
     const lMode = p.learn_skill_mode || 'excess_tn';
-    return `
-      <div class="card" id="p-skill-learn-card">
-        <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span>📚 Tự Học Kỹ Năng Tuần Tự Tại Sư Phụ (Quy Lão · Guru · Vua Vegeta · 0 Tốn Ngọc)</span>
-          <button type="button" class="btn btn-secondary btn-xs skl-clear">✕ Xóa hết</button>
-        </div>
+    const inlineControls = standalone ? '' : `
         <div class="form-grid" style="margin-bottom:8px;">
           <div class="field">
             <label class="check-row" style="margin-top:4px;">
-              <input type="checkbox" id="p-autolearn" ${p.auto_learn_skills ? 'checked' : ''} />
+              <input type="checkbox" id="${px}-autolearn" ${p.auto_learn_skills ? 'checked' : ''} />
               <b>Bật Tự Học Kỹ Năng theo bảng dưới</b> (tự chạy Sư Phụ gần nhất đặt học → về bãi train chờ hết giờ → quay lại nhận → học tiếp mốc sau)
             </label>
           </div>
           <div class="field">
             <label>Cách phân bổ Tiềm Năng khi học Skill</label>
-            <select id="p-learnmode">
+            <select id="${px}-learnmode">
               <option value="excess_tn" ${lMode !== 'prioritize_skill' ? 'selected' : ''}>⚡ Thừa TN mới học (cộng HP/KI/SĐ đạt mốc trước, dư TN tự đi học)</option>
               <option value="prioritize_skill" ${lMode === 'prioritize_skill' ? 'selected' : ''}>🎯 Ưu tiên giữ TN học Skill trước (tạm ngưng cộng chỉ số để tích TN học)</option>
             </select>
           </div>
+        </div>`;
+    return `
+      <div class="card" id="${px}-skill-learn-card">
+        <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>📚 Bảng Kỹ Năng Tự Học Tuần Tự Tại Sư Phụ (Quy Lão · Guru · Vua Vegeta · 0 Tốn Ngọc)</span>
+          <button type="button" class="btn btn-secondary btn-xs skl-clear">✕ Xóa hết</button>
         </div>
+        ${inlineControls}
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;">
           <span class="small-sub">Lọc hành tinh:</span>
           <button type="button" class="btn btn-xs btn-primary skl-filter" data-planet="-1">Tất cả</button>
           <button type="button" class="btn btn-xs btn-secondary skl-filter" data-planet="0">🌍 Trái Đất</button>
           <button type="button" class="btn btn-xs btn-secondary skl-filter" data-planet="1">🟢 Namek</button>
           <button type="button" class="btn btn-xs btn-secondary skl-filter" data-planet="2">🔥 Xayda</button>
-          <span class="small-sub" style="margin-left:auto;">💡 Cả 3 hành tinh học được tại Quy Lão (M5) hoặc Sư Phụ hành tinh mình (tự chọn đường ngắn nhất · cấm bấm Cấp tốc ngọc)</span>
+          <span class="small-sub" style="margin-left:auto;">💡 Tự chọn Sư Phụ gần nhất · không bao giờ bấm Cấp tốc ngọc</span>
         </div>
-        <div style="max-height:290px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
+        <div style="max-height:${standalone ? '380px' : '290px'};overflow-y:auto;border:1px solid var(--border);border-radius:8px;">
           <table class="data-table" style="width:100%;font-size:12.5px;">
             <thead>
               <tr>
@@ -145,7 +149,7 @@ window.MX.SkillLearnUI = (function () {
                 <th>Mốc tự học</th>
               </tr>
             </thead>
-            <tbody id="p-skill-learn-tbody">${renderRows(plan, -1)}</tbody>
+            <tbody class="skl-tbody" id="${px}-skill-learn-tbody">${renderRows(plan, -1)}</tbody>
           </table>
         </div>
       </div>
@@ -160,7 +164,7 @@ window.MX.SkillLearnUI = (function () {
 
     const repaint = () => {
       rootEl._skillLearnPlan = plan;
-      const tb = rootEl.querySelector('#p-skill-learn-tbody');
+      const tb = rootEl.querySelector('.skl-tbody');
       if (!tb) return;
       tb.innerHTML = renderRows(plan, planetFilter);
       tb.querySelectorAll('.skl-lvl').forEach((sel) => {

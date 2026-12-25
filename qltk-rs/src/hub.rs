@@ -90,6 +90,12 @@ pub struct TelemetryPayload {
     #[serde(default, deserialize_with = "null_default")]
     pub sd_goc: i32,
     #[serde(default, deserialize_with = "null_default")]
+    pub stamina: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub max_stamina: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub magic_tree_level: i32,
+    #[serde(default, deserialize_with = "null_default")]
     pub task_id: i32,
     #[serde(default, deserialize_with = "null_default")]
     pub task_index: i32,
@@ -530,12 +536,14 @@ async fn serve_viewer_conn(
                 "pause"
                     | "resume"
                     | "switch_zone"
+                    | "reset_xmap"
                     | "set_flag"
                     | "set_eco_mode"
                     | "viewer_click_move"
                     | "viewer_click_npc"
                     | "viewer_menu"
                     | "viewer_attach"
+                    | "viewer_req_assets"
             );
             if allowed {
                 if let Ok(fwd) = serde_json::to_string(&scmd) {

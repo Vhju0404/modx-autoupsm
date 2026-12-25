@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use crate::model::{now_unix_ms, TimeWindow};
+use crate::model::{now_unix_ms, Account, TimeWindow};
 use crate::proxy;
 use super::Manager;
 
@@ -23,14 +23,19 @@ pub struct MaintState {
     pub probe_in_flight: bool,
 }
 
-fn current_local_hhmm_minutes() -> i32 {
-    // UTC+7 (Asia/Ho_Chi_Minh) local minutes since midnight
+/// Fixed Vietnam time (`UTC+7`, Asia/Ho_Chi_Minh) minutes since midnight —
+/// NEVER depends on the host OS/VPS timezone (e.g. `+08:00`, `UTC`, `-05:00`).
+pub(crate) fn vn_hhmm_minutes_from_unix_secs(unix_secs: i64) -> i32 {
+    let vn_secs = (unix_secs + 7 * 3600).rem_euclid(86_400);
+    (vn_secs / 60) as i32
+}
+
+fn current_vn_hhmm_minutes() -> i32 {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let local_secs = (secs + 7 * 3600).rem_euclid(86_400);
-    (local_secs / 60) as i32
+    vn_hhmm_minutes_from_unix_secs(secs)
 }
 
 fn parse_hhmm(s: &str) -> Option<i32> {
@@ -69,12 +74,37 @@ pub fn is_in_any_time_window(cur_min: i32, windows: &[TimeWindow]) -> bool {
     valid.iter().any(|w| is_in_time_window(cur_min, &w.start, &w.end))
 }
 
-fn is_stuck_login_candidate(fsm_state: &str, status: &str) -> bool {
+pub(crate) fn is_stuck_login_candidate(fsm_state: &str, status: &str) -> bool {
     if fsm_state != "LOGIN" {
         return false;
     }
     let low = status.to_lowercase();
-    for ok_kw in ["bảo trì", "bao tri", "tạo nhân vật", "18+", "khai báo", "cooldown", "tải dữ liệu"] {
+    for ok_kw in [
+        "bảo trì",
+        "bao tri",
+        "tạo nhân vật",
+        "tạo nv",
+        "createchar",
+        "18+",
+        "khai báo",
+        "registerkyc",
+        "cooldown",
+        "tải dữ liệu",
+        "đồng bộ",
+        "tồn tại (21)",
+        "chờ lượt",
+        "chờ proxy",
+        "kết nối",
+        "server bận",
+        "quá tải",
+        "vui lòng chờ",
+        "khởi động rust",
+        "khởi động client rust",
+        "phase=handshake",
+        "phase=loggingin",
+        "eof(",
+        "notice=",
+    ] {
         if low.contains(ok_kw) {
             return false;
         }
@@ -136,7 +166,7 @@ impl Manager {
         crate::win32::util::close_crash_dialogs();
 
         let cfg = self.store.get_settings();
-        let cur_min = current_local_hhmm_minutes();
+        let cur_min = current_vn_hhmm_minutes();
 
         // 1. Custom schedule windows
         if cfg.schedule_enabled {
@@ -189,7 +219,7 @@ impl Manager {
             let mut m = self.maint.lock().unwrap();
             if m.in_maintenance || m.dynamic_active {
                 let ready_time = m.dynamic_until.map(|u| Instant::now() >= u).unwrap_or(true);
-                let interval_ok = m.last_probe_at.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true);
+                let interval_ok = m.last_probe_at.map(|t| t.elapsed() >= Duration::from_secs(20)).unwrap_or(true);
                 if ready_time && interval_ok && !m.probe_in_flight {
                     m.probe_in_flight = true;
                     m.last_probe_at = Some(Instant::now());
@@ -248,17 +278,25 @@ impl Manager {
             st.runtimes.retain(|k, _| valid_acc_ids.contains(k));
             let rt_keys: Vec<String> = st.runtimes.keys().cloned().collect();
             for id in rt_keys {
-                let alive = self.shards.is_account_active(&id);
+                let client_pid = self.viewers.get_pid(&id);
+                let alive = self.shards.is_account_active(&id) || client_pid > 0;
                 let is_desired = st.desired_running.contains(&id);
                 let is_launching = st.launching.contains(&id);
                 let rt = st.runtimes.get_mut(&id).unwrap();
                 if !rt.running {
                     continue;
                 }
-                if swarm_total_kb >= 0 {
-                    rt.swarm_total_kb = swarm_total_kb;
-                    rt.ram_kb = swarm_total_kb / swarm_active_cnt;
-                    rt.ram_mb = 0;
+                if sample_ram {
+                    if client_pid > 0 {
+                        let (_priv_kb, ws_kb) = crate::win32::util::get_process_memory_kb(client_pid);
+                        rt.swarm_total_kb = 0;
+                        rt.ram_kb = ws_kb;
+                        rt.ram_mb = (ws_kb + 512) / 1024;
+                    } else if swarm_total_kb >= 0 {
+                        rt.swarm_total_kb = swarm_total_kb;
+                        rt.ram_kb = swarm_total_kb / swarm_active_cnt;
+                        rt.ram_mb = 0;
+                    }
                 }
                 if !alive && !is_launching {
                     rt.running = false;
@@ -297,16 +335,64 @@ impl Manager {
             self.record_restart(&id);
         }
         if !dead_or_hung.is_empty() {
+            let acc_names: HashMap<String, String> = self
+                .store
+                .get_accounts()
+                .into_iter()
+                .map(|a| (a.id, a.username))
+                .collect();
             for (id, reason) in dead_or_hung {
+                if let Some(uname) = acc_names.get(&id) {
+                    self.add_log("WARN", uname, &format!("[WATCHDOG] {}", reason));
+                }
                 self.record_restart(&id);
                 self.stop_one_internal(&id, reason, true).await;
             }
             self.trigger_server_maintenance_probe_async();
         }
 
-        // 4. Group Farm + Solo Zone Spread
+        // 3b. Sweep any running Tab 1 account already at/past NV #16 (done -> stop immediately & move to Win DT!)
+        let finished_running: Vec<(Account, i64, i32)> = {
+            let accs = self.store.get_accounts();
+            let profs: HashMap<String, crate::model::FarmProfile> = self
+                .store
+                .get_profiles()
+                .into_iter()
+                .map(|p| (p.id.clone(), p))
+                .collect();
+            let st = self.state.lock().unwrap();
+            let mut hits = Vec::new();
+            for acc in accs {
+                let Some(rt) = st.runtimes.get(&acc.id) else { continue };
+                if !rt.running && !st.desired_running.contains(&acc.id) { continue; }
+                let Some(prof) = profs.get(&acc.profile_id) else { continue };
+                if super::group_farm::is_tab1_pipeline_finished(&acc, prof, rt.task_id) {
+                    hits.push((acc, rt.power.max(0), rt.task_id));
+                }
+            }
+            hits
+        };
+        for (acc, pow, tid) in finished_running {
+            let eff_pow = pow.max(acc.reached_power);
+            let eff_task = tid.max(acc.reached_task);
+            if !acc.done {
+                let _ = self.store.mark_account_milestone_done(
+                    &acc.id,
+                    "Đã xong NV #16 -> tự chuyển Win DT",
+                    eff_pow,
+                    eff_task,
+                );
+            }
+            if eff_task >= 17 {
+                self.feed_completed_tab1_to_windt(&acc, eff_pow, eff_task);
+            }
+            self.stop_one_internal(&acc.id, "Đã đạt mốc -> chuyển sang Win DT", false).await;
+        }
+
+        // 4. Group Farm + Solo Zone Spread + Continuous Auto-Arrange whenever windows open/close
         self.tick_group_farm();
         self.spread_crowded_own_zones(now);
+        self.auto_arrange_if_enabled(false);
 
         // 5. Watchdog 24/7 Per-IP Batch Reopen (no global 1-tab/3s bottleneck — GEMINI.md Rule #8.2!)
         let max_tabs = self.effective_max_tabs(&cfg);
@@ -320,7 +406,7 @@ impl Manager {
                 for acc in accs {
                     if picks.len() >= avail { break; }
                     if !st.desired_running.contains(&acc.id) { continue; }
-                    if acc.done || st.fatal_errors.contains_key(&acc.id) {
+                    if self.check_and_finalize_tab1_done_before_start(&acc) || st.fatal_errors.contains_key(&acc.id) {
                         st.desired_running.remove(&acc.id);
                         continue;
                     }
@@ -374,6 +460,10 @@ impl Manager {
         // 7. Clan Coordinator + Aux Helpers + Challenge Watchdog
         self.tick_clan_coordinator();
 
+        // 7b. Auto-recover transient circuit-breaker ERRORs once their 10-minute window expires
+        // so stale red warnings clear automatically even when all max_tabs slots are busy farming.
+        self.recover_expired_circuit_breakers(cfg.max_restarts_10min);
+
         // 8. AutoRunning Rotation
         let auto_batch: Vec<(String, Option<String>)> = {
             let mut st = self.state.lock().unwrap();
@@ -385,7 +475,7 @@ impl Manager {
                     let accs = self.store.get_accounts();
                     for acc in accs {
                         if batch.len() >= avail { break; }
-                        if acc.done
+                        if self.check_and_finalize_tab1_done_before_start(&acc)
                             || matches!(acc.account_role.as_str(), "clan_leader" | "gold_mule")
                             || st.fatal_errors.contains_key(&acc.id)
                             || st.desired_running.contains(&acc.id)
@@ -409,6 +499,46 @@ impl Manager {
                 let _ = mgr.start_one_internal(&id, mode_opt.as_deref(), false).await;
             });
         }
+
+        // 9. Isolated Zone 3 (Setup Tới Win DT) & Zone 4 (Auto Học Skill) Watchdogs
+        self.tick_windt_supervisor().await;
+        self.tick_skill_supervisor().await;
+    }
+
+    pub(crate) fn recover_expired_circuit_breakers(&self, max_restarts_10min: i32) -> usize {
+        let mut recovered = 0usize;
+        {
+            let mut st = self.state.lock().unwrap();
+            let cand_ids: Vec<String> = st
+                .runtimes
+                .iter()
+                .filter(|(id, rt)| {
+                    !rt.running
+                        && rt.fsm_state == "ERROR"
+                        && rt.last_error.is_empty()
+                        && rt.status_text.contains("Ngắt mạch")
+                        && !st.fatal_errors.contains_key(*id)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+
+            for id in cand_ids {
+                if !st.is_circuit_open_locked(&id, max_restarts_10min) {
+                    if let Some(rt) = st.runtimes.get_mut(&id) {
+                        rt.fsm_state = "IDLE".into();
+                        rt.status_text = "Hết ngắt mạch — sẵn sàng tự chạy lại".into();
+                    }
+                    st.ip_limit_retries.remove(&id);
+                    st.data_sync_soft_reopens.remove(&id);
+                    st.stuck_login_since.remove(&id);
+                    recovered += 1;
+                }
+            }
+        }
+        if recovered > 0 {
+            self.notify_ui();
+        }
+        recovered
     }
 
     fn spread_crowded_own_zones(&self, now: i64) {
@@ -505,27 +635,76 @@ impl Manager {
         });
     }
 
-    pub async fn probe_any_server_port(&self) -> bool {
-        let servers = self.store.get_servers();
-        let proxies = self.store.get_proxies();
-        let target = servers
-            .first()
-            .map(|s| (s.host.clone(), if s.port > 0 { s.port as u16 } else { 14445 }))
-            .unwrap_or_else(|| ("dragon6.teamobi.com".into(), 14445));
+    pub fn handle_server_maintenance_event(self: &Arc<Self>, username: &str, server_id: &str, message: &str) {
+        let imminent = message.to_ascii_lowercase().starts_with("imminent|");
+        self.add_log("WARN", username, &format!("Thông báo bảo trì: {}", message));
+        if !imminent {
+            let mgr = self.clone();
+            let sv_id = server_id.to_string();
+            let msg_txt = message.to_string();
+            tokio::spawn(async move {
+                let alive = if let Some(s) = mgr.store.get_server_by_id(&sv_id) {
+                    mgr.probe_server_host(s.host, if s.port > 0 { s.port as u16 } else { 14445 }).await
+                } else {
+                    mgr.probe_any_server_port().await
+                };
+                if alive {
+                    mgr.add_log("INFO", "SYSTEM", &format!("Server {} vẫn mở (-27 OK) — bỏ qua báo giả bảo trì", sv_id));
+                    return;
+                }
+                let already = {
+                    let mut m = mgr.maint.lock().unwrap();
+                    let was = m.dynamic_active;
+                    m.dynamic_active = true; m.in_maintenance = true;
+                    m.reason = format!("Server bảo trì: {}", msg_txt);
+                    m.dynamic_until = Some(Instant::now() + Duration::from_secs(45));
+                    m.last_probe_at = None;
+                    was
+                };
+                if !already { mgr.stop_all_tabs_internal("Tạm dừng chờ Server bảo trì...", true).await; }
+                mgr.notify_ui();
+            });
+            return;
+        }
+        let already_maint = {
+            let mut m = self.maint.lock().unwrap();
+            let was = m.dynamic_active;
+            m.dynamic_active = true; m.in_maintenance = true;
+            m.reason = format!("Server bảo trì (≤1p): {}", message);
+            m.dynamic_until = Some(Instant::now() + Duration::from_secs(90));
+            m.last_probe_at = None;
+            was
+        };
+        if !already_maint {
+            let mgr = self.clone();
+            tokio::spawn(async move { mgr.stop_all_tabs_internal("Tạm dừng chờ Server bảo trì...", true).await; });
+        }
+        self.notify_ui();
+    }
 
+    pub fn clear_dynamic_maintenance(&self) {
+        let mut m = self.maint.lock().unwrap();
+        if m.dynamic_active {
+            m.dynamic_active = false;
+            m.in_maintenance = false;
+            m.dynamic_until = None;
+            m.last_probe_at = None;
+            m.reason.clear();
+        }
+    }
+
+    pub async fn probe_server_host(&self, host: String, port: u16) -> bool {
+        let proxies = self.store.get_proxies();
         let mut handles = Vec::new();
-        // Direct probe
-        let (dh, dp) = target.clone();
+        let (dh, dp) = (host.clone(), port);
         handles.push(tokio::spawn(async move {
             if let Ok(Ok(stream)) = timeout(Duration::from_millis(3200), TcpStream::connect((dh.as_str(), dp))).await {
                 return probe_nro_handshake_on_stream(stream, Duration::from_millis(3200)).await;
             }
             false
         }));
-
-        // Up to 4 live proxy probes
         for p in proxies.into_iter().filter(|p| p.status != "die").take(4) {
-            let (th, tp) = target.clone();
+            let (th, tp) = (host.clone(), port);
             handles.push(tokio::spawn(async move {
                 if let Ok(stream) = proxy::dial_target(&p, &th, tp, Duration::from_millis(4500)).await {
                     return probe_nro_handshake_on_stream(stream, Duration::from_millis(4500)).await;
@@ -533,12 +712,70 @@ impl Manager {
                 false
             }));
         }
-
         for h in handles {
             if matches!(h.await, Ok(true)) {
                 return true;
             }
         }
         false
+    }
+
+    pub async fn probe_any_server_port(&self) -> bool {
+        let servers = self.store.get_servers();
+        let srv_map: HashMap<String, (String, u16)> = servers
+            .iter()
+            .map(|s| (s.id.clone(), (s.host.clone(), if s.port > 0 { s.port as u16 } else { 14445 })))
+            .collect();
+        // Probe the ACTUAL server(s) the user's accounts are running on (e.g. Super 3:17001), NOT hardcoded Vũ trụ 1!
+        let mut targets: Vec<(String, u16)> = Vec::new();
+        let mut seen: HashSet<(String, u16)> = HashSet::new();
+        let desired_ids: HashSet<String> = self.state.lock().unwrap().desired_running.clone();
+        let accs = self.store.get_accounts();
+        for pass in 0..2 {
+            for a in &accs {
+                if pass == 0 && !desired_ids.contains(&a.id) { continue; }
+                if let Some(ep) = srv_map.get(&a.server_id) {
+                    if seen.insert(ep.clone()) {
+                        targets.push(ep.clone());
+                        if targets.len() >= 3 { break; }
+                    }
+                }
+            }
+            if !targets.is_empty() { break; }
+        }
+        if targets.is_empty() {
+            if let Some(s) = servers.first() {
+                targets.push((s.host.clone(), if s.port > 0 { s.port as u16 } else { 14445 }));
+            } else {
+                targets.push(("dragon6.teamobi.com".into(), 14445));
+            }
+        }
+        for (h, p) in targets {
+            if self.probe_server_host(h, p).await {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod vn_clock_tests {
+    use super::{is_in_time_window, vn_hhmm_minutes_from_unix_secs};
+
+    #[test]
+    fn vn_clock_is_strictly_utc_plus_7_and_matches_0330_to_0400_window() {
+        // 2026-12-23 20:12:00 UTC == 04:12 +08:00 == 03:12 VN (MUST NOT be in 03:30-04:00!)
+        let m_0312 = vn_hhmm_minutes_from_unix_secs(20 * 3600 + 12 * 60);
+        assert_eq!(m_0312, 3 * 60 + 12);
+        assert!(!is_in_time_window(m_0312, "03:30", "04:00"));
+        // 2026-12-23 20:35:00 UTC == 04:35 +08:00 == 03:35 VN (INSIDE 03:30-04:00)
+        let m_0335 = vn_hhmm_minutes_from_unix_secs(20 * 3600 + 35 * 60);
+        assert_eq!(m_0335, 3 * 60 + 35);
+        assert!(is_in_time_window(m_0335, "03:30", "04:00"));
+        // 2026-12-23 21:00:00 UTC == 05:00 +08:00 == 04:00 VN (OUTSIDE 03:30-04:00)
+        let m_0400 = vn_hhmm_minutes_from_unix_secs(21 * 3600);
+        assert_eq!(m_0400, 4 * 60);
+        assert!(!is_in_time_window(m_0400, "03:30", "04:00"));
     }
 }

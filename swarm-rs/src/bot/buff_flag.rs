@@ -387,7 +387,8 @@ impl SurvivalEngine {
             if now_ms - self.tdlt_last_buy_ms >= 950 {
                 self.tdlt_last_buy_ms = now_ms;
                 self.tdlt_buy_attempts += 1;
-                out.push(tx::buy_item(1, actual_buy_id, 0));
+                let btype = Self::resolve_shop_buy_type(st, actual_buy_id, 1);
+                out.push(tx::buy_item(btype, actual_buy_id, 0));
             }
             return Some((format!("Đang mua TĐLT #{} tại {} ({}/{}p)...", actual_buy_id, shop_label, total_min, want_min), None));
         }
@@ -422,6 +423,22 @@ impl SurvivalEngine {
             }
         }
         Some((format!("Gặp {} mua TĐLT...", shop_label), None))
+    }
+
+    pub fn resolve_shop_buy_type(st: &SessionState, item_id: i16, fallback: i8) -> i8 {
+        if let Some(it) = st.shop_items.iter().find(|x| x.template_id == item_id) {
+            if it.is_buy_spec || it.buy_spec > 0 {
+                return 3;
+            }
+            if fallback == 0 {
+                if it.buy_coin > 0 { return 0; }
+                if it.buy_gold > 0 { return 1; }
+            } else {
+                if it.buy_gold > 0 { return 1; }
+                if it.buy_coin > 0 { return 0; }
+            }
+        }
+        fallback
     }
 
     pub fn pick_affordable_shop_tdlt(
@@ -546,8 +563,8 @@ mod tdlt_guard_tests {
     #[test]
     fn tdlt_shop_picker_never_breaches_min_gem_keep() {
         let items = vec![
-            ShopItem { template_id: 1523, buy_coin: 0, buy_gold: 9, power_require: 0, options: vec![] },
-            ShopItem { template_id: 1524, buy_coin: 0, buy_gold: 22, power_require: 0, options: vec![] },
+            ShopItem { template_id: 1523, buy_coin: 0, buy_gold: 9, ..Default::default() },
+            ShopItem { template_id: 1524, buy_coin: 0, buy_gold: 22, ..Default::default() },
         ];
         // Chỉ còn 2 ngọc dư, shop không bán 521 -> tuyệt đối không nhảy mua 1523 (9 ngọc)!
         assert_eq!(SurvivalEngine::pick_affordable_shop_tdlt(521, false, &items, 2), 0);

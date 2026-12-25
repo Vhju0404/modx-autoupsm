@@ -40,6 +40,8 @@ fn parse_shop_inner(rd: &mut Reader<'_>, legacy_opt: bool) -> io::Result<(i8, Ve
             }
             let mut buy_coin = 0i32;
             let mut buy_gold = 0i32;
+            let mut buy_spec = 0i32;
+            let mut is_buy_spec = false;
             let mut power_require = 0i64;
             match shop_type {
                 8 => {
@@ -67,7 +69,8 @@ fn parse_shop_inner(rd: &mut Reader<'_>, legacy_opt: bool) -> io::Result<(i8, Ve
                 }
                 3 => {
                     let _icon_spec = rd.read_i16()?;
-                    let _buy_spec = rd.read_i32()?;
+                    buy_spec = rd.read_i32()?;
+                    is_buy_spec = true;
                 }
                 _ => {}
             }
@@ -96,6 +99,8 @@ fn parse_shop_inner(rd: &mut Reader<'_>, legacy_opt: bool) -> io::Result<(i8, Ve
                 template_id: tpl,
                 buy_coin,
                 buy_gold,
+                buy_spec,
+                is_buy_spec,
                 power_require,
                 options,
             });

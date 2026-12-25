@@ -705,7 +705,7 @@ fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
     let wait_res = surv.handle_home_chores(&mut hst, &prof, &world, &mut nav, 1_000, &mut hout);
     assert!(wait_res.is_some(), "must wait for cmd=-34 act=0 when magic_tree.level==0");
 
-    // cmd=122 relogin cooldown decoded into pending_info_queue
+    // cmd=122 (`LoginScr.timeLogin`) keeps TCP socket OPEN and sets `login_retry_after_ms` (never disconnects)
     let mut lst = SessionState::default();
     let _ = crate::proto::rx::handle_packet(
         &crate::proto::codec::Packet { cmd: 122, data: vec![0, 27] },
@@ -713,7 +713,9 @@ fn loot_vacuum_picks_gold_dragon_ball_and_blinks_in_range_under_tdlt() {
         &world,
         1_000,
     );
-    assert!(lst.pending_info_queue.iter().any(|s| s.contains("27")));
+    assert_eq!(lst.login_retry_after_ms, 29_200);
+    assert_eq!(lst.last_dialog.as_deref(), Some("Xin chờ 27s"));
+    assert!(lst.pending_info_queue.is_empty());
 }
 
 #[test]

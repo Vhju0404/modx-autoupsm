@@ -5,7 +5,7 @@ window.MX.Milestones = (function () {
   const QUEST_LIST = [
     { id: 10, label: '🥇 Mốc 1: Đến NV đánh Thần Mèo (NV #10)' },
     { id: 12, label: '🥈 Mốc 2: Đến NV vào Bang — gặp NPC xong là ngưng, không tạo bang (NV #12)' },
-    { id: 17, label: '🔥 Mốc 3: Đến Map 12K → Up 20Tr SM (tới Bulon up chỉ số 10k/1k/300 → qua NV #16 dồn Map 12K)' },
+    { id: 17, label: '🔥 Mốc 3: Đến xong NV #16 (Thách Đấu thắng 10 người) là ngưng & tự nạp sang Win DT' },
   ];
 
   const KNOWN_IDS = new Set([0, ...QUEST_LIST.map((q) => q.id)]);

@@ -1,18 +1,25 @@
 <p align="center">
-  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tới Thẳng Chỉ Số Win Doanh Trại v3.0.0 Full Rust" width="100%" />
+  <img src="build/promo_banner.png" alt="MOD X · H TEAM — Auto Up Sức Mạnh 1-Click Tới Thẳng Chỉ Số Win Doanh Trại v3.1.0 Full Rust" width="100%" />
 </p>
 
-# MOD X · H TEAM — Auto Up Sức Mạnh · 100% Full Rust · 1-Click Tới Chỉ Số Win Doanh Trại (`20M SM`) · Auto-Reg User (`-101`) `v3.0.0`
+# MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc · 100% Full Rust · 3 Khu Vực Tách Biệt (`Dàn Clone` · `Tự Tham Gia Bang` · `Setup Tới Win DT`) `v3.2.0-beta`
 
-Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — từ **acc trắng 0 SM đến thẳng chỉ số Win Doanh Trại (`20.000.000 SM` · `HP 10K / KI 1K / SĐ 300`) chỉ với 1 Click**, tích hợp **3 Mốc Chuẩn**, **Tự Tạo Acc User (`-101`)**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh `3/3` Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Pool Đa Bia NV Thách Đấu (`NV #16`) Song Song**, **Auto Mua Đồ Vàng Cửa Hàng Làng** và **Dây Chuyền Bơm Bang**, viết lại **100% Pure Rust Clean-Room (`qltk-rs` + `swarm-rs` + `viewer-rs`)** bởi **H TEAM** — giải nén chạy thẳng từ **Windows Server 2012 R2 → Windows 11**, **0 `.NET` · 0 Go · 0 Edge WebView2**.
+Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 24/7 — từ **acc trắng 0 SM đến thẳng chỉ số Win Doanh Trại (`20.000.000 SM` · `HP 10K / KI 1K / SĐ 300`) chỉ với 1 Click**, tích hợp **3 Mốc Chuẩn**, **Tự Tạo Acc User (`-101`)**, **Tự Lập Bang 10K Vàng + Làm NV Bò Mộng + Up Nhóm Cắm Vệ Tinh `3/3` Luân Phiên**, **Auto Học Kỹ Năng Tuần Tự 0 Ngọc**, **Pool Đa Bia NV Thách Đấu (`NV #16`) Song Song**, **Auto Mua Đồ Vàng Cửa Hàng Làng** và **Dây Chuyền Bơm Bang**, viết lại **100% Pure Rust Clean-Room (`qltk-rs` + `client-rs` + `swarm-rs`)** bởi **H TEAM** — giải nén chạy thẳng từ **Windows Server 2012 R2 → Windows 11**, **0 `.NET` · 0 Go · 0 Edge WebView2**.
 
 ---
 
-## 🔥 Đột Phá Lớn Ở `v3.0.0 Full Rust` — 1 Bộ Não Duy Nhất · Treo SLL Siêu Nhẹ · Giải Nén Chạy Thẳng 2012 R2+
+## 🔥 Nâng Cấp Mới Ở `v3.2.0-beta Full Rust` — 3 Khu Vực Data Độc Lập · Map Lưới Siêu Nhẹ · Bắt Nhịp Dame Chuẩn Server
+- **3 Khu vực tách biệt hoàn toàn 100% data (chỉ dùng chung Server & Proxy):**
+  1. **📋 Dàn Clone + 🎯 Profile Theo Mốc:** Cộng tiềm năng 3 giai đoạn cố định (`NV#0..12` HP `200`→SĐ · `NV#13..14` `1K/400/300` · `NV#15+` `10K/1K/300`), hoàn thành **NV #16 (Thách Đấu thắng 10 người)** là ngưng sạch và tự động nạp acc sang Tab **🏆 Setup Tới Win DT**.
+  2. **🏰 Tự Tham Gia Bang:** Tool mini độc lập nhập Chủ Bang (chỉ tiêu từng bang) + Acc Cần Vào Bang, tùy chọn rời bang cũ an toàn, nhận đủ chỉ tiêu tự báo xong & đóng tab.
+  3. **🏆 Setup Tới Win DT (dưới cùng sidebar):** Áp dụng riêng cho acc đã xong NV #16, bảng bãi up theo Bang tách riêng, chứa đầy đủ bộ **Cộng Tiềm Năng tùy chỉnh (mặc định `10K HP / 1K KI / 300 SĐ`)** + **Tự Học Kỹ Năng Tuần Tự 0 Ngọc**, hoàn thành **NV #19 (Tambourine · Drum · Akkuman → lên NV #20)**.
+- **Đồ họa & Lõi Engine `v3.2.0`:** Nhập acc `User` chuẩn Mod PC ở cả 3 khu vực (`User||sv`, `User|sv`, `User`), Map Lưới mặc định tắt cây cối/tuyết rơi/hào quang, hiện rõ Cờ PK cả tab `[SOI]` lẫn QLTK, lướt TĐLT 1 nhịp êm mượt & skip tàu vũ trụ tức thì, bắt nhịp đánh theo ACK server, auto vứt đồ xác nhận 2 bước, mua đồ shop làng có cache giá vàng + kiểm tra đồ mặc, tự đeo ván bay ô 10, hỗ trợ Hồng Ngọc mua Bùa/TĐLT.
+
+## 🔥 Đột Phá Lớn Ở `v3.1.0 Full Rust` — Client Full v250 Thuần Rust + Swarm SLL · Giải Nén Chạy Thẳng 2012 R2+
 - **100% Pure Rust (`rustc 1.77.2` · `msvcrt.dll` clean):**
-  - **`ModX_HTeam_AutoUpSM.exe` (`qltk-rs`):** Giao diện Win32 thuần siêu nhẹ (`~10 MB` RAM) + Web Cài Đặt cục bộ `http://127.0.0.1:20279`, chia shard tự động (`30–50` acc/tiến trình) chống sập dây chuyền khi treo SLL `100–1.000+` acc.
-  - **`game\nro-swarm.exe` (`swarm-rs`):** 1 bộ não Tokio IOCP duy nhất cho toàn bộ chiến đấu, XMap, cốt truyện, Bò Mộng, bang hội, thách đấu, nhặt đồ và giải Captcha — tuyệt đối không còn lệch logic giữa 2 ngôn ngữ.
-  - **`game\nro-viewer.exe` (`viewer-rs`):** Thin Viewer có hình gắn live trực tiếp qua loopback vào phiên `nro-swarm.exe` đang chạy; chuyển **Treo Ngầm ⇄ Mở Có Hình** tức thì **không rớt kết nối, không cần relog**.
+  - **`ModX_HTeam_AutoUpSM.exe` (`qltk-rs`):** Giao diện Win32 thuần siêu nhẹ (`~10 MB` RAM) + Web Cài Đặt cục bộ `http://127.0.0.1:20279`, chia shard tự động (`40` acc/tiến trình) chống sập dây chuyền khi treo SLL `100–1.000+` acc.
+  - **`game\nro-client.exe` (`client-rs`):** Client NRO v250 thuần Rust **đầy đủ 1-to-1 bản gốc** (Thanh Skill `1..10`, Panel `5` tab, Hành Trang, Nhiệm Vụ, Kỹ Năng, Bang Hội, Khu Vực, Shop, Chat, cầm tay phím/chuột mượt `30 FPS`, phím tắt `F2` HUD · `F3` Tạm dừng cầm tay · `F4` Eco) chạy chung đúng 1 bộ não `BotFsm` với `nro-swarm`.
+  - **`game\nro-swarm.exe` (`swarm-rs`):** Bộ não Tokio IOCP siêu nhẹ cho chế độ **Treo Ngầm SLL** (`~0.6 MB` RAM/acc, `0%` GPU), dùng chung 100% SSOT `BotFsm` cho chiến đấu, XMap, cốt truyện, Bò Mộng, bang hội, thách đấu, nhặt đồ và giải Captcha.
 - **3 Mốc Chuẩn Gọn Sạch (1 Chọn Chạy Thẳng):**
   1. **🥇 Mốc 1 (`moc_1_thanmeo`):** Cày từ acc trắng tới hạ **Thần Mèo Karin (`NV #10`)** — Mở Giao Dịch nhanh gọn.
   2. **🥈 Mốc 2 (`moc_2_vaobang`):** Gặp Sư Phụ nhận **`NV #12` (Vào 1 Bang Hội)** rồi dừng sạch (không ép tự lập bang — dùng hoàn hảo để bơm vào Dây Chuyền Bang có sẵn).
@@ -52,7 +59,7 @@ Bộ công cụ cày dàn Clone **Ngọc Rồng Online (Teamobi)** toàn diện 
 - **Proxy Fail-Closed tuyệt đối:** Mọi proxy HTTP/SOCKS5 lỗi hoặc sai định dạng đều dừng an toàn, không bao giờ tự rớt sang IP máy thật.
 
 > 🔓 **100% FULL RUST MÃ NGUỒN MỞ — CLEAN-ROOM — NÓI KHÔNG VỚI KEYLOG:**
-> Toàn bộ source Rust (`qltk-rs`, `swarm-rs`, `viewer-rs`) đều công khai, không obfuscate, tự build sạch 1 click qua `build.bat` (kèm DLL Import Audit Win Server 2012 R2). Mật khẩu mã hóa AES-256-GCM cục bộ trong `data/`. **Cứ quăng thẳng source cho AI (ChatGPT / Gemini / Claude) soi sạch từng dòng!**
+> Toàn bộ source Rust (`qltk-rs`, `client-rs`, `swarm-rs`) đều công khai, không obfuscate, tự build sạch 1 click qua `build.bat` (kèm DLL Import Audit Win Server 2012 R2). Mật khẩu mã hóa AES-256-GCM cục bộ trong `data/`. **Cứ quăng thẳng source cho AI (ChatGPT / Gemini / Claude) soi sạch từng dòng!**
 
 > 📖 **Xem hướng dẫn chi tiết:** **[HDSD.md](HDSD.md)** *(hoặc mở `HDSD.txt` trong bản ZIP tải về)*
 

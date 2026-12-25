@@ -65,17 +65,19 @@ pub type OnSwarmExitCb = Arc<dyn Fn(String, String) + Send + Sync>;
 pub struct ShardPool {
     base_dir: PathBuf,
     logs_dir: PathBuf,
+    shop_cache_path: PathBuf,
     on_exit: OnSwarmExitCb,
     inner: Arc<Mutex<PoolInner>>,
 }
 
 impl ShardPool {
-    pub fn new(base_dir: PathBuf, on_exit: OnSwarmExitCb) -> Self {
+    pub fn new(base_dir: PathBuf, shop_cache_path: PathBuf, on_exit: OnSwarmExitCb) -> Self {
         let logs_dir = base_dir.join("logs");
         let _ = fs::create_dir_all(&logs_dir);
         Self {
             base_dir,
             logs_dir,
+            shop_cache_path,
             on_exit,
             inner: Arc::new(Mutex::new(PoolInner {
                 shards: HashMap::new(),
@@ -272,6 +274,7 @@ impl ShardPool {
         cmd.arg("--daemon")
             .arg("--assets")
             .arg(res_dir)
+            .env("NRO_SHOP_CACHE_PATH", &self.shop_cache_path)
             .current_dir(exe.parent().unwrap_or(&self.base_dir))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

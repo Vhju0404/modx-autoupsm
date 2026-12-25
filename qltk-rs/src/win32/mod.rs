@@ -203,6 +203,7 @@ extern "system" {
     pub fn KillTimer(hwnd: isize, id: usize) -> i32;
     pub fn GetClientRect(hwnd: isize, lp_rect: *mut RECT) -> i32;
     pub fn GetWindowRect(hwnd: isize, lp_rect: *mut RECT) -> i32;
+    pub fn AdjustWindowRect(lp_rect: *mut RECT, dw_style: u32, b_menu: i32) -> i32;
     pub fn MoveWindow(hwnd: isize, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub fn SetWindowPos(hwnd: isize, insert_after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     pub fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;

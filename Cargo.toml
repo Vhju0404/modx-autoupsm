@@ -3,12 +3,21 @@ resolver = "2"
 members = [
     "swarm-rs",
     "qltk-rs",
-    "viewer-rs",
+    "client-rs",
 ]
 
 [profile.release]
 opt-level = "s"
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 strip = true
 panic = "unwind"
+
+[profile.release.package.nro-engine]
+opt-level = 3
+
+[profile.release.package.cs-rt]
+opt-level = 3
+
+[profile.release.package.nro-render]
+opt-level = 3

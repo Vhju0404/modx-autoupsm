@@ -32,6 +32,8 @@ pub struct SurvivalEngine {
     pub pea_upgrade_confirm_sent_at_ms: i64,
     pub known_tree_level: i8,
     pub known_tree_updating: bool,
+    pub known_tree_ready_at_ms: i64,
+    pub pea_upgrade_travel_started_ms: i64,
     pub last_box_withdraw_ms: i64,
     pub home_loot: crate::bot::loot_pick::LootPickState,
     pub chicken_pick_pending_until_ms: i64,
@@ -259,17 +261,23 @@ impl SurvivalEngine {
         }
     }
 
-    pub fn observe_home_magic_tree(&mut self, st: &SessionState) {
+    pub fn observe_home_magic_tree(&mut self, st: &SessionState, target_level: i32, now_ms: i64) {
         if st.map_id != (st.gender as u16 + 21) || !st.magic_tree.present {
             return;
         }
+        self.pea_upgrade_travel_started_ms = 0;
         self.known_tree_level = st.magic_tree.level;
         self.known_tree_updating = st.magic_tree.is_update;
+        self.known_tree_ready_at_ms = if st.magic_tree.is_update {
+            now_ms + (st.magic_tree.seconds.max(60) as i64) * 1_000 + 3_000
+        } else {
+            0
+        };
         if self.last_pea_count_seen > 0 && st.magic_tree.curr_peas < self.last_pea_count_seen {
             self.pea_harvest_tries = 0;
         }
         self.last_pea_count_seen = st.magic_tree.curr_peas;
-        if st.magic_tree.level >= 2 || st.magic_tree.is_update {
+        if (target_level >= 2 && (st.magic_tree.level as i32) >= target_level) || st.magic_tree.is_update {
             self.pea_upgrade_tries = 0;
             self.pea_upgrade_confirm_pending = false;
             self.pea_upgrade_confirm_sent_at_ms = 0;
@@ -387,7 +395,8 @@ impl SurvivalEngine {
         if self.home_entered_at_ms == 0 {
             self.home_entered_at_ms = now_ms;
         }
-        self.observe_home_magic_tree(st);
+        let target_pea_lvl = crate::bot::magic_tree::effective_pea_upgrade_target_level(prof);
+        self.observe_home_magic_tree(st, target_pea_lvl, now_ms);
         if st.task.task_id < 1 {
             return None;
         }
@@ -417,8 +426,8 @@ impl SurvivalEngine {
             && st.task.task_id >= 12
             && prof.profile_clan_mode.starts_with("auto_create_");
         let want_upgrade = st.magic_tree.present
-            && should_upgrade_pea_lv2(
-                prof.auto_upgrade_pea_lv2,
+            && crate::bot::magic_tree::should_upgrade_pea_to_level(
+                target_pea_lvl,
                 st.magic_tree.level as i32,
                 st.magic_tree.is_update,
                 st.xu,
@@ -505,7 +514,7 @@ impl SurvivalEngine {
             return Some(if want_harvest {
                 "Đang thu hoạch Đậu thần ở nhà..."
             } else {
-                "Đang nâng Cây Đậu Thần lên Cấp 2..."
+                crate::bot::magic_tree::upgrade_status_label(st.magic_tree.level as i32, target_pea_lvl)
             });
         }
 
@@ -619,56 +628,7 @@ impl SurvivalEngine {
     }
 }
 
-pub fn is_safe_magic_tree_confirm_chat(chat: &str) -> bool {
-    let f = fold_vi(chat);
-    if f.is_empty() { return true; }
-    if f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") { return false; }
-    f.contains("nangcap") || f.contains("caydau") || f.contains("dauthan")
-}
-
-pub fn pick_magic_tree_menu_option(
-    options: &[String],
-    want_harvest: bool,
-    want_upgrade: bool,
-    is_confirm_step: bool,
-) -> Option<usize> {
-    if !is_confirm_step && want_harvest {
-        for (i, o) in options.iter().enumerate() {
-            let f = fold_vi(o);
-            if f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") {
-                continue;
-            }
-            if f.contains("thuhoach") {
-                return Some(i);
-            }
-        }
-    }
-    if want_upgrade {
-        for (i, o) in options.iter().enumerate() {
-            let f = fold_vi(o);
-            if f.is_empty() || f.contains("ngoc") || f.contains("luong") || f.contains("nhanh") {
-                continue;
-            }
-            if is_confirm_step {
-                if matches!(f.as_str(), "khong" | "huy" | "tuchoi" | "dong") || f.starts_with("khong") {
-                    continue;
-                }
-                if f.contains("dongy")
-                    || f.contains("xacnhan")
-                    || f.contains("nangcap")
-                    || f == "ok"
-                    || f == "co"
-                    || f.starts_with("co ")
-                {
-                    return Some(i);
-                }
-            } else if f.contains("nangcap") || f.contains("dongy") {
-                return Some(i);
-            }
-        }
-    }
-    None
-}
+pub use crate::bot::magic_tree::{is_safe_magic_tree_confirm_chat, pick_magic_tree_menu_option};
 
 pub fn find_dangerous_wild_boss(st: &SessionState) -> Option<&OtherCharState> {
     if crate::bot::combat_helper::is_safe_town_or_npc_map(st.map_id) || matches!(st.map_id, 39..=41) {
@@ -782,14 +742,10 @@ fn can_cast_ttnl_now(st: &SessionState, world: &SharedWorld) -> bool {
 }
 
 pub fn should_upgrade_pea_lv2(
-    enabled: bool,
-    tree_level: i32,
-    is_update: bool,
-    gold: i64,
-    now_ms: i64,
-    backoff_until_ms: i64,
-    reserve_gold_for_clan: bool,
+    enabled: bool, tree_level: i32, is_update: bool, gold: i64,
+    now_ms: i64, backoff_until_ms: i64, reserve_gold_for_clan: bool,
 ) -> bool {
-    let min_gold = if reserve_gold_for_clan { 15_000 } else { 5_000 };
-    enabled && tree_level == 1 && !is_update && gold >= min_gold && now_ms >= backoff_until_ms
+    crate::bot::magic_tree::should_upgrade_pea_to_level(
+        if enabled { 2 } else { 0 }, tree_level, is_update, gold, now_ms, backoff_until_ms, reserve_gold_for_clan,
+    )
 }

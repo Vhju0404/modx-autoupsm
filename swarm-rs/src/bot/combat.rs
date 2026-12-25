@@ -580,7 +580,15 @@ impl CombatEngine {
         let in_warmup = st.map_entered_ms > 0 && now_ms - st.map_entered_ms < 2_000;
         let prev_conf = self.pacer.confirmed_hits;
         let prev_miss = self.pacer.missed_hits;
-        self.pacer.on_attack_sent(now_ms, st.last_hit_confirm_ms, eff_cd, solo_zone, in_warmup);
+        let prev_targets_dead = crate::bot::tuner::are_all_targets_dead(&st.mobs, &st.last_attack_mob_ids);
+        self.pacer.on_attack_sent(
+            now_ms,
+            st.last_hit_confirm_ms,
+            eff_cd,
+            solo_zone,
+            in_warmup,
+            prev_targets_dead,
+        );
         let in_attack_range = (st.cx - anchor_x).abs() <= range_x && (st.cy - anchor_y).abs() <= eff_range_y;
         if same_mob && self.last_attack_ms > 0 {
             if self.pacer.confirmed_hits > prev_conf {
@@ -609,6 +617,8 @@ impl CombatEngine {
             forced_mob_tpl,
         );
         out.push(tx::attack_mobs(&mob_ids, st.cdir));
+        st.last_attack_sent_ms = now_ms;
+        st.last_attack_mob_ids = mob_ids;
         st.total_hits += 1;
         self.hit_timestamps.push_back(now_ms);
         let wd = self.watchdog.record_attack(target.mob_id, target.hp, st.power, now_ms);

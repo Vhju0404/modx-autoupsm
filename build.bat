@@ -13,14 +13,15 @@ if not exist "game\assets\files" (
 )
 
 set "UP_ESC=%USERPROFILE:\=\\%"
+set "DSK_ESC=%USERPROFILE:\=\\%\\OneDrive\\Desktop"
 set "CD_ESC=%CD:\=\\%"
-set "RF_CFG=build.rustflags=[\"-C\",\"link-self-contained=yes\",\"--remap-path-prefix=%UP_ESC%=/u\",\"--remap-path-prefix=%CD_ESC%=/src\"]"
+set "RF_CFG=build.rustflags=[\"-C\",\"link-self-contained=yes\",\"--remap-path-prefix=%UP_ESC%=/u\",\"--remap-path-prefix=%DSK_ESC%=/d\",\"--remap-path-prefix=%CD_ESC%=/src\"]"
 
 echo === [1/3] Chay toan bo Unit + Integration Test Workspace Full Rust (rustc 1.77.2) ===
 cargo +1.77.2 test --workspace --config "%RF_CFG%"
 if errorlevel 1 exit /b 1
 
-echo === [2/3] Build 3 file EXE 100%% Pure Rust (Win Server 2012 R2 -> Win 11, pure msvcrt.dll) ===
+echo === [2/3] Build 3 file EXE 100%% Pure Rust (Win Server 2012 R2 - Win 11, pure msvcrt.dll) ===
 cargo +1.77.2 build --release --workspace --config "%RF_CFG%"
 if errorlevel 1 exit /b 1
 
@@ -28,21 +29,21 @@ copy /Y "target\release\ModX_HTeam_AutoUpSM.exe" "ModX_HTeam_AutoUpSM.exe" >nul
 if errorlevel 1 exit /b 1
 copy /Y "target\release\nro-swarm.exe" "game\nro-swarm.exe" >nul
 if errorlevel 1 exit /b 1
-copy /Y "target\release\nro-viewer.exe" "game\nro-viewer.exe" >nul
+copy /Y "target\release\nro-client.exe" "game\nro-client.exe" >nul
 if errorlevel 1 exit /b 1
 
 echo === [3/3] Kiem tra tuong thich Win Server 2012 R2 (DLL Import Audit) ===
 where objdump >nul 2>&1
 if %ERRORLEVEL%==0 (
-    for %%F in ("ModX_HTeam_AutoUpSM.exe" "game\nro-swarm.exe" "game\nro-viewer.exe") do (
+    for %%F in ("ModX_HTeam_AutoUpSM.exe" "game\nro-swarm.exe" "game\nro-client.exe") do (
         objdump -p %%F | findstr /I "api-ms-win- ProcessPrng bcryptprimitives WaitOnAddress" >nul
         if not errorlevel 1 (
             echo [ERROR] %%F chua DLL/symbol khong tuong thich Win Server 2012 R2!
             exit /b 1
         )
-        echo [OK] %%F — Pure Win2012R2+ msvcrt.dll clean!
+        echo [OK] %%F - Pure Win2012R2+ msvcrt.dll clean!
     )
 )
 
-echo === HOAN TAT FULL RUST! Mo ModX_HTeam_AutoUpSM.exe de su dung ===
+echo === HOAN TAT FULL RUST v3.2.0-beta! Mo ModX_HTeam_AutoUpSM.exe de su dung ===
 exit /b 0

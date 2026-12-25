@@ -122,7 +122,7 @@ pub fn handle_sub_command(
             st.char_id = rd.read_i32()?;
             let _task_id = rd.read_u8()?;
             st.gender = rd.read_i8()?;
-            let _head = rd.read_i16()?;
+            st.head = rd.read_i16()?;
             st.char_name = rd.read_utf()?;
             let _pk = rd.read_i8()?;
             st.type_pk = rd.read_i8()?;
@@ -183,7 +183,7 @@ pub fn handle_sub_command(
                 .copied()
                 .or_else(|| st.others.iter().find(|c| c.char_id == cid).map(|c| c.c_flag))
                 .unwrap_or(0);
-            if let Ok(oc) = parse_other_char_core(cid, clan_id, rd, prev_flag) {
+            if let Ok(oc) = parse_other_char_core(cid, clan_id, rd, prev_flag, &mut st.other_parts) {
                 if let Some(ex) = st.others.iter_mut().find(|c| c.char_id == cid) {
                     *ex = oc;
                 } else {
@@ -294,6 +294,9 @@ pub fn handle_server_notice_packet(cmd: i8, rd: &mut Reader<'_>, st: &mut Sessio
             let avatar = rd.read_i16()?;
             let text = rd.read_utf()?;
             if !text.trim().is_empty() {
+                if matches!(st.map_id, 51 | 52) && st.pending_npc_texts.len() < 32 {
+                    st.pending_npc_texts.push(text.clone());
+                }
                 // Mirror Controller.cs:3434 ChatPopup.addBigMessage -> popup_text ONLY (consumed by daily.rs on Map 47),
                 // NOT info1 pending_info_queue so Guest (-101) login nag popups never pollute server info notices.
                 st.popup_text = Some((avatar, text));

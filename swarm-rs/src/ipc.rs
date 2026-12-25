@@ -132,6 +132,9 @@ struct TelemetryBody {
     hp_goc: i32,
     mp_goc: i32,
     sd_goc: i32,
+    stamina: i16,
+    max_stamina: i16,
+    magic_tree_level: i8,
     task_id: i16,
     task_index: i8,
     task_title: String,
@@ -189,7 +192,7 @@ pub struct HubBridge {
 
 impl HubBridge {
     pub fn connect(port: u16, account_id: String, username: String) -> Self {
-        let (out_tx, mut out_rx) = mpsc::channel::<String>(32);
+        let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
         let (in_tx, in_rx) = mpsc::channel::<ServerCmd>(16);
         let acc = account_id.clone();
         let usr_lock = Arc::new(std::sync::RwLock::new(username));
@@ -241,7 +244,9 @@ impl HubBridge {
                                 maybe_out = out_rx.recv() => {
                                     match maybe_out {
                                         Some(msg) => {
-                                            last_tx = tokio::time::Instant::now();
+                                            if !msg.contains(r#""type":"viewer_frame""#) {
+                                                last_tx = tokio::time::Instant::now();
+                                            }
                                             if wr.write_all(format!("{}\n", msg).as_bytes()).await.is_err() {
                                                 break;
                                             }
@@ -301,18 +306,15 @@ impl HubBridge {
     }
 
     pub fn send_raw(&self, line: String) {
-        let _ = self.out_tx.try_send(line);
+        // Reserve 16 slots for critical telemetry/event/captcha messages so viewer frames never starve heartbeats
+        if self.out_tx.capacity() > 16 {
+            let _ = self.out_tx.try_send(line);
+        }
     }
 
     pub fn send_event(&self, kind: &str, message: &str) {
         let uname = self.current_username();
-        let wrap = EventWrap {
-            msg_type: "event",
-            account_id: &self.account_id,
-            username: &uname,
-            payload: EventBody { kind, message },
-        };
-        if let Ok(line) = serde_json::to_string(&wrap) {
+        if let Some(line) = build_event_json(&self.account_id, &uname, kind, message) {
             let _ = self.out_tx.try_send(line);
         }
     }
@@ -321,17 +323,7 @@ impl HubBridge {
         self.cap_seq += 1;
         let req_id = format!("cap_rs_{}_{}", std::process::id(), self.cap_seq);
         let uname = self.current_username();
-        let wrap = CaptchaWrap {
-            msg_type: "captcha",
-            account_id: &self.account_id,
-            username: &uname,
-            payload: CaptchaBody {
-                request_id: &req_id,
-                image_b64: base64_encode(png_bytes),
-                hint,
-            },
-        };
-        if let Ok(line) = serde_json::to_string(&wrap) {
+        if let Some(line) = build_captcha_json(&self.account_id, &uname, &req_id, png_bytes, hint) {
             let _ = self.out_tx.try_send(line);
         }
         req_id
@@ -345,6 +337,65 @@ impl HubBridge {
         proxy_label: &str,
         now_ms: i64,
     ) {
+        let uname = self.current_username();
+        if let Some(line) = build_telemetry_json(&self.account_id, &uname, st, fsm, world, proxy_label, true, now_ms) {
+            let _ = self.out_tx.try_send(line);
+        }
+    }
+}
+
+pub fn build_hello_json(account_id: &str, username: &str, pid: u32) -> Option<String> {
+    serde_json::to_string(&HelloMsg {
+        msg_type: "hello",
+        account_id,
+        username,
+        pid,
+        sig: compute_session_sig(account_id),
+    })
+    .ok()
+}
+
+pub fn build_event_json(account_id: &str, username: &str, kind: &str, message: &str) -> Option<String> {
+    let wrap = EventWrap {
+        msg_type: "event",
+        account_id,
+        username,
+        payload: EventBody { kind, message },
+    };
+    serde_json::to_string(&wrap).ok()
+}
+
+pub fn build_captcha_json(
+    account_id: &str,
+    username: &str,
+    req_id: &str,
+    png_bytes: &[u8],
+    hint: &str,
+) -> Option<String> {
+    let wrap = CaptchaWrap {
+        msg_type: "captcha",
+        account_id,
+        username,
+        payload: CaptchaBody {
+            request_id: req_id,
+            image_b64: base64_encode(png_bytes),
+            hint,
+        },
+    };
+    serde_json::to_string(&wrap).ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_telemetry_json(
+    account_id: &str,
+    username: &str,
+    st: &SessionState,
+    fsm: &mut BotFsm,
+    world: &Arc<SharedWorld>,
+    proxy_label: &str,
+    black_screen: bool,
+    now_ms: i64,
+) -> Option<String> {
         let in_game = st.in_world();
         let bag_used = st.bag.iter().filter(|s| s.is_some()).count();
         let box_used = st.box_items.iter().filter(|s| s.is_some()).count();
@@ -381,6 +432,13 @@ impl HubBridge {
             hp_goc: if in_game { st.hp_goc } else { 0 },
             mp_goc: if in_game { st.mp_goc } else { 0 },
             sd_goc: if in_game { st.dam_goc } else { 0 },
+            stamina: if in_game { st.stamina } else { 0 },
+            max_stamina: if in_game { st.max_stamina } else { 0 },
+            magic_tree_level: if in_game {
+                if st.magic_tree.level > 0 { st.magic_tree.level } else { fsm.survival.known_tree_level }
+            } else {
+                0
+            },
             task_id: if in_game { st.task.task_id } else { 0 },
             task_index: if in_game { st.task.index } else { 0 },
             task_title: if in_game { task_title(st) } else { String::new() },
@@ -409,7 +467,7 @@ impl HubBridge {
             gem: if in_game { st.luong } else { 0 },
             gem_lock: if in_game { st.luong_khoa } else { 0 },
             tdlt_minutes: if in_game { crate::bot::survival::SurvivalEngine::total_tdlt_minutes(st, now_ms) } else { 0 },
-            has_tdlt_active: in_game && crate::bot::survival::SurvivalEngine::is_tdlt_active(st, now_ms),
+            has_tdlt_active: if in_game { crate::bot::survival::SurvivalEngine::is_tdlt_active(st, now_ms) } else { false },
             charm_summary: if in_game {
                 fsm.charm.format_charm_summary(crate::bot::charm::now_unix_ms())
             } else {
@@ -455,22 +513,18 @@ impl HubBridge {
             fsm_state: fsm.fsm_state.clone(),
             status_text: fsm.status_text.clone(),
             paused: fsm.paused,
-            black_screen: true,
+            black_screen,
             active_proxy: proxy_label.to_string(),
             loot_ready: in_game,
             loot,
         };
-        let uname = self.current_username();
         let wrap = TelemetryWrap {
             msg_type: "telemetry",
-            account_id: &self.account_id,
-            username: &uname,
+            account_id,
+            username,
             payload: body,
         };
-        if let Ok(line) = serde_json::to_string(&wrap) {
-            let _ = self.out_tx.try_send(line);
-        }
-    }
+        serde_json::to_string(&wrap).ok()
 }
 
 fn collect_loot(slots: &[Option<crate::state::ItemSlot>], loc: &'static str, world: &SharedWorld, out: &mut Vec<LootDto>) {

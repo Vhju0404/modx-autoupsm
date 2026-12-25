@@ -9,10 +9,19 @@
   --text-dim: #94a3b8;
   --text-muted: #64748b;
 
-  /* Brand Accent (Brushed Gold + Crimson) */
-  --accent: #f59e0b;
-  --accent-hover: #fbbf24;
-  --accent-soft: rgba(245, 158, 11, 0.14);
+  /* Brand Accent: Up Zin tới Thách Đấu = Xanh Dương / Ngọc · Tab Win DT = Vàng Gold */
+  --accent: #0ea5e9;
+  --accent-hover: #38bdf8;
+  --accent-soft: rgba(14, 165, 233, 0.16);
+  --accent-text: #bae6fd;
+  --accent-border: rgba(56, 189, 248, 0.42);
+  --accent-row: rgba(56, 189, 248, 0.11);
+  --btn-primary-bg: linear-gradient(135deg, #0ea5e9, #0284c7);
+  --btn-primary-fg: #f8fafc;
+  --btn-primary-bd: #38bdf8;
+  --brand-wrap-bg: linear-gradient(135deg, rgba(14,165,233,0.26), rgba(16,185,129,0.20));
+  --brand-title-bg: linear-gradient(90deg, #bae6fd, #38bdf8);
+  --prog-fill: linear-gradient(90deg, #0ea5e9, #10b981);
   --brand-red: #ef4444;
   --green: #10b981;
   --green-soft: rgba(16, 185, 129, 0.15);
@@ -22,6 +31,21 @@
   --red-soft: rgba(239, 68, 68, 0.16);
   --radius: 10px;
   --radius-sm: 6px;
+}
+
+body.theme-windt {
+  --accent: #f59e0b;
+  --accent-hover: #fbbf24;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --accent-text: #fde68a;
+  --accent-border: rgba(245, 158, 11, 0.45);
+  --accent-row: rgba(245, 158, 11, 0.12);
+  --btn-primary-bg: linear-gradient(135deg, #f59e0b, #d97706);
+  --btn-primary-fg: #111;
+  --btn-primary-bd: #fbbf24;
+  --brand-wrap-bg: linear-gradient(135deg, rgba(245,158,11,0.24), rgba(239,68,68,0.18));
+  --brand-title-bg: linear-gradient(90deg, #fde68a, #f59e0b);
+  --prog-fill: linear-gradient(90deg, #f59e0b, #10b981);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -62,13 +86,11 @@ html, body {
   margin-bottom: 10px;
 }
 .brand-logo-wrap {
-  width: 38px; height: 38px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, rgba(245,158,11,0.22), rgba(239,68,68,0.18));
-  border: 1px solid rgba(245,158,11,0.45);
-  display: flex; align-items: center; justify-content: center;
-  flex-shrink: 0;
-  box-shadow: 0 4px 14px rgba(245,158,11,0.16);
+  width: 38px; height: 38px; border-radius: 10px;
+  background: var(--brand-wrap-bg);
+  border: 1px solid var(--accent-border);
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+  box-shadow: 0 4px 14px var(--accent-soft);
 }
 .brand-logo { width: 32px; height: 32px; object-fit: contain; border-radius: 7px; display: block; }
 .lock-banner {
@@ -82,28 +104,19 @@ html, body {
 }
 .lock-banner.hidden { display: none; }
 .wm-corner {
-  position: fixed;
-  right: 12px;
-  bottom: 8px;
-  z-index: 40;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px 3px 5px;
-  border-radius: 99px;
-  background: rgba(15, 20, 32, 0.72);
-  border: 1px solid rgba(245, 158, 11, 0.28);
-  color: rgba(253, 230, 138, 0.78);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.4px;
-  pointer-events: none;
-  backdrop-filter: blur(4px);
+  position: fixed; right: 12px; bottom: 8px; z-index: 40;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 9px 3px 5px; border-radius: 99px;
+  background: rgba(15, 20, 32, 0.78);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px;
+  pointer-events: none; backdrop-filter: blur(4px);
 }
 .wm-corner img { width: 16px; height: 16px; border-radius: 4px; display: block; }
 .brand-title {
   font-weight: 800; font-size: 14px; letter-spacing: 0.5px;
-  background: linear-gradient(90deg, #fde68a, #f59e0b);
+  background: var(--brand-title-bg);
   -webkit-background-clip: text; -webkit-text-fill-color: transparent;
 }
 .brand-sub { font-size: 10.5px; color: var(--text-dim); margin-top: 1px; }
@@ -124,8 +137,8 @@ html, body {
 .nav-item:hover { background: var(--bg-elev); color: var(--text); }
 .nav-item.active {
   background: var(--accent-soft);
-  border-color: rgba(245, 158, 11, 0.35);
-  color: #fde68a;
+  border-color: var(--accent-border);
+  color: var(--accent-text);
   font-weight: 600;
 }
 .nav-icon { font-size: 15px; width: 20px; text-align: center; }
@@ -201,8 +214,8 @@ html, body {
 .btn-xs { padding: 4px 8px; font-size: 11.5px; }
 .btn-sm { padding: 5px 10px; font-size: 12px; }
 .btn-primary {
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  color: #111; border-color: #fbbf24;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg); border-color: var(--btn-primary-bd);
 }
 .btn-primary:hover { filter: brightness(1.08); }
 .btn-success { background: var(--green); color: #052e16; }
@@ -263,13 +276,13 @@ input[type="text"], input[type="number"], input[type="password"] { user-select: 
   font-size: 12px; cursor: pointer; font-weight: 500;
 }
 .chip:hover { color: var(--text); border-color: var(--border-light); }
-.chip.active { background: var(--accent-soft); border-color: var(--accent); color: #fde68a; font-weight: 600; }
+.chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 
 .bulk-bar {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   padding: 8px 12px;
-  background: rgba(245, 158, 11, 0.08);
-  border: 1px solid rgba(245, 158, 11, 0.35);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
   border-radius: var(--radius-sm);
 }
 .bulk-bar.hidden { display: none; }
@@ -304,7 +317,7 @@ table.data-table {
   white-space: nowrap;
 }
 .data-table tbody tr:hover { background: var(--bg-hover); }
-.data-table tbody tr.selected { background: rgba(245, 158, 11, 0.11); }
+.data-table tbody tr.selected { background: var(--accent-row); }
 
 /* Tự co gọn & ghim dính cột Thao tác để không bao giờ bị khuất */
 .cell-trunc {
@@ -405,7 +418,7 @@ table.data-table {
   padding: 14px;
 }
 .card-title {
-  font-size: 13.5px; font-weight: 700; color: #fde68a;
+  font-size: 13.5px; font-weight: 700; color: var(--accent-text);
   margin-bottom: 10px;
   display: flex; align-items: center; justify-content: space-between;
 }
@@ -435,22 +448,10 @@ table.data-table {
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
   gap: 10px;
 }
-.set-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px;
-}
-.set-card.complete {
-  border-color: var(--green);
-  box-shadow: 0 0 0 1px rgba(16,185,129,0.25);
-}
-.set-card.has-any {
-  border-color: rgba(245, 158, 11, 0.45);
-}
-.set-card.empty-set {
-  opacity: 0.82;
-}
+.set-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; }
+.set-card.complete { border-color: var(--green); box-shadow: 0 0 0 1px rgba(16,185,129,0.25); }
+.set-card.has-any { border-color: rgba(245, 158, 11, 0.45); }
+.set-card.empty-set { opacity: 0.82; }
 .set-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
 .slot-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; }
 .slot-box {
@@ -527,32 +528,10 @@ table.data-table {
 .acc-skh-empty:hover { border-color: var(--accent); color: var(--text); }
 
 /* Custom Proxy Inline + Check Button */
-.prx-custom-box {
-  margin-top: 6px;
-  padding: 8px;
-  background: #0f1420;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.prx-custom-row {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.prx-custom-row input {
-  flex: 1;
-  min-width: 0;
-  font-family: Consolas, monospace;
-  font-size: 12px;
-}
-.prx-check-status {
-  font-size: 11.2px;
-  line-height: 1.4;
-  white-space: normal;
-}
+.prx-custom-box { margin-top: 6px; padding: 8px; background: #0f1420; border: 1px solid var(--border); border-radius: var(--radius-sm); display: flex; flex-direction: column; gap: 5px; }
+.prx-custom-row { display: flex; gap: 6px; align-items: center; }
+.prx-custom-row input { flex: 1; min-width: 0; font-family: Consolas, monospace; font-size: 12px; }
+.prx-check-status { font-size: 11.2px; line-height: 1.4; white-space: normal; }
 
 /* Log Drawer */
 .log-drawer {
@@ -618,7 +597,7 @@ table.data-table {
   display: flex; align-items: center; justify-content: space-between;
   padding: 12px 16px; border-bottom: 1px solid var(--border);
 }
-.modal-head h3 { font-size: 14.5px; color: #fde68a; }
+.modal-head h3 { font-size: 14.5px; color: var(--accent-text); }
 .modal-close {
   background: transparent; border: none; color: var(--text-dim);
   font-size: 16px; cursor: pointer; padding: 2px 6px;
@@ -646,51 +625,14 @@ table.data-table {
 
 
 /* Auto Up SM Milestone Progress Bar & Quest Badge */
-.b-quest {
-  background: rgba(139, 92, 246, 0.2);
-  color: #c4b5fd;
-  border: 1px solid rgba(139, 92, 246, 0.45);
-}
-.sm-prog-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 145px;
-}
-.sm-prog-bar {
-  width: 100%;
-  height: 6px;
-  background: #0d121d;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  overflow: hidden;
-}
-.sm-prog-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #f59e0b, #10b981);
-  border-radius: 999px;
-  transition: width 0.25s ease;
-}
-.sm-prog-fill.done {
-  background: linear-gradient(90deg, #10b981, #34d399);
-}
-.milestone-cards {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.milestone-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 12px 14px;
-}
-.milestone-card h4 {
-  margin: 0 0 4px 0;
-  font-size: 13.5px;
-  color: #fde68a;
-}
+.b-quest { background: rgba(139, 92, 246, 0.2); color: #c4b5fd; border: 1px solid rgba(139, 92, 246, 0.45); }
+.sm-prog-wrap { display: flex; flex-direction: column; gap: 3px; min-width: 145px; }
+.sm-prog-bar { width: 100%; height: 6px; background: #0d121d; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; }
+.sm-prog-fill { height: 100%; background: var(--prog-fill); border-radius: 999px; transition: width 0.25s ease; }
+.sm-prog-fill.done { background: linear-gradient(90deg, #10b981, #34d399); }
+.milestone-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 12px; }
+.milestone-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+.milestone-card h4 { margin: 0 0 4px 0; font-size: 13.5px; color: var(--accent-text); }
 
 .adv-details {
   background: var(--bg-card);
@@ -718,10 +660,7 @@ table.data-table {
   color: var(--accent);
   flex-shrink: 0;
 }
-.adv-details[open] > summary {
-  border-bottom: 1px solid var(--border);
-  color: #fde68a;
-}
+.adv-details[open] > summary { border-bottom: 1px solid var(--border); color: var(--accent-text); }
 .adv-details[open] > summary::after { content: "▾ Thu gọn"; }
 .adv-body {
   padding: 12px;
@@ -762,5 +701,96 @@ table.data-table {
 .skill-chip-grid { display: flex; flex-wrap: wrap; gap: 5px; }
 .skill-chip { padding: 4px 9px; border-radius: 6px; font-size: 11.5px; cursor: pointer; background: var(--bg-card); border: 1px solid var(--border); color: var(--text-dim); transition: all 0.12s; }
 .skill-chip:hover { border-color: var(--border-light); color: var(--text); }
-.skill-chip.active { background: var(--accent-soft); border-color: var(--accent); color: #fde68a; font-weight: 600; }
+.skill-chip.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
 .skill-chip.support.active { background: rgba(56, 189, 248, 0.16); border-color: var(--sky); color: #7dd3fc; }
+
+/* v3.2.0: Tab Win DT, Tự Tham Gia Bang & Nút khóa rõ nét */
+.nav-sep { height: 1px; background: var(--border); margin: 6px 4px; opacity: 0.7; }
+.nav-item-windt { border-color: rgba(245, 158, 11, 0.35); color: #fde68a; }
+.nav-item-windt .badge-gold { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+.nav-item-windt:hover { background: rgba(245, 158, 11, 0.14); color: #fef08a; }
+.nav-item-windt.active { background: rgba(245, 158, 11, 0.22); border-color: #f59e0b; color: #fef08a; }
+.btn:disabled {
+  background: transparent !important;
+  border-color: var(--border) !important;
+  color: var(--text-muted) !important;
+  opacity: 0.52;
+  cursor: not-allowed;
+  filter: none !important;
+}
+.windt-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.15), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fef3c7;
+  font-size: 12.2px;
+  line-height: 1.45;
+  flex-shrink: 0;
+}
+.subtab-bar {
+  display: inline-flex; gap: 6px; padding: 4px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px;
+  flex-shrink: 0; width: fit-content;
+}
+.subtab-btn {
+  padding: 6px 12px; border-radius: 6px; border: 1px solid transparent;
+  background: transparent; color: var(--text-dim); font-size: 12.5px; font-weight: 600; cursor: pointer;
+}
+.subtab-btn:hover { color: var(--text); background: var(--bg-elev); }
+.subtab-btn.active { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-text); }
+.cj-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex: 1; min-height: 0;
+}
+.cj-card {
+  display: flex; flex-direction: column; min-height: 260px; overflow: hidden;
+}
+.cj-card .table-wrap { flex: 1; min-height: 160px; overflow: auto; }
+@media (max-width: 1080px) {
+  .cj-grid { grid-template-columns: 1fr; }
+}
+
+/* v3.2.0: Win DT Stage Stepper & Standalone Auto Học Skill */
+.wdt-stepper {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 6px; border-radius: var(--radius);
+  background: var(--bg-card); border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.wdt-step-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 7px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--text-dim); font-size: 12.2px; font-weight: 600; cursor: pointer;
+  transition: all 0.12s;
+}
+.wdt-step-pill:hover { color: var(--text); background: var(--bg-elev); }
+.wdt-step-pill.active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+.wdt-step-pill.wdt-step-common { margin-left: auto; }
+.wdt-step-pill.wdt-step-common.active {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.5);
+  color: #bae6fd;
+}
+.step-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #475569; display: inline-block; flex-shrink: 0;
+}
+.step-dot.on { background: #34d399; box-shadow: 0 0 6px rgba(52, 211, 153, 0.6); }
+
+.nav-item-skill { border-color: rgba(167, 139, 250, 0.32); color: #ddd6fe; }
+.nav-item-skill .badge-violet { background: rgba(139, 92, 246, 0.22); color: #c4b5fd; }
+.nav-item-skill:hover { background: rgba(139, 92, 246, 0.14); color: #ede9fe; }
+.nav-item-skill.active { background: rgba(139, 92, 246, 0.24); border-color: #a78bfa; color: #f5f3ff; }
+.skill-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border-radius: var(--radius);
+  background: linear-gradient(90deg, rgba(139, 92, 246, 0.18), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  color: #ede9fe; font-size: 12.2px; line-height: 1.45; flex-shrink: 0;
+}

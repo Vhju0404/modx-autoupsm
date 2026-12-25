@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rand::Rng;
 
 use crate::hub::{CaptchaPayload, EventPayload, HubHandler, TelemetryPayload};
 use crate::loot;
-use crate::model::{now_unix_ms, LootHistoryEntry, LootItem};
+use crate::model::{now_unix_ms, LootItem};
 use crate::store::layout;
 use super::Manager;
 
@@ -51,6 +51,15 @@ fn count_skh_by_sig(items: &[LootItem]) -> HashMap<String, usize> {
 
 impl Manager {
     pub fn validate_hello(&self, account_id: &str, username: &str, pid: u32, sig: &str) -> bool {
+        if super::clan_join::is_cj_session_id(account_id) {
+            return self.validate_cj_hello(account_id, sig);
+        }
+        if super::windt::is_windt_session_id(account_id) {
+            return self.validate_windt_hello(account_id, sig);
+        }
+        if super::skill_tool::is_skill_session_id(account_id) {
+            return self.validate_skill_hello(account_id, sig);
+        }
         if Self::is_ephem_challenge_dummy(account_id) {
             return self.validate_challenge_dummy_hello(account_id, sig);
         }
@@ -84,7 +93,13 @@ impl Manager {
                 return false;
             }
             if let Some(rt) = st.runtimes.get(account_id) {
-                if rt.running && rt.pid > 0 && pid > 0 && rt.pid != pid && !self.shards.is_swarm_pid(pid) {
+                if rt.running
+                    && rt.pid > 0
+                    && pid > 0
+                    && rt.pid != pid
+                    && !self.shards.is_swarm_pid(pid)
+                    && !self.viewers.is_client_pid(account_id, pid)
+                {
                     return false;
                 }
             }
@@ -93,6 +108,18 @@ impl Manager {
     }
 
     pub fn handle_hello(self: &Arc<Self>, account_id: &str, username: &str, pid: u32, _sig: &str) {
+        if super::clan_join::is_cj_session_id(account_id) {
+            self.handle_cj_hello(account_id);
+            return;
+        }
+        if super::windt::is_windt_session_id(account_id) {
+            self.handle_windt_hello(account_id, pid);
+            return;
+        }
+        if super::skill_tool::is_skill_session_id(account_id) {
+            self.handle_skill_hello(account_id, pid);
+            return;
+        }
         if self.handle_challenge_dummy_hello(account_id) {
             return;
         }
@@ -147,10 +174,23 @@ impl Manager {
         self.send_skill_learn_sync_on_hello(&acc);
         self.reset_group_farm_sig(account_id);
         self.tick_group_farm();
+        self.auto_arrange_if_enabled(false);
         self.notify_ui();
     }
 
     pub fn handle_telemetry(self: &Arc<Self>, account_id: &str, t: TelemetryPayload) {
+        if super::clan_join::is_cj_session_id(account_id) {
+            self.handle_cj_telemetry(account_id, &t);
+            return;
+        }
+        if super::windt::is_windt_session_id(account_id) {
+            self.handle_windt_telemetry(account_id, t);
+            return;
+        }
+        if super::skill_tool::is_skill_session_id(account_id) {
+            self.handle_skill_telemetry(account_id, t);
+            return;
+        }
         if self.handle_challenge_dummy_telemetry(account_id, &t) {
             return;
         }
@@ -228,7 +268,13 @@ impl Manager {
             rt.hp_goc = t.hp_goc;
             rt.mp_goc = t.mp_goc;
             rt.sd_goc = t.sd_goc;
-            rt.task_id = t.task_id;
+            rt.stamina = t.stamina;
+            rt.max_stamina = t.max_stamina;
+            if t.magic_tree_level > 0 {
+                rt.magic_tree_level = t.magic_tree_level;
+            }
+            let eff_live_task = if t.task_id > 0 { t.task_id } else { rt.task_id };
+            rt.task_id = eff_live_task;
             rt.task_index = t.task_index;
             rt.task_title = t.task_title;
             rt.milestone_mode = t.milestone_mode;
@@ -286,6 +332,11 @@ impl Manager {
                     }
                 }
             }
+            if t.map_id > 0 || !t.char_name.is_empty() {
+                st.data_sync_soft_reopens.remove(account_id);
+                st.ip_limit_retries.remove(account_id);
+                st.stuck_login_since.remove(account_id);
+            }
 
             if t.loot_ready {
                 let cur_counts = count_skh_by_sig(&norm_loot);
@@ -306,9 +357,17 @@ impl Manager {
                 }
             }
 
-            if t.fsm_state == "DONE" && !acc.done && prof.on_milestone_done != "keep_farming" {
+            let pipeline_done_now = super::group_farm::is_tab1_pipeline_finished(&acc, &prof, eff_live_task);
+            if (t.fsm_state == "DONE" || pipeline_done_now) && prof.on_milestone_done != "keep_farming" {
                 st.desired_running.remove(account_id);
                 st.remove_from_queue_locked(account_id);
+                if let Some(rt) = st.runtimes.get_mut(account_id) {
+                    rt.fsm_state = "DONE".into();
+                    rt.progress_pct = 100;
+                    if pipeline_done_now && eff_live_task >= 17 {
+                        rt.status_text = format!("Đã xong NV #16 (NV#{}) -> chuyển sang Win DT", eff_live_task);
+                    }
+                }
                 mark_done_now = true;
             }
         }
@@ -332,7 +391,18 @@ impl Manager {
             let _ = self.store.update_account_title_info(account_id, &t.title_name, t.title_expiry_ms);
         }
         if mark_done_now {
-            let _ = self.store.mark_account_milestone_done(account_id, "Đạt mốc hoàn thành", t.power, t.task_id);
+            let eff_task = t.task_id.max(acc.reached_task);
+            let eff_pow = t.power.max(acc.reached_power);
+            if !acc.done {
+                let reason = if eff_task >= 17 { format!("Đã xong NV #16 (NV#{}) -> chuyển Win DT", eff_task) } else { "Đạt mốc hoàn thành".into() };
+                let _ = self.store.mark_account_milestone_done(account_id, &reason, eff_pow, eff_task);
+            }
+            if eff_task >= 17 { self.feed_completed_tab1_to_windt(&acc, eff_pow, eff_task); }
+            if prof.on_milestone_done.is_empty() || prof.on_milestone_done == "stop_rotate" {
+                self.schedule_stop_after_done(account_id.to_string());
+            }
+        } else if t.task_id > acc.reached_task || t.power > acc.reached_power + 250_000 {
+            self.store.persist_account_progress_if_higher(account_id, t.power, t.task_id);
         }
         for it in new_skh_drops {
             self.on_new_skh_dropped(&acc, it);
@@ -341,6 +411,19 @@ impl Manager {
     }
 
     pub fn handle_event(self: &Arc<Self>, account_id: &str, e: EventPayload) {
+        if e.kind == "captcha_result" { self.handle_captcha_result_event(account_id, &e.message); return; }
+        if super::clan_join::is_cj_session_id(account_id) {
+            self.handle_cj_event(account_id, &e);
+            return;
+        }
+        if super::windt::is_windt_session_id(account_id) {
+            self.handle_windt_event(account_id, &e);
+            return;
+        }
+        if super::skill_tool::is_skill_session_id(account_id) {
+            self.handle_skill_event(account_id, &e);
+            return;
+        }
         if self.handle_challenge_dummy_event(account_id, &e.kind, &e.message) {
             return;
         }
@@ -374,6 +457,9 @@ impl Manager {
                         rt.status_text = e.message.clone();
                     }
                     let _ = self.store.mark_account_milestone_done(account_id, &e.message, cur_pow, cur_task);
+                    if cur_task >= 17 {
+                        self.feed_completed_tab1_to_windt(&acc, cur_pow, cur_task);
+                    }
                     if prof.on_milestone_done.is_empty() || prof.on_milestone_done == "stop_rotate" {
                         self.schedule_stop_after_done(account_id.to_string());
                     }
@@ -431,7 +517,41 @@ impl Manager {
                 self.add_log("WARN", &acc.username, &e.message);
                 self.notify_ui();
             }
-            "data_sync_reopen" | "create_char_data_sync" => {
+            "create_char_busy" => {
+                let should_log = {
+                    let mut st = self.state.lock().unwrap();
+                    st.stuck_login_since.remove(account_id);
+                    let rt = st.runtimes.entry(account_id.to_string()).or_default();
+                    let changed = rt.status_text != e.message;
+                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                        rt.fsm_state = "LOGIN".into();
+                    }
+                    rt.status_text = e.message.clone();
+                    rt.last_heartbeat = now_unix_ms();
+                    changed
+                };
+                if should_log {
+                    self.add_log("WARN", &acc.username, &e.message);
+                }
+                self.notify_ui();
+            }
+            "create_char_data_sync" => {
+                // Rust swarm handles reconnect internally (`need_reconnect_delay = 18s`);
+                // log actual server text and keep tab alive without double-restarting or circuit-breaking.
+                {
+                    let mut st = self.state.lock().unwrap();
+                    st.stuck_login_since.remove(account_id);
+                    let rt = st.runtimes.entry(account_id.to_string()).or_default();
+                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                        rt.fsm_state = "LOGIN".into();
+                    }
+                    rt.status_text = format!("Đợi đồng bộ NV: {}", e.message.trim());
+                    rt.last_heartbeat = now_unix_ms();
+                }
+                self.add_log("WARN", &acc.username, &format!("Đồng bộ tạo NV: {}", e.message.trim()));
+                self.notify_ui();
+            }
+            "data_sync_reopen" => {
                 let soft_cnt = {
                     let mut st = self.state.lock().unwrap();
                     let c = st.data_sync_soft_reopens.entry(account_id.to_string()).or_insert(0);
@@ -441,12 +561,13 @@ impl Manager {
                 if soft_cnt >= 2 {
                     self.trigger_server_maintenance_probe_async();
                 }
+                self.add_log("WARN", &acc.username, &format!("Đồng bộ dữ liệu (#{}): {}", soft_cnt, e.message.trim()));
                 let base = if soft_cnt <= 1 { 18_000 } else { 32_000 };
                 let jitter = rand::thread_rng().gen_range(0..2500u64);
                 let mgr = self.clone();
                 let aid = account_id.to_string();
                 tokio::spawn(async move {
-                    mgr.restart_single_with_cooldown(aid, Duration::from_millis(base + jitter), "Đợi đồng bộ dữ liệu...", soft_cnt > 3).await;
+                    mgr.restart_single_with_cooldown(aid, Duration::from_millis(base + jitter), "Đợi đồng bộ dữ liệu...", soft_cnt > 5).await;
                 });
             }
             "server_unreachable" => {
@@ -532,7 +653,11 @@ impl Manager {
                 let mut st = self.state.lock().unwrap();
                 if let Some(rt) = st.runtimes.get_mut(account_id) {
                     rt.last_heartbeat = now_unix_ms();
-                    if rt.fsm_state == "LOGIN" && !e.message.is_empty() {
+                    // Receiving login_heartbeat proves Hub IPC is alive: keep connected=true so 45s startup
+                    // watchdog NEVER false-kills active reconnects/cooldowns (150s stuck-login handles real hangs).
+                    rt.connected = true;
+                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") && !e.message.is_empty() {
+                        rt.fsm_state = "LOGIN".into();
                         rt.status_text = e.message;
                     }
                 }
@@ -544,33 +669,7 @@ impl Manager {
                 self.add_log("WARN", &acc.username, &e.message);
             }
             "server_maintenance" => {
-                let imminent = e.message.to_ascii_lowercase().starts_with("imminent|");
-                let already_maint = {
-                    let mut m = self.maint.lock().unwrap();
-                    let was = m.dynamic_active;
-                    let woke_recently = m.last_wake_at.map(|t| t.elapsed() < Duration::from_secs(300)).unwrap_or(false);
-                    let wait = if imminent {
-                        Duration::from_secs(120)
-                    } else if woke_recently {
-                        Duration::from_secs(180)
-                    } else {
-                        Duration::from_secs(60)
-                    };
-                    m.dynamic_active = true;
-                    m.in_maintenance = true;
-                    m.reason = format!("Server bảo trì: {}", e.message);
-                    m.dynamic_until = Some(Instant::now() + wait);
-                    m.last_probe_at = None;
-                    was
-                };
-                self.add_log("WARN", &acc.username, &format!("Server bảo trì: {}", e.message));
-                if !already_maint {
-                    let mgr = self.clone();
-                    tokio::spawn(async move {
-                        mgr.stop_all_tabs_internal("Tạm dừng chờ Server bảo trì...", true).await;
-                    });
-                }
-                self.notify_ui();
+                self.handle_server_maintenance_event(&acc.username, &acc.server_id, &e.message);
             }
             "fatal_error" => {
                 {
@@ -602,6 +701,11 @@ impl Manager {
             "user_registered" => {
                 self.handle_user_registered_event(account_id, &e.message);
             }
+            "relay_ready" => {
+                if let Ok(port) = e.message.trim().parse::<u16>() {
+                    self.open_live_relay_viewer(account_id, port);
+                }
+            }
             _ => {
                 if self.handle_challenge_event(account_id, &e.kind, &e.message) {
                     return;
@@ -616,28 +720,31 @@ impl Manager {
         }
     }
 
-    pub fn handle_disconnect(&self, account_id: &str) {
+    pub fn handle_disconnect(self: &Arc<Self>, account_id: &str) {
+        self.clear_captcha_feedback(account_id);
+        if super::clan_join::is_cj_session_id(account_id) { self.handle_cj_exit(account_id, ""); return; }
+        if super::windt::is_windt_session_id(account_id) { self.handle_windt_disconnect(account_id); return; }
+        if super::skill_tool::is_skill_session_id(account_id) { self.handle_skill_disconnect(account_id); return; }
         if self.store.get_account_by_id(account_id).is_none() {
-            let mut st = self.state.lock().unwrap();
-            st.runtimes.remove(account_id);
-            st.desired_running.remove(account_id);
-            st.fatal_errors.remove(account_id);
-            st.known_loot_counts.remove(account_id);
-            drop(st);
+            {
+                let mut st = self.state.lock().unwrap();
+                st.runtimes.remove(account_id);
+                st.desired_running.remove(account_id);
+                st.fatal_errors.remove(account_id);
+                st.known_loot_counts.remove(account_id);
+            }
             self.on_clan_client_disconnect(account_id);
             self.on_challenge_client_disconnect(account_id);
             self.notify_ui();
             return;
         }
-        let alive = self.shards.is_account_active(account_id);
+        let alive = self.shards.is_account_active(account_id) || self.viewers.is_open(account_id);
         {
             let mut st = self.state.lock().unwrap();
             if let Some(rt) = st.runtimes.get_mut(account_id) {
                 rt.connected = false;
                 if !alive {
-                    rt.running = false;
-                    rt.pid = 0;
-                    rt.launch_seq = 0;
+                    rt.running = false; rt.pid = 0; rt.launch_seq = 0;
                     if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
                         rt.fsm_state = "IDLE".into();
                         rt.status_text = "Đã ngắt kết nối".into();
@@ -650,23 +757,23 @@ impl Manager {
         self.notify_ui();
     }
 
-    pub fn handle_swarm_account_exit(&self, account_id: &str, reason: &str) {
+    pub fn handle_swarm_account_exit(self: &Arc<Self>, account_id: &str, reason: &str) {
+        if super::clan_join::is_cj_session_id(account_id) { self.handle_cj_exit(account_id, reason); return; }
+        if super::windt::is_windt_session_id(account_id) { self.handle_windt_exit(account_id, reason); return; }
+        if super::skill_tool::is_skill_session_id(account_id) { self.handle_skill_exit(account_id, reason); return; }
+        let closed_v = self.viewers.close_viewer(account_id);
         self.hub.disconnect(account_id);
-        let is_fatal_proxy = reason.to_ascii_lowercase().contains("proxy error");
-        let is_fatal_auth = reason.contains("FatalAuth");
+        let fatal = reason.to_ascii_lowercase().contains("proxy error") || reason.contains("FatalAuth");
         {
             let mut st = self.state.lock().unwrap();
-            if is_fatal_proxy || is_fatal_auth {
+            if fatal {
                 st.desired_running.remove(account_id);
                 st.remove_from_queue_locked(account_id);
                 st.fatal_errors.insert(account_id.to_string(), reason.to_string());
             }
             if let Some(rt) = st.runtimes.get_mut(account_id) {
-                rt.running = false;
-                rt.connected = false;
-                rt.pid = 0;
-                rt.launch_seq = 0;
-                if is_fatal_proxy || is_fatal_auth {
+                rt.running = false; rt.connected = false; rt.pid = 0; rt.launch_seq = 0;
+                if fatal {
                     rt.fsm_state = "ERROR".into();
                     rt.status_text = reason.to_string();
                     rt.last_error = reason.to_string();
@@ -676,62 +783,9 @@ impl Manager {
                 }
             }
         }
+        if closed_v { self.auto_arrange_if_enabled(true); }
         self.on_clan_client_disconnect(account_id);
         self.on_challenge_client_disconnect(account_id);
         self.notify_ui();
-    }
-
-    fn on_new_skh_dropped(&self, acc: &crate::model::Account, item: LootItem) {
-        let sv_name = self.store.get_server_by_id(&acc.server_id).map(|s| s.name).unwrap_or_else(|| acc.server_id.clone());
-        let entry = LootHistoryEntry {
-            id: format!("lh_{}_{}", acc.id, now_unix_ms()),
-            account_id: acc.id.clone(),
-            username: acc.username.clone(),
-            server_name: sv_name.clone(),
-            item: item.clone(),
-            found_at: now_unix_ms(),
-        };
-        let _ = self.store.append_loot_history(entry);
-        self.add_log("LOOT", &acc.username, &format!("Rớt SKH: {} [{} · {}]", item.name, item.set_name, item.slot));
-        self.send_telegram_if_enabled(
-            |c| c.notify_on_skh,
-            "",
-            Duration::ZERO,
-            &format!(
-                "<b>{}</b>\n🔥 RỚT SKH: <b>{}</b> ({} · {})\nAcc: <code>{}</code> ({})",
-                layout::notify_header_text(),
-                item.name,
-                item.set_name,
-                item.slot,
-                acc.username,
-                sv_name
-            ),
-        );
-    }
-
-    fn schedule_stop_after_done(self: &Arc<Self>, account_id: String) {
-        let mgr = self.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1800)).await;
-            mgr.stop_one_internal(&account_id, "Đã hoàn thành mốc", false).await;
-        });
-    }
-
-    pub fn send_telegram_if_enabled<F>(&self, pred: F, dedup_key: &str, cooldown: Duration, html: &str)
-    where
-        F: FnOnce(&crate::model::AppSettings) -> bool,
-    {
-        let cfg = self.store.get_settings();
-        if !cfg.telegram_enabled || !pred(&cfg) || cfg.telegram_bot_token.trim().is_empty() || cfg.telegram_chat_id.trim().is_empty() {
-            return;
-        }
-        let tg = self.telegram.clone();
-        let tok = cfg.telegram_bot_token;
-        let cid = cfg.telegram_chat_id;
-        let dk = dedup_key.to_string();
-        let msg = html.to_string();
-        tokio::task::spawn_blocking(move || {
-            let _ = tg.send(&tok, &cid, &dk, cooldown, &msg);
-        });
     }
 }

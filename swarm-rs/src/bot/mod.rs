@@ -1,28 +1,39 @@
+pub mod achievement;
 pub mod buff_flag;
 pub mod challenge;
 pub mod charm;
 pub mod clan;
 pub mod clan_bean;
 pub mod clan_create;
+pub mod clan_join;
 pub mod combat;
 pub mod combat_helper;
 pub mod daily;
 pub mod daily_db;
+pub mod dhvt;
+pub mod dhvt_combat;
+pub mod dhvt_rules;
 pub mod fsm;
+pub mod fsm_helper;
 pub mod group_drop;
 pub mod loot_pick;
+pub mod magic_tree;
 pub mod potential;
 pub mod profile;
 pub mod quest;
 pub mod quest_boss;
 pub mod quest_catalog;
 pub mod shop_gear;
+pub mod shop_gear_cache;
 pub mod skill3;
 pub mod skill_learn;
+pub mod skill_learn_standalone;
 pub mod store_sell;
 pub mod survival;
 pub mod tuner;
 pub mod watchdog;
+#[cfg(test)]
+mod dhvt_tests;
 #[cfg(test)]
 mod flying_loot_tests;
 #[cfg(test)]
@@ -35,3 +46,5 @@ mod loot_combat_invariants_tests;
 mod skill3_tests;
 #[cfg(test)]
 mod skill_learn_tests;
+#[cfg(test)]
+mod v320_tests;

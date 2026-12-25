@@ -47,11 +47,12 @@ window.MX.SkillCatalog = (function () {
     },
   ];
 
-  function renderPicker(selectedIds) {
+  function renderPicker(selectedIds, boxId) {
     const esc = window.MX.esc || ((s) => String(s));
     const sel = new Set(Array.isArray(selectedIds) && selectedIds.length ? selectedIds : [0, 2, 4, 17]);
+    const cid = boxId || 'p-skill-combo-box';
     return `
-      <div class="skill-combo-box" id="p-skill-combo-box">
+      <div class="skill-combo-box" id="${esc(cid)}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
           <span class="small-sub">🥋 <b>Bảng Combo 27 Skill 3 Hành Tinh</b> (Vàng = Đánh · Xanh = Hỗ trợ/Buff)</span>
           <button type="button" class="btn btn-secondary btn-xs btn-sk-clear">✕ Xóa chọn</button>

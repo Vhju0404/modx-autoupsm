@@ -37,6 +37,7 @@ pub struct Navigator {
     pub was_cancelled: bool,
     pub last_active_tick_ms: i64,
     pub penalties: HashMap<(u16, u16), i64>,
+    pub reset: crate::world::xmap_reset::XmapResetState,
 }
 
 impl Navigator {
@@ -94,6 +95,7 @@ impl Navigator {
     }
 
     pub fn on_map_loaded(&mut self, map_id: u16, now_ms: i64) {
+        self.reset.on_map_loaded();
         self.last_change_req_ms = 0;
         self.step_stalls = 0;
         self.portal_probe_mode = 0;
@@ -155,7 +157,7 @@ impl Navigator {
             self.same_map_travel_id = Some(st.map_id);
             self.same_map_travel_since_ms = now_ms;
         }
-        if st.is_loading_map || st.is_die || now_ms - st.map_entered_ms < 550 {
+        if st.is_loading_map || st.is_die || now_ms - st.map_entered_ms < crate::world::nav_fast::map_load_settle_ms(st, now_ms) {
             return out;
         }
         if st.last_reset_point_ms > 0 && now_ms - st.last_reset_point_ms < 350 {
@@ -371,7 +373,7 @@ impl Navigator {
             self.last_move_ms = now_ms;
             let near_portal = (st.cx - tx).abs() <= 140 && (st.cy - ty).abs() <= 140;
             let hop_cap = if st.reset_point_count >= 2 || near_portal { 48 } else { 96 };
-            let moved_done = teleport_to_capped(st, tx, ty, false, hop_cap, out);
+            let moved_done = crate::world::nav_fast::fast_nav_move_to(st, tx, ty, false, hop_cap, now_ms, out);
             if !moved_done {
                 return;
             }
