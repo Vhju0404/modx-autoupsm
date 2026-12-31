@@ -160,6 +160,17 @@ pub struct FarmProfile {
     pub stage2_target_hp: i32,
     pub stage2_target_ki: i32,
     pub stage2_target_sd: i32,
+
+    // Win DT Stage 4 (NV #21 Trung Úy Trắng · Doanh Trại -> NV #22)
+    pub stage4_up25_map_id: i32,
+    pub stage4_up25_zone_id: i32,
+    pub stage4_up25_hp: i32,
+    pub stage4_up25_ki: i32,
+    pub stage4_up25_sd: i32,
+    pub stage4_zone27: i32,
+    pub stage4_min_party: i32,
+    pub stage4_wait_party_sec: i32,
+    pub stage4_allow_gems: bool,
 }
 
 impl Default for FarmProfile {
@@ -281,11 +292,24 @@ impl Default for FarmProfile {
             stage2_target_hp: 20_000,
             stage2_target_ki: 2_000,
             stage2_target_sd: 500,
+            stage4_up25_map_id: -1,
+            stage4_up25_zone_id: -1,
+            stage4_up25_hp: 0,
+            stage4_up25_ki: 0,
+            stage4_up25_sd: 0,
+            stage4_zone27: -1,
+            stage4_min_party: 2,
+            stage4_wait_party_sec: 25,
+            stage4_allow_gems: false,
         }
     }
 }
 
 impl FarmProfile {
+    pub fn is_windt_stage4_up25_phase(&self, task_id: i32, task_index: i32, power: i64) -> bool {
+        self.is_windt_pipeline() && task_id == 21 && task_index == 0 && power < 25_000_000
+    }
+
     pub fn is_tdlt_mode(&self) -> bool {
         self.farm_mode == "sp_tdlt" || self.farm_mode == "private_ticket"
     }
@@ -297,6 +321,9 @@ impl FarmProfile {
     }
     pub fn is_windt_dhvt_enabled(&self) -> bool {
         self.is_windt_pipeline() && self.effective_target_task_id() >= 21
+    }
+    pub fn is_windt_stage4_enabled(&self) -> bool {
+        self.is_windt_pipeline() && self.effective_target_task_id() >= 22
     }
     pub fn is_dhvt_feeder(&self) -> bool {
         self.dhvt_role.trim().eq_ignore_ascii_case("feeder")
@@ -378,6 +405,13 @@ pub fn is_clan_quest_reached(cur_task: i32, need_task: i32, sub_low: &str, main_
         return false;
     }
     sf.contains("vao1bang") || sf.contains("gianhapbang") || sf.contains("banghoi") || mf.contains("banghoi")
+}
+
+/// TeaMobi NRO v250 ground truth (verified live on Super 3):
+/// NV #21.0 = 25M SM, NV #21.1 = Diệt Trung Úy Trắng, NV #21.2 = Báo cáo Sư Phụ,
+/// NV #21.3 = "Đạt 30 Tr sức mạnh" -> Trung Úy Trắng & Báo cáo ALREADY COMPLETE!
+pub fn is_stage4_trung_uy_done(cur_task: i32, cur_task_index: i32) -> bool {
+    cur_task >= 22 || (cur_task == 21 && cur_task_index >= 3)
 }
 
 pub fn is_milestone_task_reached(cur_task: i32, need_task: i32, sub_low: &str, main_low: &str) -> bool {

@@ -110,7 +110,7 @@ window.MX.SkillTab = (function () {
                   <th>SM · Tiềm năng</th>
                   <th>Skill đang chờ / hẹn giờ</th>
                   <th>Trạng thái</th>
-                  <th style="width:96px;">Thao tác</th>
+                  <th style="width:110px;">Thao tác</th>
                 </tr>
               </thead>
               <tbody id="skl-tbody"></tbody>
@@ -178,9 +178,13 @@ window.MX.SkillTab = (function () {
         if (act === 'hl') await window.MX.api.StartSkillHeadless([id]);
         else if (act === 'vis') await window.MX.api.StartSkillVisible([id]);
         else if (act === 'stop') await window.MX.api.StopSkillAccounts([id]);
-        else if (act === 'peek') {
-          await window.MX.api.PeekSkillAccount(id);
-          window.MX.toast('👁 Đang mở Soi Tab Học Skill!', 'ok');
+        else if (act === 'focus') await window.MX.api.FocusWindow(id);
+        else if (act === 'show_0ms' || act === 'peek') {
+          await window.MX.api.SwitchAccountMode([id], true);
+          window.MX.toast('👁 Mở cửa sổ 30 FPS Học Skill (0ms ngắt mạng — đóng X tự ẩn lại)!', 'ok');
+        } else if (act === 'hide_0ms') {
+          await window.MX.api.SwitchAccountMode([id], false);
+          window.MX.toast('👻 Chuyển chạy ẩn Học Skill (0ms ngắt mạng, giữ nguyên phiên)!', 'ok');
         }
       } catch (err) { window.MX.toast(String(err), 'err'); }
     });
@@ -406,7 +410,7 @@ window.MX.SkillTab = (function () {
         <tr class="${chk ? 'selected' : ''}">
           <td><input type="checkbox" class="skl-chk" data-id="${esc(a.id)}" ${chk ? 'checked' : ''} /></td>
           <td class="text-dim">${idx + 1}</td>
-          <td><div><b>${esc(userDisp)}</b></div><span class="small-sub">${esc(charDisp)}</span></td>
+          <td><div><b>${esc(userDisp)}</b>${a.is_guest_user ? ` <span class="badge b-sky" style="font-size:9.5px;padding:1px 4px;">User</span>` : ''}</div><span class="small-sub">${esc(charDisp)}</span></td>
           <td><div>${esc(r.server_name || a.server_id)}</div><span class="small-sub">${esc(rt.planet || a.last_planet || '—')}</span></td>
           <td><b class="text-sky">⚡ ${fmt(pow)}</b><div class="small-sub">TN: ${fmt(tn)}</div></td>
           <td>${waitCell}</td>
@@ -415,7 +419,10 @@ window.MX.SkillTab = (function () {
             <div class="act-btns">
               ${rt.running
                 ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng">⏹</button>
-                   <button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="👁 Soi Tab">👁</button>`
+                   ${rt.headless
+                     ? `<button class="btn btn-xs btn-sky" data-act="show_0ms" data-id="${esc(a.id)}" title="👁 Mở cửa sổ 30 FPS (0ms ngắt mạng)">👁</button>`
+                     : `<button class="btn btn-xs btn-sky" data-act="focus" data-id="${esc(a.id)}" title="Đưa cửa sổ lên trên">👁</button>
+                        <button class="btn btn-xs btn-secondary" data-act="hide_0ms" data-id="${esc(a.id)}" title="👻 Ẩn về Rust Master (0ms ngắt mạng)">👻</button>`}`
                 : `<button class="btn btn-xs btn-sky" data-act="hl" data-id="${esc(a.id)}" title="Chạy ẩn">👻</button>
                    <button class="btn btn-xs btn-success" data-act="vis" data-id="${esc(a.id)}" title="Chạy hiện">▶</button>`}
             </div>

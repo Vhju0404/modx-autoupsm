@@ -10,8 +10,10 @@ pub const SW_SHOW: i32 = 5;
 pub const SW_RESTORE: i32 = 9;
 const SWP_NOSIZE: u32 = 0x0001;
 const SWP_NOMOVE: u32 = 0x0002;
+const SWP_NOZORDER: u32 = 0x0004;
 const SWP_NOACTIVATE: u32 = 0x0010;
 const SWP_SHOWWINDOW: u32 = 0x0040;
+const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const HWND_TOPMOST: isize = -1;
 const HWND_NOTOPMOST: isize = -2;
 const SPI_GETWORKAREA: u32 = 0x0030;
@@ -202,15 +204,21 @@ pub fn set_window_title(hwnd: usize, title: &str) {
     if hwnd == 0 { return; }
     #[cfg(windows)]
     unsafe {
+        let h = hwnd as isize;
+        if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { return; }
         let w = to_wide_null(title);
-        SetWindowTextW(hwnd as isize, w.as_ptr());
+        SetWindowTextW(h, w.as_ptr());
     }
 }
 
 pub fn hide_window(hwnd: usize) {
     if hwnd == 0 { return; }
     #[cfg(windows)]
-    unsafe { ShowWindow(hwnd as isize, SW_HIDE); }
+    unsafe {
+        let h = hwnd as isize;
+        if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { return; }
+        ShowWindow(h, SW_HIDE);
+    }
 }
 
 pub fn raise_window_no_activate(hwnd: usize) {
@@ -218,6 +226,7 @@ pub fn raise_window_no_activate(hwnd: usize) {
     #[cfg(windows)]
     unsafe {
         let h = hwnd as isize;
+        if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { return; }
         if IsIconic(h) != 0 {
             ShowWindow(h, SW_RESTORE);
         } else if IsWindowVisible(h) == 0 {
@@ -238,6 +247,7 @@ pub fn focus_window(hwnd: usize) {
     #[cfg(windows)]
     unsafe {
         let h = hwnd as isize;
+        if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { return; }
         if IsIconic(h) != 0 {
             ShowWindow(h, SW_RESTORE);
         } else {
@@ -257,17 +267,55 @@ pub fn focus_window(hwnd: usize) {
     }
 }
 
+/// Compute exact outer window dimensions (including border + titlebar) for a requested
+/// client area `(client_w, client_h)`, matching `client-rs/src/win32_host.rs` 1-to-1.
+pub fn compute_outer_window_size(client_w: i32, client_h: i32) -> (i32, i32) {
+    let cw = client_w.clamp(160, 2560);
+    let ch = client_h.clamp(120, 1440);
+    #[cfg(windows)]
+    unsafe {
+        let mut adj = RECT { left: 0, top: 0, right: cw, bottom: ch };
+        if AdjustWindowRect(&mut adj, WS_OVERLAPPEDWINDOW, 0) != 0 {
+            let ow = (adj.right - adj.left).max(cw);
+            let oh = (adj.bottom - adj.top).max(ch);
+            return (ow, oh);
+        }
+    }
+    (cw + 16, ch + 39)
+}
+
+/// Pure deterministic row-major grid layout with uniform outer cell size `(cell_w, cell_h)`.
+/// Guarantees 0px overlap for every window fitting inside `work_area`.
+pub fn compute_grid_rects(work_area: RECT, count: usize, cell_w: i32, cell_h: i32) -> Vec<(i32, i32, i32, i32)> {
+    let area_w = (work_area.right - work_area.left).max(160);
+    let area_h = (work_area.bottom - work_area.top).max(120);
+    let cw = cell_w.clamp(160, area_w);
+    let ch = cell_h.clamp(120, area_h);
+    let mut out = Vec::with_capacity(count);
+    let mut x = work_area.left;
+    let mut y = work_area.top;
+    for _ in 0..count {
+        if x > work_area.left && x + cw > work_area.right {
+            x = work_area.left;
+            y += ch;
+        }
+        if y > work_area.top && y + ch > work_area.bottom {
+            y = work_area.top;
+        }
+        out.push((x, y, cw, ch));
+        x += cw;
+    }
+    out
+}
+
 pub fn resize_window_hwnd(hwnd: usize, width: i32, height: i32) {
     if hwnd == 0 { return; }
     #[cfg(windows)]
     unsafe {
         let h = hwnd as isize;
-        let mut cur = RECT::default();
-        if GetWindowRect(h, &mut cur) != 0 {
-            let mut adj = RECT { left: 0, top: 0, right: width.clamp(160, 2560), bottom: height.clamp(120, 1440) };
-            AdjustWindowRect(&mut adj, 0x00CF_0000 /* WS_OVERLAPPEDWINDOW */, 0);
-            MoveWindow(h, cur.left, cur.top, adj.right - adj.left, adj.bottom - adj.top, 1);
-        }
+        if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { return; }
+        let (ow, oh) = compute_outer_window_size(width, height);
+        SetWindowPos(h, 0, 0, 0, ow, oh, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 
@@ -329,55 +377,41 @@ pub fn arrange_grid_with_options(hwnds: &[usize], target_w: i32, target_h: i32, 
     unsafe {
         let mut wa = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-        let area_w = (wa.right - wa.left).max(400);
-        let area_h = (wa.bottom - wa.top).max(300);
-        let def_w = target_w.clamp(160, area_w);
-        let def_h = target_h.clamp(120, area_h);
+        let (cell_w, cell_h) = compute_outer_window_size(target_w, target_h);
 
-        let mut x = wa.left;
-        let mut y = wa.top;
-        let mut row_max_h = 0i32;
-
+        let mut eligible: Vec<isize> = Vec::with_capacity(hwnds.len());
         for &h_raw in hwnds {
             if h_raw == 0 { continue; }
             let h = h_raw as isize;
-            if IsWindow(h) == 0 { continue; }
+            if IsWindow(h) == 0 || IsHungAppWindow(h) != 0 { continue; }
+            if !bring_to_front && (IsWindowVisible(h) == 0 || IsIconic(h) != 0) {
+                continue;
+            }
+            eligible.push(h);
+        }
+        if eligible.is_empty() {
+            return;
+        }
+        let rects = compute_grid_rects(wa, eligible.len(), cell_w, cell_h);
+        for (h, (x, y, w, ht)) in eligible.into_iter().zip(rects.into_iter()) {
             if bring_to_front {
                 if IsIconic(h) != 0 {
                     ShowWindow(h, SW_RESTORE);
                 } else if IsWindowVisible(h) == 0 {
                     ShowWindow(h, SW_SHOWNOACTIVATE);
                 }
-            } else if IsWindowVisible(h) == 0 || IsIconic(h) != 0 {
-                continue;
-            }
-            let mut rc = RECT::default();
-            let (w, ht) = if GetWindowRect(h, &mut rc) != 0 {
-                let rw = rc.right - rc.left;
-                let rh = rc.bottom - rc.top;
-                if rw > 100 && rh > 80 && rw <= area_w && rh <= area_h {
-                    (rw, rh)
-                } else {
-                    (def_w, def_h)
-                }
+                SetWindowPos(h, HWND_TOPMOST, x, y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                SetWindowPos(
+                    h,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
             } else {
-                (def_w, def_h)
-            };
-            if x > wa.left && x + w > wa.right {
-                x = wa.left;
-                y += row_max_h;
-                row_max_h = 0;
-            }
-            if y + ht > wa.bottom {
-                y = wa.top;
-            }
-            MoveWindow(h, x, y, w, ht, 1);
-            if bring_to_front {
-                raise_window_no_activate(h_raw);
-            }
-            x += w;
-            if ht > row_max_h {
-                row_max_h = ht;
+                SetWindowPos(h, 0, x, y, w, ht, SWP_NOZORDER | SWP_NOACTIVATE);
             }
         }
     }

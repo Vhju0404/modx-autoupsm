@@ -180,6 +180,7 @@ struct TelemetryBody {
     loot_ready: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     loot: Vec<LootDto>,
+    train_stats: crate::bot::stats::TrainStatsWire,
 }
 
 pub struct HubBridge {
@@ -517,6 +518,11 @@ pub fn build_telemetry_json(
             active_proxy: proxy_label.to_string(),
             loot_ready: in_game,
             loot,
+            train_stats: if in_game {
+                fsm.stats.snapshot(now_ms, &st.analytics)
+            } else {
+                Default::default()
+            },
         };
         let wrap = TelemetryWrap {
             msg_type: "telemetry",

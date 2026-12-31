@@ -141,11 +141,11 @@ pub fn active_tournament_for_hour(types: &[u8], hour: u8) -> Option<usize> {
 }
 
 pub fn is_account_at_nv20_dhvt(acc: &Account, rt: Option<&AccountRuntime>) -> bool {
-    let (tid, tidx) = match rt {
-        Some(r) if r.task_id > 0 => (r.task_id, r.task_index),
-        _ => (acc.reached_task, acc.reached_task_index),
+    let (tid, tidx, pow) = match rt {
+        Some(r) if r.task_id > 0 => (r.task_id, r.task_index, r.power.max(acc.reached_power)),
+        _ => (acc.reached_task, acc.reached_task_index, acc.reached_power),
     };
-    tid == 20 && tidx == 1
+    tid == 20 && (tidx == 1 || (tidx == 0 && pow >= 15_000_000))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -402,6 +402,101 @@ struct DhvtEventWire {
 }
 
 impl Manager {
+    /// Pre-launch ĐHVT sleep/wake gate (1-to-1 with `auto-dhvt/manager_schedule.go::ArmAccountOrStart`).
+    /// Returns `(slept_now, dhvt_managed)`:
+    /// - When `dhvt_wait_mode == "sleep"` and the account is on a ĐHVT stage, arms it in `dhvt_scheduled`
+    ///   (never setting `manual_override`). If it is already known to be at `NV #20.1` and outside the
+    ///   tournament registration window, puts it directly into `SLEEP` (OFF, 0 RAM, 0 time-on) and skips login!
+    pub fn precheck_windt_dhvt_sleep(
+        &self,
+        wcfg: &WinDtConfig,
+        acc: &Account,
+        visible: bool,
+    ) -> (bool, bool) {
+        if wcfg.dhvt_wait_mode != "sleep" || !wcfg.is_dhvt_stage_for_account(Some(acc)) {
+            return (false, false);
+        }
+        let now_secs = now_unix_ms() / 1000;
+        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+        live.dhvt_scheduled.insert(acc.id.clone(), visible);
+        live.manual_override.remove(&acc.id);
+        let rt_snap = live.runtimes.get(&acc.id).cloned();
+        if !is_account_at_nv20_dhvt(acc, rt_snap.as_ref()) {
+            return (false, true);
+        }
+        let live_reg = rt_snap.as_ref().map(|r| r.dhvt_registered_slot.as_str()).unwrap_or("");
+        let in_ring = rt_snap.as_ref().map(|r| r.dhvt_in_ring || r.map_id == 51).unwrap_or(false);
+        let is_running = rt_snap.as_ref().map(|r| r.running).unwrap_or(false);
+        let dec = evaluate_windt_dhvt_slot(wcfg, acc, live_reg, in_ring, is_running, now_secs);
+        if dec.should_be_online {
+            return (false, true);
+        }
+        let rt = live.runtimes.entry(acc.id.clone()).or_default();
+        rt.account_id = acc.id.clone();
+        if rt.char_name.is_empty() { rt.char_name = acc.last_char_name.clone(); }
+        if rt.planet.is_empty() { rt.planet = acc.last_planet.clone(); }
+        if rt.power == 0 { rt.power = acc.reached_power; }
+        if rt.task_id == 0 { rt.task_id = acc.reached_task; rt.task_index = acc.reached_task_index; }
+        rt.running = false;
+        rt.connected = false;
+        rt.headless = !visible;
+        rt.sleeping = true;
+        rt.next_wake_at = dec.next_wake_at_ms;
+        rt.next_wake_slot = dec.next_wake_label.clone();
+        rt.fsm_state = "SLEEP".into();
+        rt.status_text = dec.reason.clone();
+        drop(live);
+        self.add_log("INFO", &acc.username, &format!("[Win DT ĐHVT] Hẹn giờ ngủ OFF · {}", dec.reason));
+        (true, true)
+    }
+
+    /// Stops active game sessions for ĐHVT sleep while PRESERVING `dhvt_scheduled` so they auto-wake on time.
+    pub async fn stop_windt_accounts_for_sleep(
+        self: &Arc<Self>,
+        items: Vec<(String, DhvtSlotDecision)>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let stop_ids: Vec<String> = items.iter().map(|(id, _)| id.clone()).collect();
+        let saved_sched: Vec<(String, bool)> = {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut out = Vec::with_capacity(items.len());
+            for (id, _) in &items {
+                let vis = live
+                    .dhvt_scheduled
+                    .get(id)
+                    .copied()
+                    .or_else(|| live.runtimes.get(id).map(|r| !r.headless))
+                    .unwrap_or(false);
+                if live.dhvt_scheduled.contains_key(id) || !live.auto_running {
+                    out.push((id.clone(), vis));
+                }
+                live.sleep_grace_until.remove(id);
+            }
+            out
+        };
+        self.stop_windt_accounts(&stop_ids).await;
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, vis) in saved_sched {
+                live.dhvt_scheduled.insert(id, vis);
+            }
+            for (id, dec) in items {
+                let rt = live.runtimes.entry(id.clone()).or_default();
+                rt.account_id = id;
+                rt.running = false;
+                rt.connected = false;
+                rt.sleeping = true;
+                rt.next_wake_at = dec.next_wake_at_ms;
+                rt.next_wake_slot = dec.next_wake_label;
+                rt.fsm_state = "SLEEP".into();
+                rt.status_text = dec.reason;
+            }
+        }
+        self.notify_ui();
+    }
+
     pub fn set_windt_account_dhvt_role(&self, id: &str, role: &str) -> Result<String, String> {
         let clean = normalize_dhvt_role(role);
         let updated = self.store.mutate_windt_accounts(|list| {
@@ -484,6 +579,8 @@ impl Manager {
         });
 
         let wcfg = self.store.get_windt_config();
+        let acc_opt = self.store.get_windt_account_by_id(account_id);
+        let acc_is_dhvt = wcfg.is_dhvt_stage_for_account(acc_opt.as_ref());
         let terminal = matches!(
             ev.kind.as_str(),
             "round_loss" | "champion" | "register_failed" | "slot_closed"
@@ -504,7 +601,7 @@ impl Manager {
                 rt.status_text = msg;
             }
             if terminal
-                && wcfg.is_dhvt_stage()
+                && acc_is_dhvt
                 && wcfg.dhvt_wait_mode == "sleep"
                 && !live.manual_override.contains(account_id)
             {
@@ -595,5 +692,39 @@ mod tests {
         assert_eq!(prof.dhvt_role, "feeder");
         assert_eq!(prof.dhvt_registered_slot, "2026-12-24@12#4");
         assert_eq!(prof.dhvt_tournament_types, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn external_override_dhvt_sleep_blocks_login_at_1807_and_wakes_at_2158() {
+        // Exact live user scenario: global target_stage = "nv20_15m" (Station 2),
+        // account promoted to Station 3 (`windt_stage_override = "nv20_dhvt"`),
+        // tournament [4] (Ngoại hạng: 12/17/22/23h), dhvt_wait_mode = "sleep", wake_before = 2m.
+        let mut cfg = WinDtConfig::default();
+        cfg.target_stage = "nv20_15m".into();
+        cfg.dhvt_tournament_types = vec![4];
+        cfg.dhvt_wait_mode = "sleep".into();
+        cfg.dhvt_wake_before_min = 2;
+
+        let mut acc = Account::default();
+        acc.id = "wdt_st3_01".into();
+        acc.windt_stage_override = "nv20_dhvt".into();
+        acc.reached_task = 20;
+        acc.reached_task_index = 1;
+        acc.reached_power = 15_000_000;
+
+        assert!(!cfg.is_dhvt_stage(), "global target_stage is still nv20_15m");
+        assert!(cfg.is_dhvt_stage_for_account(Some(&acc)), "per-account stage MUST be ĐHVT");
+        assert!(is_account_at_nv20_dhvt(&acc, None));
+
+        // 18:07 VN -> MUST sleep OFF until 21:58 (Ngoại hạng 22h)
+        let t_1807 = unix_for_vn(2026, 12, 28, 18, 7);
+        let d_off = evaluate_windt_dhvt_slot(&cfg, &acc, "", false, false, t_1807);
+        assert!(!d_off.should_be_online, "must NOT stand online waiting 4 hours at Map 52");
+        assert!(d_off.next_wake_label.contains("22h") && d_off.next_wake_label.contains("21:58"), "got {}", d_off.next_wake_label);
+
+        // 21:58 VN -> MUST wake ONLINE automatically!
+        let t_2158 = unix_for_vn(2026, 12, 28, 21, 58);
+        let d_wake = evaluate_windt_dhvt_slot(&cfg, &acc, "", false, false, t_2158);
+        assert!(d_wake.should_be_online, "must auto-wake 2 minutes before 22:00");
     }
 }

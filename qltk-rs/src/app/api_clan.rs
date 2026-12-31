@@ -501,19 +501,21 @@ impl App {
         let mut skipped = 0usize;
         let mut clan_ids = Vec::new();
 
+        let servers = self.store.get_servers();
         for line in req.raw_text.replace("\r\n", "\n").lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') { continue; }
-            let sep = if line.contains('|') { '|' } else if line.contains('\t') { '\t' } else if line.contains(':') { ':' } else { ',' };
-            let parts: Vec<&str> = line.split(sep).map(|s| s.trim()).collect();
-            if parts.len() < 2 || parts[0].is_empty() { skipped += 1; continue; }
-            let user = parts[0];
-            let pass = parts[1];
-            let is_guest = pass.is_empty() && user.to_ascii_lowercase().starts_with("user");
-            if pass.is_empty() && !is_guest { skipped += 1; continue; }
-            let sv_id = parts.get(2).filter(|s| !s.is_empty()).map(|s| self.normalize_server_token(s, &def_sv)).unwrap_or_else(|| def_sv.clone());
-            let quota = parts.get(3).and_then(|s| s.parse::<i32>().ok()).filter(|&q| q > 0).unwrap_or(def_quota);
-            let key = format!("{}@{}", user.to_lowercase(), sv_id);
+            let Some(p) = crate::account_parser::parse_account_line(line, &def_sv, &servers) else {
+                skipped += 1;
+                continue;
+            };
+            let quota = p.map_id.filter(|&q| q > 0).unwrap_or(def_quota);
+            let (acc_pid, acc_cprx) = if let Some(cp) = p.custom_proxy {
+                ("custom".to_string(), cp)
+            } else {
+                (pid.clone(), cprx.clone())
+            };
+            let key = format!("{}@{}", p.username.to_lowercase(), p.server_id);
             if !seen.insert(key) { skipped += 1; continue; }
 
             let ldr_id = new_id("ldr");
@@ -521,16 +523,16 @@ impl App {
             accounts.push(Account {
                 id: ldr_id.clone(),
                 tag: "Chủ Bang".into(),
-                username: user.to_string(),
-                password: pass.to_string(),
-                server_id: sv_id.clone(),
+                username: p.username.clone(),
+                password: p.password,
+                server_id: p.server_id.clone(),
                 profile_id: def_prof.clone(),
                 map_id: -1,
                 zone_mode: "profile".into(),
                 preferred_gender: -1,
-                proxy_id: pid.clone(),
-                custom_proxy: cprx.clone(),
-                is_guest_user: is_guest,
+                proxy_id: acc_pid,
+                custom_proxy: acc_cprx,
+                is_guest_user: p.is_guest_user,
                 account_role: "clan_leader".into(),
                 note: "Chủ Bang (chỉ đọc bang & duyệt đơn)".into(),
                 created_at: now_unix_ms(),
@@ -539,9 +541,9 @@ impl App {
             clans.push(ClanTarget {
                 id: cid.clone(),
                 mode: "leader_acc".into(),
-                server_id: sv_id,
+                server_id: p.server_id,
                 leader_account_id: ldr_id,
-                leader_username: user.to_string(),
+                leader_username: p.username,
                 quota,
                 status: "pending_probe".into(),
                 updated_at: now_unix_ms(),
@@ -682,32 +684,34 @@ impl App {
             .collect();
         let mut added = 0usize;
         let mut skipped = 0usize;
+        let servers = self.store.get_servers();
         for line in req.raw_text.replace("\r\n", "\n").lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') { continue; }
-            let sep = if line.contains('|') { '|' } else if line.contains('\t') { '\t' } else if line.contains(':') { ':' } else { ',' };
-            let parts: Vec<&str> = line.split(sep).map(|s| s.trim()).collect();
-            if parts.len() < 2 || parts[0].is_empty() { skipped += 1; continue; }
-            let user = parts[0];
-            let pass = parts[1];
-            let is_guest = pass.is_empty() && user.to_ascii_lowercase().starts_with("user");
-            if pass.is_empty() && !is_guest { skipped += 1; continue; }
-            let sv_id = parts.get(2).filter(|s| !s.is_empty()).map(|s| self.normalize_server_token(s, &def_sv)).unwrap_or_else(|| def_sv.clone());
-            let key = format!("{}@{}", user.to_lowercase(), sv_id);
+            let Some(p) = crate::account_parser::parse_account_line(line, &def_sv, &servers) else {
+                skipped += 1;
+                continue;
+            };
+            let (acc_pid, acc_cprx) = if let Some(cp) = p.custom_proxy {
+                ("custom".to_string(), cp)
+            } else {
+                (pid.clone(), cprx.clone())
+            };
+            let key = format!("{}@{}", p.username.to_lowercase(), p.server_id);
             if !seen.insert(key) { skipped += 1; continue; }
             accounts.push(Account {
                 id: new_id("gold"),
                 tag: "Nhả Vàng".into(),
-                username: user.to_string(),
-                password: pass.to_string(),
-                server_id: sv_id,
+                username: p.username,
+                password: p.password,
+                server_id: p.server_id,
                 profile_id: def_prof.clone(),
                 map_id: -1,
                 zone_mode: "profile".into(),
                 preferred_gender: -1,
-                proxy_id: pid.clone(),
-                custom_proxy: cprx.clone(),
-                is_guest_user: is_guest,
+                proxy_id: acc_pid,
+                custom_proxy: acc_cprx,
+                is_guest_user: p.is_guest_user,
                 account_role: "gold_mule".into(),
                 note: "Acc phụ Nhả Vàng tạo Bang (chết về nhà chờ acc kia nhặt)".into(),
                 created_at: now_unix_ms(),

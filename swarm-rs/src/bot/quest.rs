@@ -236,6 +236,11 @@ impl QuestEngine {
         {
             return false;
         }
+        if prof.is_windt_stage4_enabled()
+            && crate::bot::windt_s4::WinDtStage4Engine::is_nv21_kill_step(st)
+        {
+            return false;
+        }
         if !self.should_run_quest_now_with_override(st, prof, task_ov) {
             return false;
         }
@@ -365,6 +370,12 @@ impl QuestEngine {
         {
             return (false, false, String::new(), false);
         }
+        // Yield NV #21.0 (Trung Úy Trắng · Doanh Trại) to integrated `WinDtStage4Engine`
+        if prof.is_windt_stage4_enabled()
+            && crate::bot::windt_s4::WinDtStage4Engine::is_nv21_kill_step(st)
+        {
+            return (false, false, String::new(), false);
+        }
 
         if task_npc_id < 0 && sub_fold.contains("ketban") {
             let (msg, sw) = self.run_make_friend(st, &sub_fold, nav, now_ms, out);
@@ -446,9 +457,13 @@ impl QuestEngine {
             return (true, false, format!("Nhặt vật phẩm NV #{}", q_item.template_id), false);
         }
 
-        if task_npc_id >= 0 {
+        if task_npc_id >= 0
+            || (matches!(st.map_id, 5 | 13 | 20)
+                && ((st.task.task_id == 20 && st.task.index >= 2)
+                    || (st.task.task_id == 21 && st.task.index == 2)))
+        {
             let mut eff_npc = task_npc_id;
-            if st.task.task_id >= 11 && matches!(st.map_id, 5 | 13 | 20) && task_npc_id <= 2 {
+            if (eff_npc < 0 || (st.task.task_id >= 11 && eff_npc <= 2)) && matches!(st.map_id, 5 | 13 | 20) {
                 eff_npc = match st.map_id { 13 => 14, 20 => 15, _ => 13 };
             }
             let msg = self.interact_npc(st, eff_npc, now_ms, out);

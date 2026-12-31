@@ -4,6 +4,7 @@ members = [
     "swarm-rs",
     "qltk-rs",
     "client-rs",
+    "updater-rs",
 ]
 
 [profile.release]

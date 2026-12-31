@@ -340,6 +340,12 @@ pub fn parse_helper_line(line: &str) -> Option<(String, String, bool)> {
     if user.is_empty() {
         return None;
     }
+    if crate::account_parser::looks_like_guest_username(user) {
+        let svs = crate::store::defaults::default_official_servers();
+        if pass.is_empty() || crate::account_parser::match_server_token(pass, &svs).is_some() {
+            return Some((user.to_string(), String::new(), true));
+        }
+    }
     Some((user.to_string(), pass.to_string(), pass.is_empty()))
 }
 

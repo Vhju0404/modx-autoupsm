@@ -160,6 +160,10 @@ pub fn dispatch_bot_event(
             if let Some(h) = hub { h.send_event("stuck", &m); }
             return (false, true);
         }
+        BotEvent::FastRelog(m) => {
+            if let Some(h) = hub { h.send_event("quest_info", &m); }
+            return (false, true);
+        }
         BotEvent::Custom(kind, m) => {
             if let Some(h) = hub { h.send_event(&kind, &m); }
         }

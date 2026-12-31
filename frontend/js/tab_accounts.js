@@ -1,4 +1,4 @@
-// Tab 1: Bảng Quản Lý Dàn Clone Up Sức Mạnh & Nhiệm Vụ Theo Mốc (Live Telemetry + Bulk Actions + Soi X-Quang)
+// Tab 1: Bảng Quản Lý Dàn Clone Up Sức Mạnh & Nhiệm Vụ Theo Mốc (Live Telemetry + 0ms Hiện/Ẩn + Stats Live)
 window.MX = window.MX || {};
 
 window.MX.AccountsTab = (function () {
@@ -87,16 +87,29 @@ window.MX.AccountsTab = (function () {
       root.innerHTML = `
         <div class="toolbar">
           <div class="toolbar-group">
-            <input type="text" id="acc-search" placeholder="🔍 Tìm tài khoản, nhân vật, nhiệm vụ, map..." style="width:250px;" />
-            <select id="acc-filter-sv"><option value="">Tất cả Server</option></select>
-            <select id="acc-filter-prof"><option value="">Tất cả Profile Mốc</option></select>
-            <select id="acc-filter-tag"><option value="">Tất cả Nhóm</option></select>
+            <input type="text" id="acc-search" placeholder="Tìm tài khoản, nhân vật, nhiệm vụ..." style="width:205px;" />
+            <select id="acc-filter-sv"><option value="">Tất cả SV</option></select>
+            <select id="acc-filter-prof"><option value="">Profile Mốc</option></select>
+            <select id="acc-filter-tag"><option value="">Nhóm</option></select>
           </div>
           <div class="toolbar-group">
-            <button class="btn btn-sky" id="btn-create-auto-user" title="Tự đăng ký hàng loạt acc User (-101) rồi cày theo Profile Mốc hoặc NV chỉ định">⚡ Tạo Acc User</button>
-            <button class="btn btn-primary" id="btn-add-acc-bulk">＋ Thêm Dàn Clone</button>
-            <button class="btn btn-success" id="btn-export-guest" title="Xuất danh sách acc User chuẩn (User||SV hoặc JSON) dùng cho tool khác">⤓ Xuất User Chuẩn</button>
-            <button class="btn btn-secondary" id="btn-export-acc">⤓ Xuất Acc</button>
+            <label class="threads-pill" title="Số luồng tối đa chạy song song cho Trạm 1 (1–2000)">
+              <span>Luồng</span>
+              <input type="number" id="t1-max-tabs" value="5" min="1" max="2000" />
+            </label>
+            <button class="btn btn-primary btn-sm" id="btn-t1-autorun">▶ Xoay Vòng</button>
+            <button class="btn btn-danger-ghost btn-sm" id="btn-t1-stop-all">⏹ Dừng</button>
+            <button class="btn btn-secondary btn-sm" id="btn-create-auto-user" title="Tự đăng ký hàng loạt acc User (-101)">⚡ Reg User</button>
+            <button class="btn btn-secondary btn-sm" id="btn-add-acc-bulk">＋ Thêm</button>
+            <div class="more-wrap">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-t1-more">⋯ Khác ▾</button>
+              <div class="more-pop hidden" id="t1-more-pop">
+                <button type="button" class="more-item" id="btn-export-guest">⤓ Xuất User Chuẩn</button>
+                <button type="button" class="more-item" id="btn-export-acc">⤓ Xuất Danh Sách Acc</button>
+                <div class="more-sep"></div>
+                <button type="button" class="more-item" id="btn-t1-open-prof">⚙ Cài Profile Trạm 1</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -112,8 +125,8 @@ window.MX.AccountsTab = (function () {
         <div class="bulk-bar hidden" id="acc-bulk-bar">
           <strong id="bulk-count" class="text-gold">Đã chọn 0</strong>
           <button class="btn btn-xs btn-success" data-bulk="start">▶ Chạy</button>
-          <button class="btn btn-xs btn-sky" data-bulk="start_headless" title="Mở ngầm không cửa sổ (⚡ Rust IOCP ~50KB RAM/acc, ~0% CPU)">👻 Treo ngầm</button>
-          <button class="btn btn-xs btn-secondary" data-bulk="open_visible" title="Mở lại có cửa sổ game để cầm tay">👁 Mở có hình</button>
+          <button class="btn btn-xs btn-sky" data-bulk="start_headless" title="Chuyển/Mở ẩn không cửa sổ (0ms ngắt mạng · Rust Master ~50KB RAM/acc)">👻 Treo ngầm</button>
+          <button class="btn btn-xs btn-secondary" data-bulk="open_visible" title="Chuyển/Mở cửa sổ 30 FPS (0ms ngắt mạng, không out game)">👁 Mở có hình</button>
           <button class="btn btn-xs btn-danger-ghost" data-bulk="stop">⏹ Dừng</button>
           <button class="btn btn-xs btn-secondary" data-bulk="restart">↻ Mở lại</button>
           <button class="btn btn-xs btn-secondary" data-bulk="assign">🏷️ Gán Mốc</button>
@@ -152,7 +165,7 @@ window.MX.AccountsTab = (function () {
                 <th>Nhiệm Vụ &amp; Tiến Độ</th>
                 <th>Proxy</th>
                 <th>Trạng thái</th>
-                <th class="col-actions" style="width:108px;">Thao tác</th>
+                <th class="col-actions" style="width:136px;">Thao tác</th>
               </tr>
             </thead>
             <tbody id="acc-tbody"></tbody>
@@ -180,10 +193,24 @@ window.MX.AccountsTab = (function () {
       ui.initialized = true;
     }
 
+    if (window.MX.AccountActions && window.MX.AccountActions.syncT1Chrome) {
+      window.MX.AccountActions.syncT1Chrome();
+    }
     syncDropdownFilters();
     renderTableBody();
     updateBulkBar();
     refreshOpenXRayIfNeeded();
+  }
+
+  function actionCtx() {
+    return {
+      openXRay,
+      onDeleted: (ids) => {
+        ids.forEach((id) => ui.selected.delete(id));
+        const chkAll = document.getElementById('acc-check-all');
+        if (chkAll) chkAll.checked = false;
+      },
+    };
   }
 
   function bindStaticEvents() {
@@ -192,6 +219,9 @@ window.MX.AccountsTab = (function () {
       ui.page = 1;
       renderTableBody();
     };
+    if (window.MX.AccountActions && window.MX.AccountActions.bindT1ToolbarControls) {
+      window.MX.AccountActions.bindT1ToolbarControls();
+    }
     document.getElementById('acc-filter-sv').onchange = (e) => {
       ui.serverFilter = e.target.value;
       ui.page = 1;
@@ -274,19 +304,22 @@ window.MX.AccountsTab = (function () {
           if (act === 'start') await window.MX.api.StartSelected([id]);
           if (act === 'start_headless') {
             await window.MX.api.StartHeadless([id]);
-            window.MX.toast('👻 Đang mở acc Treo ngầm (⚡ Rust IOCP)...', 'ok');
+            window.MX.toast('👻 Đang mở acc Treo ngầm (⚡ Rust Master)...', 'ok');
           }
           if (act === 'stop') await window.MX.api.StopSelected([id]);
           if (act === 'focus') await window.MX.api.FocusWindow(id);
-          if (act === 'open_visible') {
-            await window.MX.api.StartVisible([id]);
-            window.MX.toast('👁 Đang mở lại tab ở chế độ có hình (cầm tay)...', 'ok');
+          if (act === 'show_0ms' || act === 'peek' || act === 'open_visible') {
+            await window.MX.api.SwitchAccountMode([id], true);
+            window.MX.toast('👁 Mở cửa sổ 30 FPS (0ms ngắt mạng, không out game — đóng X tự ẩn lại)!', 'ok');
           }
-          if (act === 'peek') {
-            await window.MX.api.PeekAccount(id);
-            window.MX.toast('👁 Đang mở soi nhanh 1 tab (30 FPS khi bấm vào — bấm X đóng cửa sổ sẽ tự lặn lại Rust ngầm)!', 'ok');
+          if (act === 'hide_0ms') {
+            await window.MX.api.SwitchAccountMode([id], false);
+            window.MX.toast('👻 Chuyển chạy ẩn Rust Master (0ms ngắt mạng, giữ nguyên phiên)!', 'ok');
           }
-          if (act === 'edit') openEditAccountModal(id);
+          if (act === 'stats') {
+            if (window.MX.LootTab) window.MX.LootTab.openForAccount(id);
+          }
+          if (act === 'edit') window.MX.AccountModals.openEditAccountModal(id);
         } catch (err) {
           window.MX.toast(String(err), 'err');
         }
@@ -295,7 +328,7 @@ window.MX.AccountsTab = (function () {
       const xr = e.target.closest('[data-xray]');
       if (xr) {
         e.stopPropagation();
-        openAccountXRayModal(xr.dataset.xray);
+        openXRay(xr.dataset.xray);
       }
     });
     tbody.addEventListener('contextmenu', (e) => {
@@ -309,19 +342,28 @@ window.MX.AccountsTab = (function () {
         renderTableBody();
         updateBulkBar();
       }
-      openContextMenu(e.clientX, e.clientY, Array.from(ui.selected));
+      window.MX.AccountActions.openContextMenu(e.clientX, e.clientY, Array.from(ui.selected), actionCtx());
     });
     document.getElementById('btn-create-auto-user').onclick = () => window.MX.GuestUserModals && window.MX.GuestUserModals.openCreateAutoUserModal();
     document.getElementById('btn-export-guest').onclick = () => window.MX.GuestUserModals && window.MX.GuestUserModals.openExportGuestUsersModal(Array.from(ui.selected));
-    document.getElementById('btn-add-acc-bulk').onclick = openBulkAddModal;
-    document.getElementById('btn-export-acc').onclick = openExportModal;
+    document.getElementById('btn-add-acc-bulk').onclick = () => window.MX.AccountModals.openBulkAddModal(() => {
+      ui.filter = 'all';
+      ui.search = '';
+      ui.tagFilter = '';
+      ui.serverFilter = '';
+      ui.profileFilter = '';
+      const sEl = document.getElementById('acc-search');
+      if (sEl) sEl.value = '';
+      document.querySelectorAll('#acc-chips .chip').forEach((c) => c.classList.toggle('active', c.dataset.f === 'all'));
+    });
+    document.getElementById('btn-export-acc').onclick = () => window.MX.AccountModals.openExportModal(Array.from(ui.selected));
 
     document.getElementById('acc-bulk-bar').addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-bulk]');
       if (!btn) return;
       const ids = Array.from(ui.selected);
       if (ids.length === 0) return;
-      await executeBulkAction(btn.dataset.bulk, ids);
+      await window.MX.AccountActions.executeBulkAction(btn.dataset.bulk, ids, actionCtx());
     });
     const moreSel = document.getElementById('bulk-more-act');
     if (moreSel) {
@@ -331,7 +373,7 @@ window.MX.AccountsTab = (function () {
         if (!act) return;
         const ids = Array.from(ui.selected);
         if (ids.length === 0) return;
-        await executeBulkAction(act, ids);
+        await window.MX.AccountActions.executeBulkAction(act, ids, actionCtx());
       };
     }
   }
@@ -447,19 +489,9 @@ window.MX.AccountsTab = (function () {
     return '';
   }
 
-  function genderOptionsHtml(curVal) {
-    const v = typeof curVal === 'number' ? curVal : -1;
-    return [
-      [-1, '🎲 Theo Profile / Ngẫu nhiên'],
-      [0, '🌍 Trái Đất (Gohan / Kame)'],
-      [1, '🟢 Namek (Moori / Liên hoàn)'],
-      [2, '🔥 Xayda (Broly / Sức đánh cao)'],
-    ].map(([val, lbl]) => `<option value="${val}" ${val === v ? 'selected' : ''}>${lbl}</option>`).join('');
-  }
-
   function renderTableBody() {
     const tbody = document.getElementById('acc-tbody');
-    if (!tbody) return;
+    if (!tbody || tbody.matches(':active')) return;
     const validIds = new Set((window.MX.state.rows || []).map((r) => r.account.id));
     for (const id of Array.from(ui.selected)) {
       if (!validIds.has(id)) ui.selected.delete(id);
@@ -522,9 +554,13 @@ window.MX.AccountsTab = (function () {
             return ` · <span class="${sCls}" title="Thể lực hiện tại: ${s}/${ms}${treeTip}">TL ${s}/${ms}</span>`;
           })()
         : '';
+      const ts = rt.train_stats || {};
+      const mobRateTag = (inGame && Number(ts.mobs_per_min || 0) > 0)
+        ? ` · <span class="text-green" title="Quái hạ / phút · % máy chủ nhận 5p gần nhất">${Math.round(ts.mobs_per_min)}q/p (${Math.round(ts.recent_5m_ack_pct || 0)}%)</span>`
+        : '';
       const powCls = curPow >= 1500000 ? 'text-emerald' : (curPow >= 340000 ? 'text-gold' : 'text-sky');
       const powerHtml = (inGame || curPow > 0)
-        ? `<b class="${powCls}" title="Sức mạnh chính xác: ${fmtNum(curPow)}">⚡ ${fmtNum(curPow)}</b><span class="small-sub">TN: ${fmtShort(rt.potential || 0)}${rateBadge}${stamHtml}</span>`
+        ? `<b class="${powCls}" title="Sức mạnh chính xác: ${fmtNum(curPow)}">⚡ ${fmtNum(curPow)}</b><span class="small-sub">TN: ${fmtShort(rt.potential || 0)}${rateBadge}${mobRateTag}${stamHtml}</span>`
         : `<span class="text-dim">Chưa vào game</span>`;
 
       const pct = a.done ? 100 : Math.max(0, Math.min(100, Number(rt.progress_pct || 0)));
@@ -569,16 +605,7 @@ window.MX.AccountsTab = (function () {
         ? (() => {
             const cls = rt.last_exp_sec <= 15 ? 'text-green' : (rt.last_exp_sec <= 45 ? 'text-gold' : 'text-red');
             const ic = rt.last_exp_sec <= 15 ? '⚡' : (rt.last_exp_sec <= 45 ? '⏳' : '⚠');
-            const charmSum = fmtCharmSummary(rt, a);
-      const charmBadge = charmSum
-        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;background:rgba(168,85,247,0.18);color:#d8b4fe;border-color:rgba(168,85,247,0.35);" title="Bùa đang bật: ${esc(charmSum)}">🔮 ${esc(charmSum)}</span>`
-        : '';
-      const skLearn = fmtSkillLearnInfo(rt, a);
-      const skLearnBadge = skLearn
-        ? ` <span class="badge b-tag" style="font-size:10px;padding:1px 5px;${skLearn.ready ? 'background:rgba(16,185,129,0.2);color:#6ee7b7;border-color:rgba(16,185,129,0.45);' : 'background:rgba(56,189,248,0.16);color:#7dd3fc;border-color:rgba(56,189,248,0.38);'}" title="${esc(skLearn.title)}">📚 ${esc(skLearn.text)}</span>`
-        : '';
-
-      return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
+            return ` <span class="${cls}" style="font-size:10.5px;font-weight:700;">${ic}${rt.last_exp_sec}s</span>`;
           })()
         : '';
 
@@ -634,12 +661,13 @@ window.MX.AccountsTab = (function () {
               ${rt.running
                 ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng tab">⏹</button>
                    ${rt.headless
-                     ? `<button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="👁 Soi nhanh 1 tab có hình (30 FPS khi bấm vào — đóng cửa sổ X sẽ tự lặn lại Rust ngầm)">👁</button>`
-                     : `<button class="btn btn-xs btn-sky" data-act="focus" data-id="${esc(a.id)}" title="${rt.black_screen ? 'Tab đang ẨN — bấm để HIỆN lại cửa sổ game' : 'Hiện cửa sổ game'}">${rt.black_screen ? '🕶' : '👁'}</button>
-                        <button class="btn btn-xs btn-secondary" data-act="start_headless" data-id="${esc(a.id)}" title="Chuyển sang Treo ngầm không cửa sổ (Headless siêu nhẹ VPS)">👻</button>`
-                   }`
+                     ? `<button class="btn btn-xs btn-sky" data-act="show_0ms" data-id="${esc(a.id)}" title="👁 Mở cửa sổ 30 FPS (0ms ngắt mạng, không out game — đóng X tự ẩn lại)">👁</button>`
+                     : `<button class="btn btn-xs btn-sky" data-act="focus" data-id="${esc(a.id)}" title="Đưa cửa sổ game lên trên">👁</button>
+                        <button class="btn btn-xs btn-secondary" data-act="hide_0ms" data-id="${esc(a.id)}" title="👻 Ẩn về chạy ngầm Rust Master (0ms ngắt mạng, không out game)">👻</button>`
+                   }
+                   <button class="btn btn-xs btn-secondary" data-act="stats" data-id="${esc(a.id)}" title="📊 Thông Tin Úp Live (quái/p, lasthit, ACK%, 5p gần nhất)">📊</button>`
                 : `<button class="btn btn-xs btn-success" data-act="start" data-id="${esc(a.id)}" title="Chạy acc theo Mốc Profile">▶</button>
-                   <button class="btn btn-xs btn-sky" data-act="start_headless" data-id="${esc(a.id)}" title="Treo ngầm không cửa sổ (⚡ Rust IOCP ~50KB RAM/acc)">👻</button>`
+                   <button class="btn btn-xs btn-sky" data-act="start_headless" data-id="${esc(a.id)}" title="Treo ngầm không cửa sổ (⚡ Rust Master ~50KB RAM/acc)">👻</button>`
               }
               <button class="btn btn-xs btn-secondary" data-act="edit" data-id="${esc(a.id)}" title="Sửa cấu hình acc">✎</button>
             </div>
@@ -660,582 +688,13 @@ window.MX.AccountsTab = (function () {
     }
   }
 
-  function openContextMenu(x, y, ids) {
-    const cm = document.getElementById('ctx-menu');
-    const items = [
-      { label: `▶ Chạy theo Mốc Profile (${ids.length} acc)`, act: 'start' },
-      { label: `👻 Treo ngầm 0 cửa sổ (${ids.length} acc)`, act: 'start_headless' },
-      { label: `👁 Mở có hình cầm tay (${ids.length} acc)`, act: 'open_visible' },
-      { label: '🩻 Soi X-Quang chi tiết acc', act: 'xray' },
-      { label: `⏹ Dừng (${ids.length} acc)`, act: 'stop' },
-      { label: '↻ Khởi động lại', act: 'restart' },
-      { sep: true },
-      { label: '🔄 Gửi lệnh: Reset Xmap (gỡ kẹt đường đi)', act: 'reset_xmap' },
-      { label: '🔀 Gửi lệnh: Đổi khu vắng ngay', act: 'switch_zone' },
-      { label: '🏠 Gửi lệnh: Ép về nhà cất đồ', act: 'force_store' },
-      { label: '💰 Gửi lệnh: Ép đi bán rác', act: 'force_sell' },
-      { label: '🎁 Gửi lệnh: Về nhà nhập mã tân thủ (tan thu nro)', act: 'force_giftcode' },
-      { label: '⏸ Tạm dừng Auto (cầm tay)', act: 'pause' },
-      { label: '▶ Tiếp tục Auto', act: 'resume' },
-      { label: '🕶 Ẩn/Hiện tab game (Hide Window)', act: 'black' },
-      { label: '⚡ Eco Siêu Nhẹ Xem Lưới (tắt nền + người lạ)', act: 'eco_grid' },
-      { label: '🌿 Eco Nhẹ (Khuyên dùng)', act: 'eco_lite' },
-      { label: '🎨 Đồ họa Đầy Đủ', act: 'eco_full' },
-      { label: '🏴 Bật Cờ Đen (+10% TNSM)', act: 'flag_8' },
-      { label: '🏳 Tắt Cờ PK', act: 'flag_0' },
-      { sep: true },
-      { label: '🏷️ Gán Mốc Profile / Hành Tinh / Proxy', act: 'assign' },
-      { label: '↺ Cày lại mốc tiếp theo (Reset Done)', act: 'reset_done' },
-      { label: '🗑 Xóa tài khoản đã chọn', act: 'delete', danger: true },
-    ];
-    cm.innerHTML = items.map((it) => it.sep
-      ? `<div class="ctx-sep"></div>`
-      : `<button class="ctx-item ${it.danger ? 'danger' : ''}" data-act="${it.act}">${it.label}</button>`
-    ).join('');
-    cm.style.left = `${Math.min(x, window.innerWidth - 240)}px`;
-    cm.style.top = `${Math.min(y, window.innerHeight - 360)}px`;
-    cm.classList.remove('hidden');
-
-    cm.querySelectorAll('.ctx-item').forEach((btn) => {
-      btn.onclick = async () => {
-        cm.classList.add('hidden');
-        await executeBulkAction(btn.dataset.act, ids);
-      };
-    });
+  function xrayHelpers() {
+    return { fmtCharmSummary, fmtSkillLearnInfo, fmtRamLive, fsmBadge };
   }
 
-  function splitPendingAndDoneIds(ids) {
-    const rows = window.MX.state.rows || [];
-    const doneMap = new Map(rows.map((r) => [r.account.id, Boolean(r.account.done)]));
-    const pending = [];
-    let doneCount = 0;
-    for (const id of ids) {
-      if (doneMap.get(id)) doneCount++;
-      else pending.push(id);
-    }
-    return { pending, doneCount };
-  }
-
-  async function executeBulkAction(act, ids) {
-    try {
-      const maxTabs = Number((window.MX.state.settings && window.MX.state.settings.max_tabs) || (window.MX.state.summary && window.MX.state.summary.max_tabs) || 5);
-      if (act === 'start' || act === 'start_headless' || act === 'open_visible' || act === 'restart') {
-        const { pending, doneCount } = splitPendingAndDoneIds(ids);
-        if (pending.length === 0) {
-          window.MX.toast(`ℹ Tất cả ${ids.length} acc đã ĐẠT MỐC — bỏ qua không log lại (bấm ↺ Cày lại nếu muốn chạy tiếp).`, 'info');
-          return;
-        }
-        const skipNote = doneCount > 0 ? ` (bỏ qua ${doneCount} acc đã đạt mốc)` : '';
-        if (act === 'start') {
-          if (typeof window.MX.chooseRunModeModal === 'function') {
-            window.MX.chooseRunModeModal({
-              title: `▶ Chạy ${pending.length} acc — Chọn Chế Độ`,
-              subtitle: `Giới hạn hiện tại: ${maxTabs} luồng song song${skipNote}.`,
-              onChoose: async (mode) => {
-                try {
-                  if (mode === 'headless') {
-                    await window.MX.api.StartHeadless(pending);
-                    window.MX.toast(pending.length > maxTabs
-                      ? `👻 Chạy ${pending.length} acc ẩn tab (tối đa ${maxTabs} luồng, phần dư xếp hàng)${skipNote}`
-                      : `👻 Đang mở ${pending.length} acc ẩn tab Rust IOCP${skipNote}...`, 'ok');
-                  } else {
-                    await window.MX.api.StartVisible(pending);
-                    window.MX.toast(pending.length > maxTabs
-                      ? `👁 Chạy ${pending.length} acc hiện tab (tối đa ${maxTabs} luồng, phần dư xếp hàng)${skipNote}`
-                      : `👁 Đang mở ${pending.length} acc hiện tab cửa sổ${skipNote}...`, 'ok');
-                  }
-                } catch (err) {
-                  window.MX.toast(String(err), 'err');
-                }
-              },
-            });
-            return;
-          }
-          await window.MX.api.StartSelected(pending);
-          window.MX.toast(pending.length > maxTabs
-            ? `🚦 Chạy ${pending.length} acc (tối đa ${maxTabs} luồng, phần dư tự xếp hàng)${skipNote}`
-            : `▶ Đang mở ${pending.length} acc chưa xong${skipNote}...`, 'ok');
-        } else if (act === 'start_headless') {
-          await window.MX.api.StartHeadless(pending);
-          window.MX.toast(pending.length > maxTabs
-            ? `👻 Chạy ${pending.length} acc Treo ngầm (tối đa ${maxTabs} luồng, phần dư xếp hàng)${skipNote}`
-            : `👻 Đang mở ${pending.length} acc Treo ngầm Headless${skipNote}...`, 'ok');
-        } else if (act === 'open_visible') {
-          await window.MX.api.StartVisible(pending);
-          window.MX.toast(pending.length > maxTabs
-            ? `👁 Mở có hình ${pending.length} acc (tối đa ${maxTabs} luồng, phần dư xếp hàng)${skipNote}`
-            : `👁 Đang mở ${pending.length} acc CÓ CỬA SỔ${skipNote}...`, 'ok');
-        } else if (act === 'restart') {
-          await window.MX.api.RestartSelected(pending);
-          window.MX.toast(`↻ Đang khởi động lại ${pending.length} acc${skipNote}...`, 'ok');
-        }
-      } else if (act === 'stop') {
-        await window.MX.api.StopSelected(ids);
-        window.MX.toast(`⏹ Đã dừng ${ids.length} tab.`);
-      } else if (act === 'xray') {
-        if (ids.length > 0) openAccountXRayModal(ids[0]);
-      } else if (act === 'assign') {
-        openBulkAssignModal(ids);
-      } else if (act === 'reset_xmap') {
-        const n = await window.MX.api.SendHotCommand(ids, 'reset_xmap', '');
-        window.MX.toast(`🔄 Đã gửi lệnh Reset Xmap tới ${n} tab.`, 'ok');
-      } else if (act === 'switch_zone') {
-        const n = await window.MX.api.SendHotCommand(ids, 'switch_zone', '');
-        window.MX.toast(`Đã gửi lệnh đổi khu vắng tới ${n} tab.`, 'ok');
-      } else if (act === 'force_store') {
-        const n = await window.MX.api.SendHotCommand(ids, 'force_store', '');
-        window.MX.toast(`Đã ép ${n} tab về nhà cất đồ.`, 'ok');
-      } else if (act === 'force_sell') {
-        const n = await window.MX.api.SendHotCommand(ids, 'force_sell', '');
-        window.MX.toast(`Đã ép ${n} tab đi bán đồ rác.`, 'ok');
-      } else if (act === 'force_giftcode') {
-        const n = await window.MX.api.SendHotCommand(ids, 'force_giftcode', '');
-        window.MX.toast(`Đã lệnh ${n} tab về nhà nhập mã tân thủ (tan thu nro) & mở cải trang.`, 'ok');
-      } else if (act === 'pause') {
-        const n = await window.MX.api.SendHotCommand(ids, 'pause', '');
-        window.MX.toast(`Đã tạm dừng auto trên ${n} tab.`);
-      } else if (act === 'resume') {
-        const n = await window.MX.api.SendHotCommand(ids, 'resume', '');
-        window.MX.toast(`Đã tiếp tục auto trên ${n} tab.`, 'ok');
-      } else if (act === 'black') {
-        const n = await window.MX.api.SendHotCommand(ids, 'toggle_black_screen', '');
-        window.MX.toast(`🕶 Đã Ẩn/Hiện tab game cho ${n} tab.`, 'ok');
-      } else if (act === 'toggle_mob') {
-        const n = await window.MX.api.SendHotCommand(ids, 'toggle_mob_graphics', '');
-        window.MX.toast(`Đã chuyển Ẩn/Hiện quái cho ${n} tab.`);
-      } else if (act === 'toggle_char') {
-        const n = await window.MX.api.SendHotCommand(ids, 'toggle_char_graphics', '');
-        window.MX.toast(`Đã chuyển Ẩn/Hiện nhân vật cho ${n} tab.`);
-      } else if (act === 'eco_lite' || act === 'eco_grid' || act === 'eco_full') {
-        const mode = act.replace('eco_', '');
-        const n = await window.MX.api.SendHotCommand(ids, 'set_eco_mode', mode);
-        const lbl = mode === 'grid' ? 'Eco Siêu Nhẹ Xem Lưới' : (mode === 'lite' ? 'Eco Nhẹ' : 'Đồ họa Đầy Đủ');
-        window.MX.toast(`Đã áp ${lbl} cho ${n} tab.`, 'ok');
-      } else if (act === 'flag_8' || act === 'flag_0') {
-        const fl = act === 'flag_8' ? '8' : '0';
-        const n = await window.MX.api.SendHotCommand(ids, 'set_flag', fl);
-        window.MX.toast(fl === '8' ? `Đã gửi bật Cờ Đen cho ${n} tab.` : `Đã gửi tắt Cờ cho ${n} tab.`, 'ok');
-      } else if (act === 'reset_done') {
-        await window.MX.api.ResetDoneAccounts(ids);
-        window.MX.toast(`Đã mở khóa Done cho ${ids.length} acc để cày mốc tiếp theo!`, 'ok');
-      } else if (act === 'delete') {
-        if (!confirm(`Xóa vĩnh viễn ${ids.length} tài khoản đã chọn?`)) return;
-        await window.MX.api.DeleteAccounts(ids);
-        ids.forEach((id) => ui.selected.delete(id));
-        const chkAll = document.getElementById('acc-check-all');
-        if (chkAll) chkAll.checked = false;
-        window.MX.toast(`Đã xóa sạch ${ids.length} tài khoản.`);
-        await window.MX.refreshBootstrap();
-      }
-    } catch (err) {
-      window.MX.toast(String(err), 'err');
-    }
-  }
-
-  function serverOptionsHtml(selectedId) {
-    return (window.MX.state.servers || []).map((s) =>
-      `<option value="${window.MX.esc(s.id)}" ${s.id === selectedId ? 'selected' : ''}>${window.MX.esc(s.name)} (${window.MX.esc(s.host)})</option>`
-    ).join('');
-  }
-
-  function profileOptionsHtml(selectedId) {
-    return (window.MX.state.profiles || []).map((p) =>
-      `<option value="${window.MX.esc(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${window.MX.esc(p.name)}</option>`
-    ).join('');
-  }
-
-  function mapOptionsHtml(selectedId) {
-    return (window.MX.state.map_presets || []).map((m) =>
-      `<option value="${m.id}" ${m.id === selectedId ? 'selected' : ''}>${window.MX.esc(m.name)}</option>`
-    ).join('');
-  }
-
-  function proxyOptionsHtml(selectedId) {
-    const privOn = window.MX.privacy.isOn();
-    const base = [
-      `<option value="auto" ${selectedId === 'auto' ? 'selected' : ''}>Tự động phân bổ (theo Proxy Manager)</option>`,
-      `<option value="home" ${selectedId === 'home' ? 'selected' : ''}>Home (Dùng IP gốc máy)</option>`,
-      `<option value="custom" ${selectedId === 'custom' ? 'selected' : ''}>🌐 Proxy riêng (nhập trực tiếp bên dưới)</option>`,
-    ];
-    (window.MX.state.proxies || []).forEach((p, idx) => {
-      const lbl = privOn ? `Proxy #${idx + 1} (•••.•••.•••:••• · ${p.status})` : `${p.host}:${p.port} (${p.status})`;
-      base.push(`<option value="${window.MX.esc(p.id)}" ${p.id === selectedId ? 'selected' : ''}>${window.MX.esc(lbl)}</option>`);
-    });
-    return base.join('');
-  }
-
-  function renderCustomProxyBlock(prefix, customVal) {
-    const esc = window.MX.esc;
-    const privOn = window.MX.privacy.isOn();
-    return `
-      <div class="prx-custom-box">
-        <div class="prx-custom-row">
-          <input type="${privOn ? 'password' : 'text'}" id="${prefix}-custom" value="${esc(customVal || '')}" placeholder="Dán proxy riêng mọi định dạng: ip:port | ip:port:user:pass | user:pass@ip:port | socks5://..." />
-          <button type="button" class="btn btn-sky btn-sm" id="${prefix}-chk">⚡ Check Proxy</button>
-        </div>
-        <div id="${prefix}-chk-res" class="prx-check-status text-dim">
-          Nhận đủ định dạng · Bấm <b>Check Proxy</b> sẽ tự dò HTTP/SOCKS5 tới máy chủ NRO!
-        </div>
-      </div>
-    `;
-  }
-
-  function bindCustomProxyBlock(prefix, selectId, getServerId, onAutoCheckCb) {
-    const sel = document.getElementById(selectId);
-    const inp = document.getElementById(`${prefix}-custom`);
-    const btn = document.getElementById(`${prefix}-chk`);
-    const resEl = document.getElementById(`${prefix}-chk-res`);
-    if (!sel || !inp || !btn || !resEl) return;
-
-    inp.oninput = () => {
-      if (inp.value.trim() !== '') {
-        sel.value = 'custom';
-        if (onAutoCheckCb) onAutoCheckCb();
-      }
-    };
-    sel.onchange = () => {
-      if (sel.value !== 'custom') inp.value = '';
-      if (onAutoCheckCb) onAutoCheckCb();
-    };
-    btn.onclick = async () => {
-      let raw = inp.value.trim();
-      if (!raw) {
-        const picked = (window.MX.state.proxies || []).find((p) => p.id === sel.value);
-        if (picked) {
-          raw = picked.raw || (picked.username ? `${picked.type}://${picked.username}:${picked.password}@${picked.host}:${picked.port}` : `${picked.type}://${picked.host}:${picked.port}`);
-        }
-      }
-      if (!raw) {
-        resEl.className = 'prx-check-status text-gold';
-        resEl.textContent = '⚠ Hãy dán chuỗi proxy vào ô trên (hoặc chọn 1 proxy cụ thể) rồi bấm Check nhé!';
-        return;
-      }
-      btn.disabled = true;
-      btn.textContent = '⏳ Đang check...';
-      resEl.className = 'prx-check-status text-sky';
-      resEl.textContent = 'Đang kiểm tra kết nối thật tới máy chủ NRO...';
-      try {
-        const svId = typeof getServerId === 'function' ? getServerId() : '';
-        const r = await window.MX.api.CheckProxyString(raw, svId);
-        if (r && r.ok) {
-          resEl.className = 'prx-check-status text-green';
-          resEl.textContent = `✅ ${window.MX.privacy.maskText(r.message)}`;
-          if (inp.value.trim() !== '' && r.normalized) {
-            inp.value = r.normalized;
-            sel.value = 'custom';
-          }
-        } else {
-          resEl.className = 'prx-check-status text-red';
-          resEl.textContent = `❌ ${window.MX.privacy.maskText((r && r.message) || 'Proxy DIE')}`;
-        }
-      } catch (err) {
-        resEl.className = 'prx-check-status text-red';
-        resEl.textContent = `❌ Lỗi check proxy: ${String(err)}`;
-      } finally {
-        btn.disabled = false;
-        btn.textContent = '⚡ Check Proxy';
-      }
-    };
-  }
-
-  function openBulkAddModal() {
-    const st = window.MX.state;
-    const defSv = st.servers[0]?.id || 'sv1';
-    const defProf = st.profiles[0]?.id || 'prof_moc2_clan';
-    const privOn = window.MX.privacy.isOn();
-    const body = `
-      <div class="field">
-        <label>Dán danh sách tài khoản (hỗ trợ cả acc thường &amp; acc User như Mod PC: <code>tk|mk</code> · <code>tk|mk|sv7</code> · <code>User123||sv7</code> · <code>User123|sv7</code> · <code>User123</code>)</label>
-        <textarea id="m-add-raw" class="${privOn ? 'privacy-mask-text' : ''}" rows="6" placeholder="clone01|matkhau01&#10;User16325001||sv7&#10;User16325002|sv7&#10;clone02|matkhau02|103.1.2.3:8080:u:p"></textarea>
-      </div>
-      <div class="form-grid">
-        <div class="field"><label>Nhóm / Lô Clone</label><input type="text" id="m-add-tag" placeholder="Vd: Lo-340K-SV1" /></div>
-        <div class="field"><label>Server</label><select id="m-add-sv">${serverOptionsHtml(defSv)}</select></div>
-        <div class="field"><label>🎯 Profile Mốc Mục Tiêu</label><select id="m-add-prof">${profileOptionsHtml(defProf)}</select></div>
-        <div class="field"><label>Hành tinh khi Tạo NV mới</label><select id="m-add-gender">${genderOptionsHtml(-1)}</select></div>
-        <div class="field"><label>Map cày SM</label><select id="m-add-map">${mapOptionsHtml(-1)}</select></div>
-        <div class="field"><label>Chiến thuật Khu</label>
-          <select id="m-add-zmode">
-            <option value="profile">Theo Profile (Tự tìm khu vắng)</option>
-            <option value="empty">Tự tìm khu vắng nhất</option>
-            <option value="fixed">Khu cố định</option>
-          </select>
-        </div>
-        <div class="field" style="grid-column:span 2;">
-          <label>Proxy</label>
-          <select id="m-add-prx">${proxyOptionsHtml('auto')}</select>
-          ${renderCustomProxyBlock('m-add-prx', '')}
-        </div>
-      </div>
-    `;
-    window.MX.modal.open('＋ Thêm Dàn Tài Khoản Clone Theo Mốc', body, [
-      { label: 'Hủy', cls: 'btn-secondary', onClick: () => window.MX.modal.close() },
-      {
-        label: 'Thêm Vào Bảng',
-        cls: 'btn-primary',
-        onClick: async () => {
-          try {
-            const customPrx = document.getElementById('m-add-prx-custom').value.trim();
-            const res = await window.MX.api.AddAccountsBulk({
-              raw_text: document.getElementById('m-add-raw').value,
-              tag: document.getElementById('m-add-tag').value,
-              server_id: document.getElementById('m-add-sv').value,
-              profile_id: document.getElementById('m-add-prof').value,
-              preferred_gender: parseInt(document.getElementById('m-add-gender').value, 10),
-              map_id: parseInt(document.getElementById('m-add-map').value, 10),
-              zone_mode: document.getElementById('m-add-zmode').value,
-              zone_id: 0,
-              proxy_id: customPrx ? 'custom' : document.getElementById('m-add-prx').value,
-              custom_proxy: customPrx,
-            });
-            window.MX.modal.close();
-            if (res.added > 0) {
-              ui.filter = 'all';
-              ui.search = '';
-              ui.tagFilter = '';
-              ui.serverFilter = '';
-              ui.profileFilter = '';
-              const sEl = document.getElementById('acc-search');
-              if (sEl) sEl.value = '';
-              document.querySelectorAll('#acc-chips .chip').forEach((c) => c.classList.toggle('active', c.dataset.f === 'all'));
-            }
-            window.MX.toast(`Đã thêm ${res.added} acc clone (bỏ qua ${res.skipped} dòng trùng/lỗi).`, 'ok');
-            await window.MX.refreshBootstrap();
-          } catch (err) {
-            window.MX.toast(String(err), 'err');
-          }
-        }
-      }
-    ]);
-    bindCustomProxyBlock('m-add-prx', 'm-add-prx', () => document.getElementById('m-add-sv')?.value || '');
-  }
-
-  function openEditAccountModal(id) {
-    const row = (window.MX.state.rows || []).find((r) => r.account.id === id);
-    if (!row) return;
-    const a = row.account;
-    const esc = window.MX.esc;
-    const priv = window.MX.privacy;
-    const privOn = priv.isOn();
-    const initPrxId = a.custom_proxy ? 'custom' : (a.proxy_id || 'auto');
-    const body = `
-      <div class="form-grid">
-        <div class="field"><label>Tên đăng nhập</label><input type="${privOn ? 'password' : 'text'}" id="e-user" value="${esc(a.username)}" /></div>
-        <div class="field"><label>Mật khẩu (bỏ trống = giữ nguyên; acc User để trống)</label><input type="password" id="e-pass" placeholder="${a.is_guest_user ? 'Acc User (không cần MK)' : '••••••••'}" /></div>
-        <div class="field" style="grid-column:span 2;"><label class="check-row"><input type="checkbox" id="e-guest" ${a.is_guest_user ? 'checked' : ''} /> 👤 Đây là acc <b>User</b> không mật khẩu (đăng nhập dạng User / type=1)</label></div>
-        <div class="field"><label>Nhóm / Tag</label><input type="${privOn ? 'password' : 'text'}" id="e-tag" value="${esc(a.tag || '')}" /></div>
-        <div class="field"><label>Server</label><select id="e-sv">${serverOptionsHtml(a.server_id)}</select></div>
-        <div class="field"><label>🎯 Profile Mốc Mục Tiêu</label><select id="e-prof">${profileOptionsHtml(a.profile_id)}</select></div>
-        <div class="field"><label>Hành tinh khi Tạo NV mới</label><select id="e-gender">${genderOptionsHtml(a.preferred_gender)}</select></div>
-        <div class="field"><label>Map cày SM</label><select id="e-map">${mapOptionsHtml(a.map_id)}</select></div>
-        <div class="field"><label>Chiến thuật Khu</label>
-          <select id="e-zmode">
-            <option value="profile" ${a.zone_mode === 'profile' ? 'selected' : ''}>Theo Profile</option>
-            <option value="empty" ${a.zone_mode === 'empty' ? 'selected' : ''}>Tự tìm khu vắng nhất</option>
-            <option value="fixed" ${a.zone_mode === 'fixed' ? 'selected' : ''}>Khu cố định</option>
-          </select>
-        </div>
-        <div class="field"><label>Số Khu cố định</label><input type="number" id="e-zid" value="${a.zone_id || 0}" min="0" max="99" /></div>
-        <div class="field"><label>🎯 Dừng ở Mốc NV (0 = Theo Profile)</label>
-          <div style="display:flex;gap:6px;">
-            <select id="e-task-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(a.target_task_override || 0, '0 — Theo Profile')}</select>
-            <input type="number" id="e-task-ov" value="${a.target_task_override || 0}" min="0" max="50" style="width:62px;" />
-          </div>
-        </div>
-        <div class="field"><label>⚡ Mục tiêu SM riêng (0 = Theo Profile)</label><input type="number" id="e-pow-ov" value="${a.target_power_override || 0}" min="0" step="10000" /></div>
-        <div class="field"><label>Ghi chú</label><input type="${privOn ? 'password' : 'text'}" id="e-note" value="${esc(a.note || '')}" /></div>
-        <div class="field" style="grid-column:span 2;">
-          <label>Proxy</label>
-          <select id="e-prx">${proxyOptionsHtml(initPrxId)}</select>
-          ${renderCustomProxyBlock('e-prx', a.custom_proxy || '')}
-        </div>
-      </div>
-    `;
-    window.MX.modal.open(`✎ Sửa Tài Khoản: ${priv.maskUser(a.username, a.id)}`, body, [
-      { label: 'Hủy', cls: 'btn-secondary', onClick: () => window.MX.modal.close() },
-      {
-        label: 'Lưu Thay Đổi',
-        cls: 'btn-primary',
-        onClick: async () => {
-          try {
-            const customPrx = document.getElementById('e-prx-custom').value.trim();
-            await window.MX.api.UpdateAccount({
-              ...a,
-              username: document.getElementById('e-user').value.trim(),
-              password: document.getElementById('e-pass').value,
-              is_guest_user: document.getElementById('e-guest').checked,
-              tag: document.getElementById('e-tag').value.trim(),
-              server_id: document.getElementById('e-sv').value,
-              profile_id: document.getElementById('e-prof').value,
-              preferred_gender: parseInt(document.getElementById('e-gender').value, 10),
-              map_id: parseInt(document.getElementById('e-map').value, 10),
-              zone_mode: document.getElementById('e-zmode').value,
-              zone_id: Math.max(0, parseInt(document.getElementById('e-zid').value, 10) || 0),
-              target_task_override: Math.max(0, parseInt(document.getElementById('e-task-ov').value, 10) || 0),
-              target_power_override: Math.max(0, parseInt(document.getElementById('e-pow-ov').value, 10) || 0),
-              proxy_id: customPrx ? 'custom' : document.getElementById('e-prx').value,
-              custom_proxy: customPrx,
-              note: document.getElementById('e-note').value.trim(),
-            });
-            window.MX.modal.close();
-            window.MX.toast('Đã lưu tài khoản.', 'ok');
-            await window.MX.refreshBootstrap();
-          } catch (err) {
-            window.MX.toast(String(err), 'err');
-          }
-        }
-      }
-    ]);
-    bindCustomProxyBlock('e-prx', 'e-prx', () => document.getElementById('e-sv')?.value || '');
-    window.MX.Milestones.bindPresetInput('e-task-preset', 'e-task-ov');
-  }
-
-  function openBulkAssignModal(ids) {
-    const body = `
-      <div class="text-dim">Tick vào mục muốn đổi hàng loạt cho <b>${ids.length} tài khoản</b> (ví dụ đổi từ Mốc 1 sang Mốc 2 hoặc Mốc 3 1tr5 SM!):</div>
-      <div class="form-grid">
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-prof" checked /> 🎯 Đổi Profile Mốc (áp dụng live!)</label>
-          <select id="ba-prof">${profileOptionsHtml('')}</select>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-gender" /> Đổi Hành tinh tạo NV</label>
-          <select id="ba-gender">${genderOptionsHtml(-1)}</select>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-tag" /> Đổi Nhóm / Tag</label>
-          <input type="text" id="ba-tag" placeholder="Vd: Lo-1Tr5-SM" />
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-sv" /> Đổi Server</label>
-          <select id="ba-sv">${serverOptionsHtml('')}</select>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-map" /> Đổi Map</label>
-          <select id="ba-map">${mapOptionsHtml(-1)}</select>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-zone" /> Đổi Khu</label>
-          <div style="display:flex;gap:6px;">
-            <select id="ba-zmode" style="flex:1;"><option value="profile">Theo Profile</option><option value="empty">Khu vắng</option><option value="fixed">Cố định</option></select>
-            <input type="number" id="ba-zid" value="0" style="width:70px;" />
-          </div>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-task-ov" /> 🎯 Ghi đè Mốc NV (0 = Theo Profile)</label>
-          <div style="display:flex;gap:6px;">
-            <select id="ba-task-preset" style="flex:1;">${window.MX.Milestones.renderSelectOptions(0, '0 — Theo Profile')}</select>
-            <input type="number" id="ba-task-ov" value="0" min="0" max="50" style="width:62px;" />
-          </div>
-        </div>
-        <div class="field">
-          <label class="check-row"><input type="checkbox" id="ba-chk-pow-ov" /> ⚡ Ghi đè SM (0 = Theo Profile)</label>
-          <input type="number" id="ba-pow-ov" value="0" min="0" step="10000" />
-        </div>
-        <div class="field" style="grid-column:span 2;">
-          <label class="check-row"><input type="checkbox" id="ba-chk-prx" /> Đổi Proxy</label>
-          <select id="ba-prx">${proxyOptionsHtml('auto')}</select>
-          ${renderCustomProxyBlock('ba-prx', '')}
-        </div>
-      </div>
-    `;
-    window.MX.modal.open(`🏷️ Gán Mốc & Cấu Hình Hàng Loạt (${ids.length} acc)`, body, [
-      { label: 'Hủy', cls: 'btn-secondary', onClick: () => window.MX.modal.close() },
-      {
-        label: 'Áp Dụng Ngay',
-        cls: 'btn-primary',
-        onClick: async () => {
-          try {
-            const customPrx = document.getElementById('ba-prx-custom').value.trim();
-            await window.MX.api.BulkAssignAccounts({
-              ids,
-              set_tag: document.getElementById('ba-chk-tag').checked,
-              tag: document.getElementById('ba-tag').value,
-              set_server: document.getElementById('ba-chk-sv').checked,
-              server_id: document.getElementById('ba-sv').value,
-              set_profile: document.getElementById('ba-chk-prof').checked,
-              profile_id: document.getElementById('ba-prof').value,
-              set_gender: document.getElementById('ba-chk-gender').checked,
-              preferred_gender: parseInt(document.getElementById('ba-gender').value, 10),
-              set_map: document.getElementById('ba-chk-map').checked,
-              map_id: parseInt(document.getElementById('ba-map').value, 10),
-              set_zone: document.getElementById('ba-chk-zone').checked,
-              zone_mode: document.getElementById('ba-zmode').value,
-              zone_id: Math.max(0, parseInt(document.getElementById('ba-zid').value, 10) || 0),
-              set_proxy: document.getElementById('ba-chk-prx').checked,
-              proxy_id: customPrx ? 'custom' : document.getElementById('ba-prx').value,
-              custom_proxy: customPrx,
-              set_target_task: document.getElementById('ba-chk-task-ov').checked,
-              target_task_override: Math.max(0, parseInt(document.getElementById('ba-task-ov').value, 10) || 0),
-              set_target_power: document.getElementById('ba-chk-pow-ov').checked,
-              target_power_override: Math.max(0, parseInt(document.getElementById('ba-pow-ov').value, 10) || 0),
-            });
-            window.MX.modal.close();
-            window.MX.toast(`Đã cập nhật ${ids.length} tài khoản!`, 'ok');
-            await window.MX.refreshBootstrap();
-          } catch (err) {
-            window.MX.toast(String(err), 'err');
-          }
-        }
-      }
-    ]);
-    bindCustomProxyBlock('ba-prx', 'ba-prx', () => document.getElementById('ba-sv')?.value || '', () => {
-      const chk = document.getElementById('ba-chk-prx');
-      if (chk) chk.checked = true;
-    });
-    window.MX.Milestones.bindPresetInput('ba-task-preset', 'ba-task-ov', () => {
-      const chk = document.getElementById('ba-chk-task-ov');
-      if (chk) chk.checked = true;
-    });
-    [['ba-prof', 'ba-chk-prof'], ['ba-gender', 'ba-chk-gender'], ['ba-tag', 'ba-chk-tag'], ['ba-sv', 'ba-chk-sv'], ['ba-map', 'ba-chk-map'], ['ba-zmode', 'ba-chk-zone'], ['ba-zid', 'ba-chk-zone'], ['ba-task-ov', 'ba-chk-task-ov'], ['ba-pow-ov', 'ba-chk-pow-ov']].forEach(([fId, cId]) => {
-      const fEl = document.getElementById(fId), cEl = document.getElementById(cId);
-      if (fEl && cEl) { const fn = () => { cEl.checked = true; }; fEl.addEventListener('change', fn); fEl.addEventListener('input', fn); }
-    });
-  }
-
-  function buildXRayInnerHtml(row) {
-    const a = row.account;
-    const rt = row.runtime;
-    const esc = window.MX.esc;
-    const priv = window.MX.privacy;
-    const dispChar = priv.maskChar(rt.char_name, 'Chưa vào game');
-    const modeLabel = rt.running ? (rt.headless ? '👻 Treo ngầm Headless (0 cửa sổ)' : '👁 Có cửa sổ') : '● Đang nghỉ';
-    const curPow = effectivePower(row);
-    const pct = a.done ? 100 : Math.max(0, Math.min(100, Number(rt.progress_pct || 0)));
-    const events = Array.isArray(rt.recent_events) ? rt.recent_events : [];
-    const logsHtml = events.length === 0
-      ? `<div class="text-dim" style="padding:10px;">Chưa có lịch sử hoạt động trong phiên này.</div>`
-      : events.map((line) => `<div style="padding:3px 0;border-bottom:1px solid rgba(255,255,255,0.06);font-family:Consolas,monospace;font-size:11.5px;">${esc(priv.maskText(line))}</div>`).join('');
-
-    return `
-      <div class="form-grid" style="margin-bottom:10px;">
-        <div class="card" style="padding:10px;margin:0;">
-          <div style="font-weight:700;color:#fde68a;margin-bottom:6px;">🎯 Tiến Độ Mốc &amp; Nhiệm Vụ</div>
-          <div class="small-sub"><b>Sức Mạnh:</b> <b class="text-gold">${fmtNum(curPow)}</b> ${rt.target_power > 0 ? `/ ${fmtNum(rt.target_power)}` : ''} (${pct}%)</div>
-          <div class="small-sub"><b>Tiềm Năng dư:</b> ${fmtNum(rt.potential || 0)} · <b>Tốc độ:</b> <span class="text-green">+${fmtShort(rt.power_per_min || 0)} SM/phút</span></div>
-          <div class="small-sub"><b>Chỉ số gốc:</b> HP <b>${rt.hp_goc || 0}</b> · KI <b>${rt.mp_goc || 0}</b> · SĐ <b class="text-gold">${rt.sd_goc || 0}</b></div>
-          <div class="small-sub"><b>Thể lực:</b> <b class="${(rt.stamina || 0) <= 100 ? 'text-red' : ((rt.stamina || 0) <= 300 ? 'text-gold' : 'text-green')}">${rt.stamina || 0} / ${rt.max_stamina || 0}</b>${rt.magic_tree_level > 0 ? ` · <b>Cây đậu:</b> <span class="text-green">Lv${rt.magic_tree_level}</span>` : ''}</div>
-          <div class="small-sub"><b>Nhiệm vụ:</b> <span class="text-sky">${esc(priv.maskText(rt.task_title || ('NV #' + effectiveTask(row))))}</span></div>
-          <div class="small-sub"><b>Bang hội:</b> ${rt.has_clan ? `<span class="text-green">${esc(priv.isOn() ? 'Bang •••' : (rt.clan_name || ''))}</span>` : 'Chưa vào bang'}</div>
-          <div class="small-sub"><b>Trạng thái FSM:</b> ${fsmBadge(rt, a)} — ${esc(priv.maskText(rt.status_text || '—'))}</div>
-        </div>
-        <div class="card" style="padding:10px;margin:0;">
-          <div style="font-weight:700;color:#93c5fd;margin-bottom:6px;">📡 Vị Trí &amp; Chiến Đấu Live</div>
-          <div class="small-sub"><b>Chế độ:</b> ${modeLabel} ${rt.pid ? `· PID ${rt.pid}` : ''} ${fmtRamLive(rt).text ? `· ${fmtRamLive(rt).text}${rt.swarm_total_kb > 0 ? ` (tổng ${(rt.swarm_total_kb / 1024).toFixed(2)} MB)` : ''}` : ''}</div>
-          <div class="small-sub"><b>Nhân vật:</b> ${esc(dispChar)} (${esc(rt.planet || '—')}) · <b>SV:</b> ${esc(row.server_name || a.server_id)}</div>
-          <div class="small-sub"><b>Bản đồ:</b> ${esc(rt.map_name || '—')} (K${rt.zone_id} · ${rt.zone_players}/${rt.zone_max || 15}) · (${rt.cx || 0}, ${rt.cy || 0})</div>
-          <div class="small-sub"><b>Mục tiêu:</b> ${esc(priv.maskText(rt.target_mob || 'Đang di chuyển / đối thoại...'))}</div>
-          <div class="small-sub"><b>Nhịp đánh:</b> <b class="text-green">${rt.hits_per_min || 0} nhịp/phút</b> · Chiêu: ${esc(rt.active_skill || '—')}</div>
-          <div class="small-sub"><b>Tài sản:</b> 🪙${fmtShort(rt.gold || 0)} · 💎${rt.gem || 0}/${rt.gem_lock || 0} · Túi ${rt.bag_used || 0}/${rt.bag_max || 0}</div>
-          <div class="small-sub"><b>Bùa đang bật:</b> ${fmtCharmSummary(rt, a) ? `<span style="color:#d8b4fe;font-weight:700;">🔮 ${esc(fmtCharmSummary(rt, a))}</span>` : '<span class="text-dim">Chưa có / chưa đọc shop</span>'}</div>
-          <div class="small-sub"><b>Học kỹ năng:</b> ${(() => { const s = fmtSkillLearnInfo(rt, a); return s ? `<span style="color:${s.ready ? '#6ee7b7' : '#7dd3fc'};font-weight:700;">📚 ${esc(s.text)}</span>` : '<span class="text-dim">Không có skill đang hẹn giờ</span>'; })()}</div>
-        </div>
-      </div>
-      <div style="font-weight:700;color:#cbd5e1;margin-bottom:6px;">📜 25 Bước Nhiệm Vụ &amp; Hoạt Động Gần Nhất (Live)</div>
-      <div id="xray-log-scroll" style="max-height:240px;overflow:auto;background:#0b101b;border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
-        ${logsHtml}
-      </div>
-    `;
+  function openXRay(id) {
+    ui.xrayId = id;
+    window.MX.AccountModals.openAccountXRayModal(id, xrayHelpers(), () => { ui.xrayId = ''; });
   }
 
   function refreshOpenXRayIfNeeded() {
@@ -1252,106 +711,9 @@ window.MX.AccountsTab = (function () {
       return;
     }
     const prevScroll = document.getElementById('xray-log-scroll')?.scrollTop || 0;
-    rootEl.innerHTML = buildXRayInnerHtml(row);
+    rootEl.innerHTML = window.MX.AccountModals.buildXRayInnerHtml(row, xrayHelpers());
     const nextScrollEl = document.getElementById('xray-log-scroll');
     if (nextScrollEl) nextScrollEl.scrollTop = prevScroll;
-  }
-
-  function openAccountXRayModal(id) {
-    const row = (window.MX.state.rows || []).find((r) => r.account.id === id);
-    if (!row) return;
-    ui.xrayId = id;
-    const a = row.account;
-    const rt = row.runtime;
-    const dispUser = window.MX.privacy.maskUser(a.username, a.id);
-    const body = `<div id="xray-live-root">${buildXRayInnerHtml(row)}</div>`;
-
-    const footBtns = [];
-    if (rt.running && rt.headless) {
-      footBtns.push({
-        label: '👁 Mở có hình cầm tay',
-        cls: 'btn-sky',
-        onClick: async () => {
-          ui.xrayId = '';
-          window.MX.modal.close();
-          await window.MX.api.StartVisible([id]);
-          window.MX.toast('👁 Đang mở lại tab ở chế độ có hình...', 'ok');
-        }
-      });
-    } else if (rt.running && !rt.headless) {
-      footBtns.push({
-        label: '👻 Chuyển Treo ngầm',
-        cls: 'btn-secondary',
-        onClick: async () => {
-          ui.xrayId = '';
-          window.MX.modal.close();
-          await window.MX.api.StartHeadless([id]);
-          window.MX.toast('👻 Đang chuyển sang Treo ngầm Headless...', 'ok');
-        }
-      });
-    }
-    footBtns.push({
-      label: 'Đóng',
-      cls: 'btn-primary',
-      onClick: () => {
-        ui.xrayId = '';
-        window.MX.modal.close();
-      }
-    });
-    window.MX.modal.open(`🩻 Soi X-Quang Clone Live — ${dispUser}`, body, footBtns);
-  }
-
-  function openExportModal() {
-    const ids = Array.from(ui.selected);
-    const privOn = window.MX.privacy.isOn();
-    const body = privOn
-      ? `<div class="card text-gold">🙈 Đang bật chế độ <b>Che TK</b> — tạm khóa xuất danh sách để tránh lộ tài khoản / mật khẩu khi quay demo hoặc chụp màn hình.</div>`
-      : `
-      <div class="check-grid">
-        <label class="check-row"><input type="checkbox" id="ex-only-done" checked /> ✓ Chỉ xuất các acc ĐÃ ĐẠT MỐC (Xong)</label>
-        <label class="check-row"><input type="checkbox" id="ex-pass" checked /> Kèm mật khẩu</label>
-      </div>
-      <textarea id="ex-out" rows="9" readonly placeholder="Bấm Tạo Danh Sách để xuất (user|pass|SV|HànhTinh|SM|NV|TrạngThái)..."></textarea>
-    `;
-    if (privOn) {
-      window.MX.modal.open('⤓ Xuất Danh Sách Clone (Đang Che TK)', body, [
-        { label: 'Đóng', cls: 'btn-primary', onClick: () => window.MX.modal.close() }
-      ]);
-      return;
-    }
-    window.MX.modal.open(`⤓ Xuất Danh Sách Clone (${ids.length > 0 ? ids.length + ' đã chọn' : 'Tất cả'})`, body, [
-      {
-        label: 'Tạo Danh Sách',
-        cls: 'btn-secondary',
-        onClick: async () => {
-          const txt = await window.MX.api.ExportAccountsText(
-            ids,
-            document.getElementById('ex-only-done').checked,
-            document.getElementById('ex-pass').checked
-          );
-          document.getElementById('ex-out').value = txt || '(Chưa có tài khoản nào đạt điều kiện lọc)';
-        }
-      },
-      {
-        label: 'Copy Clipboard',
-        cls: 'btn-primary',
-        onClick: async () => {
-          const exOut = document.getElementById('ex-out');
-          const val = (exOut && exOut.value) ? exOut.value.trim() : '';
-          if (!val) { window.MX.toast('Hãy bấm Tạo Danh Sách trước khi copy!', 'info'); return; }
-          let copied = false;
-          try {
-            if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-              await navigator.clipboard.writeText(val); copied = true;
-            }
-          } catch (_) {}
-          if (!copied && exOut) {
-            try { exOut.focus(); exOut.select(); copied = document.execCommand('copy'); } catch (_) {}
-          }
-          window.MX.toast(copied ? 'Đã copy danh sách ra Clipboard!' : 'Không thể tự copy — hãy bôi đen Ctrl+C trong ô trên.', copied ? 'ok' : 'info');
-        }
-      }
-    ]);
   }
 
   return { render };

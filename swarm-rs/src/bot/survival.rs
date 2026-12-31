@@ -19,6 +19,7 @@ pub struct SurvivalEngine {
     pub home_recovery_cooldown_until_ms: i64,
     pub home_arrived_at_ms: i64,
     pub home_entered_at_ms: i64,
+    pub home_entered_seq: u64,
     pub home_chore_started_at_ms: i64,
     pub home_chore_cooldown_until_ms: i64,
     pub last_pea_harvest_ms: i64,
@@ -39,7 +40,18 @@ pub struct SurvivalEngine {
     pub chicken_pick_pending_until_ms: i64,
     pub chicken_pick_tries: u32,
     pub chicken_giveup_until_ms: i64,
+    pub chicken_last_move_ms: i64,
+    pub chicken_last_pick_ms: i64,
+    pub chicken_resynced: bool,
+    pub home_ttnl_charging: bool,
+    pub home_ttnl_started_ms: i64,
+    pub home_ttnl_start_hp: i64,
+    pub home_ttnl_start_mp: i64,
+    pub home_ttnl_last_tick_ms: i64,
+    pub home_ttnl_done_until_ms: i64,
+    pub home_heal_last_ms: i64,
     pub last_move_ms: i64,
+    pub last_ground_recover_ms: i64,
     pub last_bean_use_ms: i64,
     pub last_revive_ms: i64,
     pub last_tdlt_use_ms: i64,
@@ -78,6 +90,18 @@ pub struct SurvivalEngine {
 }
 
 impl SurvivalEngine {
+    pub fn on_reconnect(&mut self) {
+        self.need_home_recovery = false;
+        self.home_recovery_start_ms = 0;
+        self.home_arrived_at_ms = 0;
+        self.tdlt_travel_started_ms = 0;
+        self.tdlt_arrived_shop_ms = 0;
+        self.tdlt_buy_attempts = 0;
+        self.pea_upgrade_travel_started_ms = 0;
+        let mut dummy = Vec::new();
+        self.reset_home_visit_state(None, &mut dummy);
+    }
+
     pub fn mark_map_locked(&mut self, map_id: u16, unlock_task_id: i32) {
         self.locked_maps_until_task.insert(map_id, unlock_task_id);
     }
@@ -167,7 +191,10 @@ impl SurvivalEngine {
         let mut killed_by_wild_boss = false;
         let dead_now = st.is_die || st.hp <= 0;
         if dead_now && !self.was_dead_last_tick {
-            if let Some(boss) = find_dangerous_wild_boss(st) {
+            if crate::bot::windt_s4_combat::is_camp_map(st.map_id) {
+                // Inside Doanh Trại (`53..=62`), dying to Trung Úy Trắng / Bulon is a normal raid death:
+                // NEVER set `boss_power_gate` or blacklist the camp zone for 10m!
+            } else if let Some(boss) = find_dangerous_wild_boss(st) {
                 self.mark_boss_zone(st.map_id, st.zone_id, now_ms + 600_000);
                 killed_by_wild_boss = true;
                 msg = Some(format!("Bị {} hạ tại K{} -> khóa khu 10p", boss.name, st.zone_id));
@@ -284,7 +311,7 @@ impl SurvivalEngine {
         }
     }
 
-    fn step_magic_tree_action(
+    pub(crate) fn step_magic_tree_action(
         &mut self,
         st: &mut SessionState,
         want_harvest: bool,
@@ -365,175 +392,13 @@ impl SurvivalEngine {
         want_harvest || want_upgrade
     }
 
-    /// Xử lý việc ở Nhà mỗi lần về nhà (sau khi chết hồi sinh / mới login / về nâng đậu):
-    /// 1) Ăn Đùi gà (74) nếu chưa đầy HP/KI
-    /// 2) Thu hoạch đậu thần (chọn đúng "Thu hoạch", cấm bấm dòng tốn ngọc)
-    /// 3) Nâng cấp Cây Đậu Thần Lv2 nếu bật `auto_upgrade_pea_lv2` & đủ 5.000 vàng
-    /// 4) Rút đậu rương nếu hành trang hết đậu.
-    /// KHÔNG BAO GIỜ chủ động bỏ bãi giữa chừng khi đang up để chạy về nhà ăn đùi gà!
-    pub fn handle_home_chores(
-        &mut self,
-        st: &mut SessionState,
-        prof: &FarmProfile,
-        world: &SharedWorld,
-        nav: &mut Navigator,
-        now_ms: i64,
-        out: &mut Vec<Packet>,
-    ) -> Option<&'static str> {
-        let home_map = st.gender as u16 + 21;
-        if st.map_id != home_map {
-            self.home_entered_at_ms = 0;
-            self.home_chore_started_at_ms = 0;
-            self.home_chore_cooldown_until_ms = 0;
-            self.chicken_pick_pending_until_ms = 0;
-            self.chicken_pick_tries = 0;
-            self.chicken_giveup_until_ms = 0;
-            self.pea_upgrade_confirm_pending = false;
-            self.pea_upgrade_confirm_sent_at_ms = 0;
-            return None;
-        }
-        if self.home_entered_at_ms == 0 {
-            self.home_entered_at_ms = now_ms;
-        }
-        let target_pea_lvl = crate::bot::magic_tree::effective_pea_upgrade_target_level(prof);
-        self.observe_home_magic_tree(st, target_pea_lvl, now_ms);
-        if st.task.task_id < 1 {
-            return None;
-        }
-        let tree_menu_open = st.menu.as_ref().map(|m| m.is_magic_tree).unwrap_or(false);
-        let upgrade_busy = (self.pea_upgrade_confirm_pending && now_ms - self.last_pea_upgrade_ms <= 6_500)
-            || (self.pea_upgrade_confirm_sent_at_ms > 0 && now_ms - self.pea_upgrade_confirm_sent_at_ms < 3_000);
-        if now_ms < self.home_chore_cooldown_until_ms && !tree_menu_open && !upgrade_busy {
-            return None;
-        }
-
-        let chicken = st.items.iter().find(|i| matches!(i.template_id, 73 | 74 | 75)).cloned();
-        let wait_chicken_finish = self.chicken_pick_pending_until_ms > 0
-            && now_ms < self.chicken_pick_pending_until_ms
-            && (st.hp < st.hp_max || st.mp < st.mp_max);
-        let want_chicken = now_ms >= self.chicken_giveup_until_ms
-            && chicken.is_some()
-            && (st.hp < st.hp_max || st.mp < st.mp_max);
-        let bag_beans = st.count_beans_in_bag(world);
-        let can_accept_bean = st.bag.is_empty() || st.free_bag_slots() > 0 || (bag_beans > 0 && bag_beans < 10);
-        let want_harvest = prof.auto_harvest_pea
-            && st.magic_tree.present
-            && st.magic_tree.curr_peas > 0
-            && !st.magic_tree.is_update
-            && (can_accept_bean || tree_menu_open)
-            && now_ms >= self.pea_harvest_backoff_until_ms;
-        let reserve_for_clan = !st.has_clan()
-            && st.task.task_id >= 12
-            && prof.profile_clan_mode.starts_with("auto_create_");
-        let want_upgrade = st.magic_tree.present
-            && crate::bot::magic_tree::should_upgrade_pea_to_level(
-                target_pea_lvl,
-                st.magic_tree.level as i32,
-                st.magic_tree.is_update,
-                st.xu,
-                now_ms,
-                self.pea_upgrade_backoff_until_ms,
-                reserve_for_clan,
-            );
-        let box_pea = if !st.has_bean_in_bag() && st.free_bag_slots() > 0 {
-            st.box_items
-                .iter()
-                .flatten()
-                .find(|it| world.item_type(it.template_id) == 6 && it.quantity > 0)
-                .map(|it| it.index_ui)
-        } else {
-            None
-        };
-
-        if !want_chicken && !wait_chicken_finish && !want_harvest && !want_upgrade && box_pea.is_none() {
-            let wait_ms = if st.hp <= 1 || st.mp <= 1 { 3_500 } else { 1_500 };
-            let still_waiting_home_load = now_ms - self.home_entered_at_ms < wait_ms
-                && (st.hp < st.hp_max || st.mp < st.mp_max || !st.magic_tree.present || st.magic_tree.level <= 0);
-            if still_waiting_home_load {
-                if nav.is_busy() {
-                    nav.cancel();
-                }
-                return Some("Chờ tải Đùi gà & Cây đậu ở nhà...");
-            }
-            if tree_menu_open {
-                st.menu = None;
-            }
-            self.home_chore_started_at_ms = 0;
-            return None;
-        }
-
-        if self.home_chore_started_at_ms == 0 {
-            self.home_chore_started_at_ms = now_ms;
-        }
-        if now_ms - self.home_chore_started_at_ms > 15_000 {
-            if tree_menu_open {
-                st.menu = None;
-            }
-            self.home_chore_started_at_ms = 0;
-            self.pea_upgrade_confirm_pending = false;
-            self.pea_upgrade_confirm_sent_at_ms = 0;
-            self.chicken_pick_pending_until_ms = 0;
-            self.home_chore_cooldown_until_ms = now_ms + 18_000;
-            return None;
-        }
-        if nav.is_busy() {
-            nav.cancel();
-        }
-
-        if let Some(ch) = chicken {
-            if want_chicken {
-                if st.cy <= 24 {
-                    let fy = st
-                        .map_grid
-                        .as_ref()
-                        .map(|g| g.find_floor_y(&st.tile_types, st.cx, 336))
-                        .unwrap_or(336);
-                    move_toward(st, st.cx, fy, 240, true, now_ms, &mut self.last_move_ms, out);
-                    return Some("Đáp đất ở nhà ăn Đùi gà...");
-                }
-                let lres = self.home_loot.step_pick_item(
-                    st, &ch, now_ms, false, false, 120, 550, 500, 6, 15_000, out,
-                );
-                if lres == crate::bot::loot_pick::LootStepResult::Picked {
-                    self.chicken_pick_pending_until_ms = now_ms + 1_800;
-                    self.chicken_pick_tries += 1;
-                    if self.chicken_pick_tries >= 6 {
-                        self.chicken_giveup_until_ms = now_ms + 15_000;
-                        self.chicken_pick_tries = 0;
-                    }
-                }
-                return Some("Đang ăn Đùi gà nướng ở nhà...");
-            }
-        }
-        if wait_chicken_finish {
-            return Some("Chờ Đùi gà nướng hồi máu/KI...");
-        }
-
-        if want_harvest || want_upgrade {
-            self.step_magic_tree_action(st, want_harvest, want_upgrade, now_ms, out);
-            return Some(if want_harvest {
-                "Đang thu hoạch Đậu thần ở nhà..."
-            } else {
-                crate::bot::magic_tree::upgrade_status_label(st.magic_tree.level as i32, target_pea_lvl)
-            });
-        }
-
-        if let Some(b_idx) = box_pea {
-            if now_ms - self.last_box_withdraw_ms >= 1200 {
-                self.last_box_withdraw_ms = now_ms;
-                out.push(tx::get_item(0, b_idx));
-            }
-            return Some("Rút đậu từ rương nhà...");
-        }
-        Some("Đang hoàn tất việc ở nhà...")
-    }
-
     pub fn handle_zero_gem_home_recovery(
         &mut self,
         st: &mut SessionState,
         prof: &FarmProfile,
         world: &SharedWorld,
         nav: &mut Navigator,
+        has_bat_tu: bool,
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<&'static str> {
@@ -543,7 +408,11 @@ impl SurvivalEngine {
                 self.finish_home_recovery(now_ms + 60_000);
             }
             self.empty_ki_since_ms = 0;
-            return self.handle_home_chores(st, prof, world, nav, now_ms, out);
+            return self.handle_home_chores_ex(st, prof, world, nav, has_bat_tu, now_ms, out);
+        }
+        // CRITICAL: Always clear per-visit Home timers/loot/TTNL once the char leaves Home Map!
+        if self.home_entered_at_ms != 0 || self.home_ttnl_charging || self.home_chore_started_at_ms != 0 {
+            self.reset_home_visit_state(Some(st), out);
         }
         if st.is_die || st.hp <= 0 {
             self.empty_ki_since_ms = 0;

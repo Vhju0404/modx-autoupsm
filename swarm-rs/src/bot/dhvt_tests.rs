@@ -250,3 +250,26 @@ fn dhvt_rules_never_click_cancel_and_detect_eligible_exclusion_and_reg_pick_cap(
     assert!(is_on_task20_dhvt(20, 1, "Đại hội võ thuật"));
     assert!(!is_on_task20_dhvt(20, 2, "Báo cáo với Vua Vegeta"));
 }
+
+#[test]
+fn dhvt_sleep_wait_mode_does_not_travel_or_stand_at_map52_outside_slot() {
+    let world = mk_world_with_skills();
+    let graph = MapGraph::nro_default();
+    let mut prof = mk_windt_dhvt_profile("sleep", "fighter");
+    prof.dhvt_tournament_types = vec![4]; // Ngoại hạng: 12, 17, 22, 23h
+    let mut fsm = BotFsm::new(prof);
+    // 18:07 VN -> outside Ngoại hạng window (next is 22:00)
+    fsm.dhvt.test_clock_override = Some(mk_clock(18, 7));
+
+    let mut st = mk_inworld_state(19, 20, 1, "Đại hội võ thuật", 15_000_000);
+    let (pkts, _) = fsm.tick(&mut st, &graph, &world, 10_000);
+    assert_eq!(fsm.fsm_state, "SLEEP", "sleep wait mode must report SLEEP outside tournament window");
+    assert!(pkts.is_empty(), "must NOT send travel/anti-afk packets while waiting for QLTK to put account OFF");
+    assert_eq!(fsm.nav.target_map, None, "must NOT navigate to Map 52 in sleep mode outside window");
+
+    // At 21:58 VN (pre-wake 2m before 22:00) -> immediately heads to Map 52!
+    fsm.dhvt.test_clock_override = Some(mk_clock(21, 58));
+    let (_, _) = fsm.tick(&mut st, &graph, &world, 12_000);
+    assert_eq!(fsm.fsm_state, "TRAVEL");
+    assert_eq!(fsm.nav.target_map, Some(MAP_DHVT));
+}

@@ -313,6 +313,7 @@ fn windt_nv19_prereq_guard_stat_hold_and_completion_gate() {
     let mut live_st = SessionState::default();
     live_st.phase = ScreenPhase::InWorld;
     live_st.char_id = 999;
+    live_st.char_name = "windt19".into();
     live_st.gender = 2;
     live_st.map_id = 37;
     live_st.hp = 12_000;
@@ -332,4 +333,275 @@ fn windt_nv19_prereq_guard_stat_hold_and_completion_gate() {
         "Win DT must NOT exit on NV#19.1 Akkuman, got events: {:?}",
         tick_evs
     );
+
+    // Win DT per-account override_map_id MUST beat stage2_farm_map_id, and NV#20.0 < 15M must NOT finish nv20_15m!
+    let mut prof15m = FarmProfile::default();
+    prof15m.milestone_mode = "windt_nv17".into();
+    prof15m.target_task_id = 20;
+    prof15m.target_power = 15_000_000;
+    prof15m.stage2_use_stage1 = false;
+    prof15m.stage2_farm_map_id = 19;
+    let mut fsm15 = BotFsm::new(prof15m);
+    fsm15.override_map_id = Some(37);
+    let mut st20 = SessionState::default();
+    st20.phase = ScreenPhase::InWorld;
+    st20.char_id = 999;
+    st20.char_name = "windt15m".into();
+    st20.gender = 2;
+    st20.map_id = 37;
+    st20.hp = 12_000;
+    st20.hp_max = 12_000;
+    st20.mp = 1_200;
+    st20.mp_max = 1_200;
+    st20.hp_goc = 10_000;
+    st20.mp_goc = 1_000;
+    st20.dam_goc = 300;
+    st20.task.task_id = 20;
+    st20.task.index = 0;
+    st20.task.sub_names = vec!["Đạt 15.000.000 sức mạnh".into()];
+    st20.power = 9_503_175;
+    assert_eq!(fsm15.resolve_grind_map(&st20), 37, "per-account WinDT map override must beat stage2_farm_map_id");
+    let (_pkts2, evs_low) = fsm15.tick(&mut st20, &g, &w, 6_000);
+    assert!(
+        !evs_low.iter().any(|e| matches!(e, BotEvent::MilestoneDone(_) | BotEvent::RequestExit)),
+        "Win DT 15M stage MUST NOT finish at 9.5M SM"
+    );
+    st20.is_loading_map = false;
+    st20.power = 15_100_000;
+    let (_pkts3, evs_done) = fsm15.tick(&mut st20, &g, &w, 7_000);
+    assert!(
+        evs_done.iter().any(|e| matches!(e, BotEvent::MilestoneDone(msg) if msg.contains("Win DT · NV#20 15M"))),
+        "Win DT 15M stage must emit clean stage label upon reaching 15M SM, got: {:?}",
+        evs_done
+    );
+}
+
+#[test]
+fn windt_group_auto_zone_escapes_broly_to_clean_high_zone_instead_of_freezing() {
+    use crate::state::{OtherCharState, ZoneEntry};
+
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "windt_nv17".into();
+    prof.group_farm_enabled = true;
+    prof.group_by_clan = true;
+    prof.farm_map_id = 19;
+    prof.farm_zone_id = -1;
+    prof.zone_strategy = "empty".into();
+
+    let w = make_world_with_items(vec![]);
+    let g = MapGraph::nro_default();
+    let mut fsm = BotFsm::new(prof);
+    // QLTK sends group_farm_sync with zone_id=-1 (auto zone, zone_pinned=false)
+    fsm.group_drop.apply_group_farm_sync(true, 19, -1, false, 343, 3, true, false);
+
+    let mut st = SessionState::default();
+    st.phase = ScreenPhase::InWorld;
+    st.char_id = 777;
+    st.char_name = "broly_escape".into();
+    st.gender = 2;
+    st.clan_id = 42;
+    st.map_id = 19;
+    st.zone_id = 7;
+    st.map_entered_ms = 1_000;
+    st.cx = 400;
+    st.cy = 360;
+    st.hp = 20_000;
+    st.hp_max = 20_000;
+    st.mp = 10_000;
+    st.mp_max = 10_000;
+    st.hp_goc = 20_000;
+    st.mp_goc = 10_000;
+    st.dam_goc = 300;
+    st.power = 12_000_000;
+    st.task.task_id = 19;
+    st.task.index = 2;
+    st.others.push(OtherCharState {
+        char_id: -501,
+        clan_id: -1,
+        name: "Broly 2".into(),
+        gender: 2,
+        type_pk: 5,
+        c_flag: 0,
+        hp: 500_000,
+        max_hp: 500_000,
+        x: 420,
+        y: 360,
+        is_die: false,
+    });
+
+    // Tick 1: MUST send open_ui_zone (cmd=29) instead of returning None and freezing at hpm=0!
+    let (pkts1, _evs1) = fsm.tick(&mut st, &g, &w, 10_000);
+    assert!(
+        pkts1.iter().any(|p| p.cmd == 29),
+        "group_farm with zone_id=-1 MUST open zone list to escape Broly, got cmds: {:?}",
+        pkts1.iter().map(|p| p.cmd).collect::<Vec<_>>()
+    );
+
+    // Server returns 30 zones (Super 3 M19 style): escaping from K7 MUST jump directly to clean K15+!
+    st.zones = (0..30)
+        .map(|z| ZoneEntry { zone_id: z, num_players: 0, max_players: 15 })
+        .collect();
+    st.zones_updated_ms = 10_200;
+    let (pkts2, _evs2) = fsm.tick(&mut st, &g, &w, 10_500);
+    let sw = pkts2.iter().find(|p| p.cmd == 21).expect("must send request_change_zone(cmd=21)");
+    assert_eq!(sw.data.first().copied(), Some(15), "must jump out of K0..K14 Broly cluster to K15");
+}
+
+#[test]
+fn home_repeat_visit_elevated_table_chicken_and_no_chicken_ttnl_never_leave_at_hp1() {
+    use crate::state::ItemMapState;
+    use crate::world::shared::{MapGrid, SkillMeta, T_TOP};
+
+    let w = make_world_with_items(vec![]);
+    {
+        let mut m = w.meta.write().unwrap();
+        m.skills.insert(
+            80,
+            SkillMeta {
+                skill_id: 80,
+                template_id: 8,
+                point: 1,
+                name: "Tái tạo năng lượng".into(),
+                skill_type: 2,
+                mana_use_type: 0,
+                mana_use: 0,
+                cooldown_ms: 0,
+                dx: 0,
+                dy: 0,
+                max_fight: 0,
+                damage: 0,
+            },
+        );
+    }
+    let g = MapGraph::nro_default();
+    let mut prof = FarmProfile::default();
+    prof.milestone_mode = "windt_nv17".into();
+    prof.target_task_id = 20;
+    prof.target_power = 15_000_000;
+    prof.farm_map_id = 19;
+    prof.auto_skill3 = true;
+    prof.auto_harvest_pea = false;
+    let mut fsm = BotFsm::new(prof);
+
+    // Map 23 grid with floor at y=336 (gy=14 T_TOP)
+    let tmw = 32u16;
+    let tmh = 20u16;
+    let mut types = vec![0i32; (tmw * tmh) as usize];
+    for x in 0..tmw as usize {
+        types[14 * tmw as usize + x] = T_TOP;
+    }
+    let grid = std::sync::Arc::new(MapGrid { tmw, tmh, maps: vec![0; (tmw * tmh) as usize] });
+
+    let mut st = SessionState::default();
+    st.phase = ScreenPhase::InWorld;
+    st.char_id = 888;
+    st.char_name = "esmwsv4".into();
+    st.gender = 2; // Xayda -> home map 23
+    st.map_id = 23;
+    st.map_seq = 1;
+    st.map_grid = Some(grid.clone());
+    st.tile_types = types.clone();
+    st.cx = 420;
+    st.cy = 336;
+    st.hp = 1;
+    st.hp_max = 20_020;
+    st.mp = 9_996;
+    st.mp_max = 10_000;
+    st.power = 13_893_195;
+    st.task.task_id = 20;
+    st.task.index = 0;
+    st.skill_ids = vec![80];
+    st.magic_tree.present = true;
+    st.magic_tree.level = 1;
+
+    // 1. Visit #1 with elevated table chicken (x=520, y=300 vs floor y=336 -> dy=36 <= 38 < 40)
+    st.items = vec![ItemMapState { item_map_id: 0, template_id: 74, x: 520, y: 300, player_id: -1 }];
+    let (p1, _) = fsm.tick(&mut st, &g, &w, 5_000);
+    assert!(p1.iter().any(|p| p.cmd == -7), "Visit #1 must move along floor toward elevated table chicken");
+    assert_eq!(st.cy, 336, "Must remain grounded at y=336 (not hover in air) when table dy=36<=38");
+    let (p2, _) = fsm.tick(&mut st, &g, &w, 5_150);
+    assert!(p2.iter().any(|p| p.cmd == -20), "Visit #1 must pick elevated table chicken from floor y=336");
+    st.items.clear();
+    st.hp = 20_020;
+    st.mp = 10_000;
+
+    // Leave Home -> Map 19: MUST reset home_entered_at_ms & home_chore timers!
+    st.map_id = 19;
+    st.map_seq = 2;
+    let _ = fsm.tick(&mut st, &g, &w, 10_000);
+    assert_eq!(fsm.survival.home_entered_at_ms, 0, "Leaving home MUST reset home_entered_at_ms");
+
+    // 2. Visit #2 (10 minutes later after death): respawns at Map 23 with HP=1, chicken arrives 1s later!
+    st.map_id = 23;
+    st.map_seq = 3;
+    st.cx = 420;
+    st.cy = 336;
+    st.hp = 1;
+    st.mp = 9_996;
+    st.items.clear();
+    let _ = fsm.tick(&mut st, &g, &w, 610_000);
+    assert_eq!(fsm.fsm_state, "BUFF", "Visit #2 MUST wait for delayed chicken instead of instant walk-out");
+    assert!(!fsm.nav.is_busy(), "Must NOT start nav to Map 19 at HP=1 during 3.5s load wait");
+    // Delayed chicken spawns at +1s -> walks & eats it!
+    st.items = vec![ItemMapState { item_map_id: 0, template_id: 74, x: 450, y: 336, player_id: -1 }];
+    let (p_eat, _) = fsm.tick(&mut st, &g, &w, 611_000);
+    assert!(p_eat.iter().any(|p| p.cmd == -20), "Visit #2 must eat newly spawned chicken leg (cmd=-20)");
+
+    // 3. Visit #3: NO chicken on home map at all (already eaten / cooldown) + HP=1/20020 + NO bean:
+    //    After 3.5s load wait, Xayda MUST cast Home TTNL instead of walking out to Map 19 at HP=1!
+    st.map_id = 19;
+    st.map_seq = 4;
+    let _ = fsm.tick(&mut st, &g, &w, 620_000);
+    st.map_id = 23;
+    st.map_seq = 5;
+    st.hp = 1;
+    st.mp = 9_996;
+    st.items.clear();
+    let _ = fsm.tick(&mut st, &g, &w, 630_000); // wait starts
+    let (p_ttnl, _) = fsm.tick(&mut st, &g, &w, 634_000); // past 3.5s wait -> start Home TTNL!
+    assert_eq!(fsm.fsm_state, "BUFF", "Must stay at Home charging TTNL instead of TRAVEL at HP=1");
+    assert!(!fsm.nav.is_busy(), "Must NOT leave Home at HP=1 when TTNL is available");
+    assert!(
+        p_ttnl.iter().any(|p| p.cmd == -45 && p.data.first() == Some(&1)),
+        "Must send TTNL start (cmd=-45 sub=1) at Home, got: {:?}",
+        p_ttnl.iter().map(|p| p.cmd).collect::<Vec<_>>()
+    );
+    // Once HP recovers >= 90%, sends TTNL stop (sub=3) cleanly!
+    st.hp = 19_000;
+    st.mp = 10_000;
+    let (p_stop, _) = fsm.tick(&mut st, &g, &w, 636_000);
+    assert!(
+        p_stop.iter().any(|p| p.cmd == -45 && p.data.first() == Some(&3)),
+        "Must send TTNL stop (cmd=-45 sub=3) once Home HP/KI >= 90%"
+    );
+
+    // 4. Full HP/KI but low Stamina at Home -> MUST eat free chicken leg!
+    st.map_id = 23;
+    st.map_seq = 6;
+    st.cx = 440;
+    st.cy = 336;
+    st.hp = 20_020;
+    st.mp = 10_000;
+    st.stamina = 300;
+    st.max_stamina = 1_000;
+    st.items = vec![ItemMapState { item_map_id: 1, template_id: 74, x: 450, y: 336, player_id: -1 }];
+    let (p_stam, _) = fsm.tick(&mut st, &g, &w, 640_000);
+    assert!(p_stam.iter().any(|p| p.cmd == -20), "Must eat free chicken leg when stamina < max_stamina");
+
+    // 5. No chicken + no TTNL + bag bean (tpl=60) at HP=1 -> waits 3.5s then eats real bean tpl=60 (not hardcoded 13)!
+    {
+        let mut m = w.meta.write().unwrap();
+        m.items.insert(60, crate::world::shared::ItemTemplateMeta { id: 60, item_type: 6, gender: 3, name: "Đậu thần cấp 2".into(), str_require: 0 });
+    }
+    st.skill_ids.clear();
+    st.items.clear();
+    st.map_seq = 7;
+    st.hp = 1;
+    st.mp = 1;
+    st.hp_potion = 5;
+    st.bag = vec![Some(crate::state::ItemSlot { template_id: 60, quantity: 5, index_ui: 0, options: vec![] })];
+    let _ = fsm.tick(&mut st, &g, &w, 650_000);
+    let (p_bean, _) = fsm.tick(&mut st, &g, &w, 654_000);
+    let use_pkt = p_bean.iter().find(|p| p.cmd == -43).expect("must fall back to real bag bean when home has no chicken/TTNL");
+    assert_eq!(use_pkt.data, vec![0, 1, 255, 0, 60], "must use real bean template 60");
 }

@@ -7,7 +7,7 @@ use crate::world::shared::{is_air_map, SharedWorld, SkillMeta};
 use crate::world::xmap::teleport_to_capped;
 
 pub const MIN_GLOBAL_ATTACK_GAP_MS: i64 = 320;
-pub const MIN_SKILL_SWITCH_GAP_MS: i64 = 360;
+pub const MIN_SKILL_SWITCH_GAP_MS: i64 = 385;
 pub const SKILL_SWITCH_COOLDOWN_MS: i64 = 700;
 
 pub const PUNCH_PRIORITY: [i8; 3] = [0, 2, 4];
@@ -304,7 +304,10 @@ pub fn resolve_effective_zone_config_pure(
         } else {
             farm_zone_id as i8
         };
-        return (if z >= 0 { "fixed".into() } else { "empty".into() }, z, true);
+        if z >= 0 {
+            return ("fixed".into(), z, true);
+        }
+        return ("empty".into(), -1, false);
     }
     if override_zone_mode == "fixed" && override_zone_id >= 0 {
         return ("fixed".into(), override_zone_id, false);
@@ -330,8 +333,12 @@ pub fn pick_safe_best_zone(
     forced_switch: bool,
     zones: &[(i8, i8, i8, bool)],
 ) -> Option<i8> {
+    let mut best_high: Option<(i8, i8)> = None;
     let mut best: Option<(i8, i8)> = None;
     let mut fallback: Option<(i8, i8)> = None;
+    // On high-zone maps (e.g. Super 3 M19 with 100+ zones), wild Broly clusters in K0..K14;
+    // when escaping a forced boss/blacklist switch from K0..K14, jump directly to a clean K15+ zone.
+    let prefer_high_zone = forced_switch && zones.len() > 20 && current_zone < 15;
     for &(zid, num_p, raw_cap, blacklisted) in zones {
         if zid == current_zone || blacklisted {
             continue;
@@ -345,11 +352,19 @@ pub fn pick_safe_best_zone(
         }
         let under_max = max_players <= 0 || (num_p as i32) < max_players;
         let strictly_quieter = forced_switch || (num_p as i32) < cur_other_players;
-        if under_max && strictly_quieter && best.map(|(_, c)| num_p < c).unwrap_or(true) {
-            best = Some((zid, num_p));
+        if under_max && strictly_quieter {
+            if prefer_high_zone && zid >= 15 && best_high.map(|(_, c)| num_p < c).unwrap_or(true) {
+                best_high = Some((zid, num_p));
+            }
+            if best.map(|(_, c)| num_p < c).unwrap_or(true) {
+                best = Some((zid, num_p));
+            }
         }
     }
-    best.map(|(z, _)| z).or_else(|| if forced_switch { fallback.map(|(z, _)| z) } else { None })
+    best_high
+        .or(best)
+        .map(|(z, _)| z)
+        .or_else(|| if forced_switch { fallback.map(|(z, _)| z) } else { None })
 }
 
 pub fn compute_effective_skill_cooldown_ms_with_stale(
@@ -416,6 +431,12 @@ pub fn instant_blink_to(
         st.map_grid
             .as_ref()
             .map(|g| g.find_floor_y(&st.tile_types, tx, dst_y))
+            .unwrap_or(dst_y)
+            .clamp(2, max_h)
+    } else if !air {
+        st.map_grid
+            .as_ref()
+            .map(|g| crate::world::ground_guard::clamp_safe_move_y(g, &st.tile_types, st.map_id, st.cx, st.cy, tx, dst_y))
             .unwrap_or(dst_y)
             .clamp(2, max_h)
     } else {

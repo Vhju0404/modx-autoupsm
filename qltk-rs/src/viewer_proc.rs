@@ -45,9 +45,15 @@ pub struct ViewerWindowInfo {
 }
 
 /// Extract deterministic `(group_rank, stt)` from window title so windows always auto-arrange
-/// strictly in ascending STT order (`1, 2, 3, ..., 10, 11, ...`), Tab 1 first then WinDT.
+/// strictly in ascending STT order (`1, 2, 3, ..., 10, 11, ...`), Tab 1 first then WinDT then Skill.
 pub fn parse_window_sort_key(title: &str) -> (u8, usize) {
-    let group_rank = if title.contains("WinDT") { 1 } else { 0 };
+    let group_rank = if title.contains("WinDT") {
+        1
+    } else if title.contains("Skill") {
+        2
+    } else {
+        0
+    };
     let digits: String = title.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
     let stt = digits.parse::<usize>().unwrap_or(usize::MAX);
     (group_rank, stt)
@@ -56,6 +62,7 @@ pub fn parse_window_sort_key(title: &str) -> (u8, usize) {
 pub struct ViewerManager {
     base_dir: PathBuf,
     inner: Arc<Mutex<ViewerInner>>,
+    on_hwnd_ready: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
 }
 
 struct ViewerInner {
@@ -73,7 +80,12 @@ impl ViewerManager {
                 windows: HashMap::new(),
                 last_arranged_hwnds: Vec::new(),
             })),
+            on_hwnd_ready: Arc::new(Mutex::new(None)),
         }
+    }
+
+    pub fn set_on_hwnd_ready(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_hwnd_ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(cb);
     }
 
     pub fn resolve_client_exe(&self) -> (PathBuf, PathBuf) {
@@ -113,18 +125,33 @@ impl ViewerManager {
     }
 
     pub fn get_hwnd(&self, account_id: &str) -> usize {
-        let mut g = self.inner.lock().unwrap();
-        if let Some(w) = g.windows.get_mut(account_id) {
-            if !util::is_process_alive(w.pid) {
+        let (pid, cur_hwnd) = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match g.windows.get(account_id) {
+                Some(w) => (w.pid, w.hwnd),
+                None => return 0,
+            }
+        };
+        if !util::is_process_alive(pid) {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.windows.get(account_id).map(|w| w.pid) == Some(pid) {
                 g.windows.remove(account_id);
-                return 0;
             }
-            if w.hwnd == 0 || !util::is_valid_window(w.hwnd) {
-                w.hwnd = util::find_any_main_window_by_pid(w.pid);
-            }
-            return w.hwnd;
+            return 0;
         }
-        0
+        if cur_hwnd != 0 && util::is_valid_window(cur_hwnd) {
+            return cur_hwnd;
+        }
+        let found = util::find_any_main_window_by_pid(pid);
+        if found != 0 {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(w) = g.windows.get_mut(account_id) {
+                if w.pid == pid {
+                    w.hwnd = found;
+                }
+            }
+        }
+        found
     }
 
     /// Spawn a real interactive full Pure Rust NRO v250 client (`game\nro-client.exe`)
@@ -266,17 +293,28 @@ impl ViewerManager {
         }
 
         let inner_c = self.inner.clone();
+        let ready_cb_slot = self.on_hwnd_ready.clone();
         let aid = account_id.to_string();
         let title_owned = spec.window_title.clone();
         std::thread::spawn(move || {
-            for _ in 0..60 {
+            for _ in 0..250 {
                 let h = util::find_any_main_window_by_pid(pid);
                 if h != 0 {
                     util::set_window_title(h, &title_owned);
-                    let mut g = inner_c.lock().unwrap();
-                    if let Some(w) = g.windows.get_mut(&aid) {
-                        if w.pid == pid {
-                            w.hwnd = h;
+                    let mut updated = false;
+                    {
+                        let mut g = inner_c.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(w) = g.windows.get_mut(&aid) {
+                            if w.pid == pid {
+                                w.hwnd = h;
+                                updated = true;
+                            }
+                        }
+                    }
+                    if updated {
+                        let cb = ready_cb_slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(cb) = cb {
+                            cb();
                         }
                     }
                     break;
@@ -284,7 +322,7 @@ impl ViewerManager {
                 if !util::is_process_alive(pid) {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(80));
+                std::thread::sleep(Duration::from_millis(100));
             }
             let clean_exit = child
                 .wait()
@@ -394,26 +432,50 @@ impl ViewerManager {
     }
 
     pub fn visible_hwnds_ordered(&self) -> Vec<usize> {
-        let mut g = self.inner.lock().unwrap();
+        // Snapshot under lock, then run Win32 PID/HWND resolution OUTSIDE the mutex
+        // so EnumWindows never blocks telemetry/watchdog callers of is_open()/get_hwnd().
+        let snap: Vec<(String, u32, usize, bool, u8, usize, u64)> = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.windows
+                .iter()
+                .map(|(aid, w)| (aid.clone(), w.pid, w.hwnd, w.hidden, w.group_rank, w.stt, w.open_seq))
+                .collect()
+        };
         let mut entries: Vec<(u8, usize, u64, usize)> = Vec::new();
-        let mut dead = Vec::new();
-        for (aid, w) in g.windows.iter_mut() {
-            if !util::is_process_alive(w.pid) {
-                dead.push(aid.clone());
+        let mut dead: Vec<(String, u32)> = Vec::new();
+        let mut discovered: Vec<(String, u32, usize)> = Vec::new();
+        for (aid, pid, mut hwnd, hidden, group_rank, stt, open_seq) in snap {
+            if !util::is_process_alive(pid) {
+                dead.push((aid, pid));
                 continue;
             }
-            if w.hidden {
+            if hidden {
                 continue;
             }
-            if w.hwnd == 0 || !util::is_valid_window(w.hwnd) {
-                w.hwnd = util::find_any_main_window_by_pid(w.pid);
+            if hwnd == 0 || !util::is_valid_window(hwnd) {
+                hwnd = util::find_any_main_window_by_pid(pid);
+                if hwnd != 0 {
+                    discovered.push((aid, pid, hwnd));
+                }
             }
-            if w.hwnd != 0 {
-                entries.push((w.group_rank, w.stt, w.open_seq, w.hwnd));
+            if hwnd != 0 {
+                entries.push((group_rank, stt, open_seq, hwnd));
             }
         }
-        for d in dead {
-            g.windows.remove(&d);
+        if !dead.is_empty() || !discovered.is_empty() {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            for (aid, pid) in dead {
+                if g.windows.get(&aid).map(|w| w.pid) == Some(pid) {
+                    g.windows.remove(&aid);
+                }
+            }
+            for (aid, pid, hwnd) in discovered {
+                if let Some(w) = g.windows.get_mut(&aid) {
+                    if w.pid == pid {
+                        w.hwnd = hwnd;
+                    }
+                }
+            }
         }
         entries.sort_by_key(|(grp, stt, seq, _)| (*grp, *stt, *seq));
         entries.into_iter().map(|(_, _, _, h)| h).collect()

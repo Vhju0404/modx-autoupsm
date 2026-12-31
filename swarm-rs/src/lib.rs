@@ -5,6 +5,7 @@
 pub mod accounts;
 pub mod bot;
 pub mod daemon;
+pub mod fresh_dns;
 pub mod ipc;
 pub mod proto;
 pub mod proxy;

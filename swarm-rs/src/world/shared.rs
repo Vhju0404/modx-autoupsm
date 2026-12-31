@@ -105,7 +105,7 @@ impl MapGrid {
         types.get(ty * self.tmw as usize + tx).copied().unwrap_or(0)
     }
 
-    /// Mirror `GameOps.FindFloorY(x, refY)`: nearest `T_TOP` surface tile.
+    /// Nearest valid walkable `T_TOP` surface tile (never sinks under floor crust).
     pub fn find_floor_y(&self, types: &[i32], x: i16, ref_y: i16) -> i16 {
         let pxw = self.pxw();
         let pxh = self.pxh();
@@ -113,8 +113,10 @@ impl MapGrid {
             return ref_y;
         }
         let cx = x.clamp(TILE_SIZE, (pxw - TILE_SIZE).max(TILE_SIZE));
+        if let Some(fy) = crate::world::ground_guard::find_walkable_floor_y(self, types, cx, ref_y) {
+            return fy;
+        }
         let start_y = ((ref_y.clamp(TILE_SIZE, pxh - TILE_SIZE)) / TILE_SIZE) * TILE_SIZE;
-
         let mut y = start_y;
         while y < pxh - TILE_SIZE {
             if (self.tile_type_at_pixel(types, cx, y) & T_TOP) == T_TOP {

@@ -67,9 +67,11 @@ pub struct LiveSnapshot {
 }
 
 pub struct App {
+    pub base_dir: PathBuf,
     pub store: Arc<Store>,
     pub mgr: Arc<Manager>,
     pub active_ui_port: Mutex<i32>,
+    pub cached_update: Mutex<Option<crate::updater::UpdateCheckResponse>>,
     rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     started: AtomicBool,
     emit_pending: AtomicBool,
@@ -95,11 +97,13 @@ impl App {
             }
         });
 
-        let mgr = Manager::new(base_dir, store.clone(), on_ui);
+        let mgr = Manager::new(base_dir.clone(), store.clone(), on_ui);
         let app = Arc::new(Self {
+            base_dir,
             store,
             mgr,
             active_ui_port: Mutex::new(20279),
+            cached_update: Mutex::new(None),
             rt_handle: Mutex::new(None),
             started: AtomicBool::new(false),
             emit_pending: AtomicBool::new(false),

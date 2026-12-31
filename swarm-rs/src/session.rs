@@ -12,9 +12,9 @@ use crate::proxy::random_session_id;
 use crate::relay::{drive_session_relay, on_server_rx, LiveRelayServer, SessionRelayCache};
 pub use crate::session_conn::{
     adaptive_telemetry_interval, apply_server_cmd, backup_registered_user, connect_backoff_duration,
-    create_char_busy_backoff, is_stop_signaled, preserve_login_cooldown_delay,
-    try_acquire_create_char_slot, wait_world_warmup, ActiveSessionGuard, LiveConn, ServerEndpoint,
-    SessionConfig, SessionOutcome, ViewerControl,
+    create_char_busy_backoff, is_dead_sticky_exit_err, is_stop_signaled,
+    preserve_login_cooldown_delay, try_acquire_create_char_slot, wait_world_warmup,
+    ActiveSessionGuard, LiveConn, ServerEndpoint, SessionConfig, SessionOutcome, ViewerControl,
 };
 use crate::state::{ScreenPhase, SessionState};
 use crate::text::{
@@ -104,6 +104,9 @@ async fn run_session_inner(
     let mut conn_err_streak: u32 = 0;
     let mut last_login_hb_at: Option<Instant> = None;
     let mut viewer = ViewerControl::default();
+    let mut ever_in_world = false;
+    let mut saved_analytics = crate::bot::stats_combat::CombatAnalytics::default();
+    let mut saved_totals: (u64, u64, u32, i64, i64, i64) = (0, 0, 0, 0, 0, 0);
     let max_attempts: u32 = if farm_enabled && cfg.farm_max_secs == 0 { u32::MAX } else { 8 };
     let mut attempt: u32 = 0;
 
@@ -137,20 +140,28 @@ async fn run_session_inner(
                 c
             }
             Err(e) => {
+                let err_str = e.to_string();
                 if verbose {
-                    println!("[{}] connect err: {}", cfg.cred.username, e);
+                    println!("[{}] connect err: {}", cfg.cred.username, err_str);
                 }
-                let wait_dur = connect_backoff_duration(conn_err_streak);
+                let dead_exit = cfg.base_proxy.is_sticky_template() && is_dead_sticky_exit_err(&err_str);
                 let first_err = conn_err_streak == 0;
+                let wait_dur = if dead_exit {
+                    connect_backoff_duration(if conn_err_streak < 6 { 1 } else { 2 })
+                } else {
+                    connect_backoff_duration(conn_err_streak)
+                };
                 conn_err_streak = conn_err_streak.saturating_add(1);
-                // Keep live sticky IP across transient single connect hiccups; rotate every 3 consecutive errors.
-                if cfg.base_proxy.is_sticky_template() && conn_err_streak % 3 == 0 {
+                // Rotate immediately on dead residential exit (`SOCKS5 rep=0x01/04/05/06`, HTTP 502/503/504);
+                // keep live sticky IP across transient single hiccups and rotate every 3 consecutive errors.
+                if dead_exit || (cfg.base_proxy.is_sticky_template() && conn_err_streak % 3 == 0) {
                     sticky_sid = random_session_id();
                 }
-                if first_err || last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
+                if first_err || dead_exit || last_login_hb_at.map(|t| t.elapsed() >= Duration::from_secs(10)).unwrap_or(true) {
                     last_login_hb_at = Some(Instant::now());
-                    let detail: String = e.to_string().chars().take(72).collect();
-                    let short = format!("Chờ proxy ({}, thử lại {}s)", detail, wait_dur.as_secs());
+                    let detail: String = err_str.chars().take(72).collect();
+                    let tag = if dead_exit { "đổi IP, " } else { "" };
+                    let short = format!("Chờ proxy ({}, {}thử lại {}s)", detail, tag, wait_dur.as_secs());
                     fsm.set_state("LOGIN", &short);
                     if let Some(b) = bridge.as_ref() {
                         b.send_event("login_heartbeat", &short);
@@ -164,6 +175,10 @@ async fn run_session_inner(
         };
 
         let mut st = SessionState::default();
+        st.analytics = std::mem::take(&mut saved_analytics);
+        st.analytics.clear_map_life();
+        (st.total_hits, st.mobs_killed, st.deaths, st.gained_power_accum, st.gained_potential_accum, st.gained_gold_accum) = saved_totals;
+        if ever_in_world { fsm.stats.relogs = fsm.stats.relogs.saturating_add(1); }
         fsm.on_reconnect();
         st.phase = ScreenPhase::Handshake;
         st.key_ready = true;
@@ -198,15 +213,9 @@ async fn run_session_inner(
             }
             if farm_enabled && cfg.farm_max_secs > 0 && start_epoch.elapsed().as_secs() >= cfg.farm_max_secs {
                 let out = SessionOutcome::InWorld {
-                    char_name: st.char_name.clone(),
-                    gender: st.gender,
-                    map_id: st.map_id,
-                    zone_id: st.zone_id,
-                    power: st.power,
-                    task_id: st.task.task_id,
-                    task_index: st.task.index,
-                    created_new,
-                    kyc_filled,
+                    char_name: st.char_name.clone(), gender: st.gender, map_id: st.map_id,
+                    zone_id: st.zone_id, power: st.power, task_id: st.task.task_id,
+                    task_index: st.task.index, created_new, kyc_filled,
                 };
                 conn.shutdown().await;
                 return out;
@@ -214,19 +223,7 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(
-                        cmd,
-                        &mut fsm,
-                        &mut st,
-                        &world,
-                        &mut conn,
-                        now_ms(),
-                        &mut pending_reg_ack_user,
-                        &mut live_is_guest,
-                        &mut viewer,
-                    )
-                    .await
-                    {
+                    if apply_server_cmd(cmd, &mut fsm, &mut st, &world, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest, &mut viewer).await {
                         conn.shutdown().await;
                         return SessionOutcome::StoppedByControl;
                     }
@@ -580,11 +577,9 @@ async fn run_session_inner(
                 ScreenPhase::InWorld => {
                     if world_entered_at.is_none() {
                         world_entered_at = Some(Instant::now());
+                        ever_in_world = true;
                         if cfg.skip_if_exists && !created_new {
-                            let out = SessionOutcome::AlreadyHasChar {
-                                char_name: st.char_name.clone(),
-                                map_id: st.map_id,
-                            };
+                            let out = SessionOutcome::AlreadyHasChar { char_name: st.char_name.clone(), map_id: st.map_id };
                             conn.shutdown().await;
                             return out;
                         }
@@ -673,6 +668,11 @@ async fn run_session_inner(
                                     need_reconnect_delay = Some(Duration::from_secs(6));
                                     break;
                                 }
+                                BotEvent::FastRelog(m) => {
+                                    if let Some(b) = bridge.as_ref() { b.send_event("quest_info", &m); }
+                                    need_reconnect_delay = Some(Duration::from_millis(1500));
+                                    break;
+                                }
                                 BotEvent::Custom(kind, m) => {
                                     if let Some(b) = bridge.as_ref() { b.send_event(&kind, &m); }
                                 }
@@ -734,10 +734,11 @@ async fn run_session_inner(
             }
         }
 
+        saved_analytics = std::mem::take(&mut st.analytics);
+        saved_totals = (st.total_hits, st.mobs_killed, st.deaths, st.gained_power_accum, st.gained_potential_accum, st.gained_gold_accum);
         if let Some(r) = live_relay.take() {
-            if r.paused_by_relay {
-                fsm.paused = false;
-            }
+            if let Some(b) = bridge.as_ref() { b.send_event("relay_reconnecting", ""); }
+            if r.paused_by_relay { fsm.paused = false; }
         }
         drop(create_permit);
         conn.shutdown().await;

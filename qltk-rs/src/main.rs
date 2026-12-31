@@ -4,6 +4,7 @@
 pub mod account_parser;
 pub mod app;
 pub mod captcha;
+pub mod fresh_dns;
 pub mod hub;
 pub mod loot;
 pub mod manager;
@@ -12,6 +13,7 @@ pub mod notify;
 pub mod proxy;
 pub mod shard_pool;
 pub mod store;
+pub mod updater;
 pub mod viewer_proc;
 pub mod win32;
 pub mod winhttp;
@@ -20,6 +22,10 @@ pub mod winhttp;
 mod cross_tests;
 #[cfg(test)]
 mod v320_qltk_tests;
+#[cfg(test)]
+mod windt_stage4_tests;
+#[cfg(test)]
+mod window_deadlock_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -133,9 +139,12 @@ fn main() {
         0
     };
 
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(6, 12))
+        .unwrap_or(6);
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .worker_threads(4)
+        .worker_threads(workers)
         .thread_name("qltk-tokio")
         .build()
     {
@@ -219,6 +228,7 @@ fn main() {
     let app_st = app.clone();
     let rt_st = rt.clone();
     let app_ar = app.clone();
+    let rt_ar = rt.clone();
     let app_fl = app.clone();
     let rt_fl = rt.clone();
     let app_ec = app.clone();
@@ -251,7 +261,10 @@ fn main() {
             });
         }),
         on_arrange: Arc::new(move || {
-            app_ar.mgr.arrange_all_windows();
+            let a = app_ar.clone();
+            rt_ar.spawn_blocking(move || {
+                a.mgr.arrange_all_windows();
+            });
         }),
         on_set_flag: Arc::new(move |ids, flag| {
             let a = app_fl.clone();
@@ -287,8 +300,28 @@ fn main() {
     let url_tray = ui_url.clone();
     let app_stop = app.clone();
     let rt_stop = rt.clone();
+    let app_upd = app.clone();
+    let rt_upd = rt.clone();
     let app_quit = app.clone();
     let rt_quit = rt.clone();
+
+    // Background startup update check (non-blocking, caches metadata for Web QLTK & logs if newer v3+ exists)
+    let app_bg_upd = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1600));
+        let st = crate::updater::check_update_status(&app_bg_upd.base_dir);
+        if st.has_update {
+            app_bg_upd.mgr.add_log(
+                "info",
+                "Updater",
+                &format!(
+                    "🚀 Đã có bản cập nhật mới {} (đang dùng {}) — bấm ⬆ Cập nhật hoặc chạy update.exe (giữ nguyên 100% data)!",
+                    st.latest_tag, st.current_version
+                ),
+            );
+        }
+        *app_bg_upd.cached_update.lock().unwrap_or_else(|e| e.into_inner()) = Some(st);
+    });
 
     run_tray_loop(TrayCallbacks {
         tooltip: tray_tooltip_text(actual_port as i32),
@@ -296,6 +329,23 @@ fn main() {
         icon_path: icon_path.to_string_lossy().to_string(),
         on_open_ui: Arc::new(show_native_dashboard),
         on_open_web_ui: Some(Arc::new(move || open_app_window(&url_tray))),
+        on_check_update: Some(Arc::new(move || {
+            let a = app_upd.clone();
+            let r = rt_upd.clone();
+            std::thread::spawn(move || {
+                let st = crate::updater::check_update_status(&a.base_dir);
+                *a.cached_update.lock().unwrap_or_else(|e| e.into_inner()) = Some(st.clone());
+                if st.has_update && st.has_updater_exe {
+                    r.block_on(async {
+                        a.mgr.set_auto_running_with_mode(false, "");
+                        a.mgr.stop_all_tabs().await;
+                    });
+                    if crate::updater::spawn_updater_detached(&a.base_dir, &st.download_url, &st.latest_tag).is_ok() {
+                        request_tray_quit();
+                    }
+                }
+            });
+        })),
         on_stop_all: Arc::new(move || {
             let a = app_stop.clone();
             rt_stop.spawn(async move {

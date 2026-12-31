@@ -8,6 +8,7 @@ pub mod clan_create;
 pub mod clan_join;
 pub mod combat;
 pub mod combat_helper;
+pub mod combat_prepos;
 pub mod daily;
 pub mod daily_db;
 pub mod dhvt;
@@ -16,6 +17,7 @@ pub mod dhvt_rules;
 pub mod fsm;
 pub mod fsm_helper;
 pub mod group_drop;
+pub mod home_chores;
 pub mod loot_pick;
 pub mod magic_tree;
 pub mod potential;
@@ -28,10 +30,15 @@ pub mod shop_gear_cache;
 pub mod skill3;
 pub mod skill_learn;
 pub mod skill_learn_standalone;
+pub mod stats;
+pub mod stats_combat;
 pub mod store_sell;
 pub mod survival;
 pub mod tuner;
 pub mod watchdog;
+pub mod windt_s4;
+pub mod windt_s4_camp;
+pub mod windt_s4_combat;
 #[cfg(test)]
 mod dhvt_tests;
 #[cfg(test)]
@@ -48,3 +55,5 @@ mod skill3_tests;
 mod skill_learn_tests;
 #[cfg(test)]
 mod v320_tests;
+#[cfg(test)]
+mod windt_s4_tests;

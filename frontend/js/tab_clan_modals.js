@@ -163,8 +163,8 @@ window.MX.ClanModals = (function () {
         </table>
       </div>
       <div class="field">
-        <label>Thêm acc Nhả Vàng (mỗi dòng: <code>user|pass</code> hoặc <code>user|pass|sv7</code>)</label>
-        <textarea id="gm-raw" rows="4" placeholder="nhavang01|matkhau01|sv7&#10;nhavang02|matkhau02|sv7"></textarea>
+        <label>Thêm acc Nhả Vàng (hỗ trợ <code>tk|mk|sv</code> · <code>User||sv7</code> · <code>User|sv7</code> · <code>User</code>)</label>
+        <textarea id="gm-raw" rows="4" placeholder="nhavang01|matkhau01|sv7&#10;User16325001||sv7&#10;User16325002|sv7"></textarea>
       </div>
       <div class="form-grid">
         <div class="field"><label>Server mặc định</label><select id="gm-sv">${serverOpts(defSv)}</select></div>

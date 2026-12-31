@@ -149,12 +149,10 @@ fn home_hp1_post_revive_eats_chicken_real_bean_and_clears_is_die() {
         player_id: -1,
     });
 
-    // Tick 1: clears stale is_die, eats real bean tpl=60, lands on ground (does NOT exit home at HP=1!)
+    // Tick 1: clears stale is_die, lands on ground for FREE chicken leg WITHOUT wasting bag bean!
     let (pkts1, _) = fsm.tick(&mut st, &graph, &world, 5000);
     assert!(!st.is_die, "stale is_die must clear at home when hp > 0");
-    let use_pkt = pkts1.iter().find(|p| p.cmd == -43).expect("must eat bean from bag");
-    // payload: [0, 1, -1, hi(60), lo(60)]
-    assert_eq!(use_pkt.data, vec![0, 1, 255, 0, 60], "must use real bean template 60, not hardcoded 13");
+    assert!(!pkts1.iter().any(|p| p.cmd == -43), "must NOT waste a bag bean at home when free chicken leg is present");
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home recovery instead of walking out at HP=1");
     assert!(st.cy > 24, "must descend from pod spawn cy=10");
 
@@ -168,6 +166,7 @@ fn home_hp1_post_revive_eats_chicken_real_bean_and_clears_is_die() {
     assert_eq!(fsm.fsm_state, "BUFF", "must stay in home until HP/MP actually recovers");
 
     // Once chicken heals HP/MP to full, exits home recovery cleanly
+    st.items.clear();
     st.hp = 500;
     st.mp = 200;
     let _ = fsm.tick(&mut st, &graph, &world, 6000);

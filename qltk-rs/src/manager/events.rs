@@ -153,7 +153,7 @@ impl Manager {
                 rt.pid = pid;
             }
             rt.last_heartbeat = now;
-            rt.headless = !self.viewers.is_open(account_id);
+            rt.headless = !self.viewers.is_open(account_id) && !self.wants_viewer(account_id);
         }
 
         let _ = self.hub.send_to(
@@ -235,7 +235,7 @@ impl Manager {
             rt.account_id = account_id.to_string();
             rt.running = true;
             rt.connected = true;
-            rt.headless = !viewer_open;
+            rt.headless = !viewer_open && !self.wants_viewer(account_id);
             rt.hwnd = self.viewers.get_hwnd(account_id);
             rt.paused = t.paused;
             rt.char_name = t.char_name.clone();
@@ -319,8 +319,8 @@ impl Manager {
                 rt.active_proxy = t.active_proxy;
             }
             rt.loot = norm_loot.clone();
-            rt.skh_count = skh_count;
-            rt.star_count = star_count;
+            rt.skh_count = skh_count; rt.star_count = star_count;
+            rt.train_stats = t.train_stats;
             rt.last_heartbeat = now;
 
             if rt.fsm_state != prev_state || rt.status_text != prev_status || rt.map_id != prev_map {
@@ -406,6 +406,9 @@ impl Manager {
         }
         for it in new_skh_drops {
             self.on_new_skh_dropped(&acc, it);
+        }
+        if t.map_id >= 0 && !t.char_name.is_empty() && !mark_done_now {
+            self.maybe_auto_open_relay(account_id);
         }
         self.notify_ui();
     }
@@ -706,6 +709,9 @@ impl Manager {
                     self.open_live_relay_viewer(account_id, port);
                 }
             }
+            "relay_detached" => self.handle_relay_detached(account_id),
+            "relay_timeout" => self.handle_relay_timeout(account_id),
+            "relay_reconnecting" => self.mark_relay_reconnecting(account_id),
             _ => {
                 if self.handle_challenge_event(account_id, &e.kind, &e.message) {
                     return;
@@ -761,6 +767,7 @@ impl Manager {
         if super::clan_join::is_cj_session_id(account_id) { self.handle_cj_exit(account_id, reason); return; }
         if super::windt::is_windt_session_id(account_id) { self.handle_windt_exit(account_id, reason); return; }
         if super::skill_tool::is_skill_session_id(account_id) { self.handle_skill_exit(account_id, reason); return; }
+        self.clear_want_viewer(account_id);
         let closed_v = self.viewers.close_viewer(account_id);
         self.hub.disconnect(account_id);
         let fatal = reason.to_ascii_lowercase().contains("proxy error") || reason.contains("FatalAuth");

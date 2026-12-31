@@ -153,23 +153,38 @@ pub fn extract_power_requirement(sub_low: &str) -> i64 {
     }
     let mut digits = String::new();
     let mut started = false;
-    for ch in sub_low.chars() {
+    let mut end_byte = sub_low.len();
+    for (idx, ch) in sub_low.char_indices() {
         if ch.is_ascii_digit() {
             started = true;
             digits.push(ch);
         } else if started && (ch == '.' || ch == ',') {
             continue;
         } else if started {
+            end_byte = idx;
             break;
         }
     }
     let Ok(mut val) = digits.parse::<i64>() else { return 0 };
-    if val < 1000 && !(f.contains("trieu") || f.contains("nghin") || f.contains("ngan")) {
+    let after_fold = fold_vi(&sub_low[end_byte..]);
+    let is_billion = after_fold.starts_with("ty") || after_fold.starts_with("ti") || f.contains("tysucmanh");
+    let is_million = after_fold.starts_with("trieu")
+        || after_fold.starts_with("tr")
+        || f.contains("trieu")
+        || f.contains("trsucmanh");
+    let is_thousand = after_fold.starts_with("nghin")
+        || after_fold.starts_with("ngan")
+        || after_fold.starts_with('k')
+        || f.contains("nghin")
+        || f.contains("ngan");
+    if val < 1000 && !(is_billion || is_million || is_thousand) {
         return 0;
     }
-    if f.contains("trieu") && val < 1000 {
+    if is_billion && val < 1000 {
+        val *= 1_000_000_000;
+    } else if is_million && val < 1000 {
         val *= 1_000_000;
-    } else if (f.contains("nghin") || f.contains("ngan")) && val < 1000 {
+    } else if is_thousand && val < 1000 {
         val *= 1_000;
     }
     val
@@ -228,6 +243,9 @@ pub fn resolve_effective_map_id(
     if sub_fold.contains("quylao") || sub_fold.contains("daokame") { return Some(5); }
     if sub_fold.contains("daoguru") { return Some(13); }
     if sub_fold.contains("vuavegeta") { return Some(20); }
+    if (st.task.task_id == 20 && st.task.index >= 2) || (st.task.task_id == 21 && st.task.index == 2) {
+        return Some(match st.gender { 1 => 13, 2 => 20, _ => 5 });
+    }
     if sub_fold.contains("kuku") || sub_fold.contains("thunglungnappa") { return Some(68); }
     if sub_fold.contains("mapdaudinh") || sub_fold.contains("vucnappa") { return Some(69); }
     if sub_fold.contains("rambo") || sub_fold.contains("nuinappa") { return Some(70); }
@@ -347,5 +365,14 @@ mod tests {
             "Kiểm tra lại\nbang hội".to_string(),
         ];
         assert_eq!(choose_quest_menu_index(&kame_live), 0);
+    }
+
+    #[test]
+    fn extract_power_requirement_parses_abbreviated_tr_and_full_trieu() {
+        assert_eq!(extract_power_requirement("đạt 30 tr sức mạnh"), 30_000_000);
+        assert_eq!(extract_power_requirement("đạt 25 triệu sức mạnh"), 25_000_000);
+        assert_eq!(extract_power_requirement("đạt 15.000.000 sức mạnh"), 15_000_000);
+        assert_eq!(extract_power_requirement("đạt 500 nghìn sức mạnh"), 500_000);
+        assert_eq!(extract_power_requirement("báo cáo với vua vegeta"), 0);
     }
 }

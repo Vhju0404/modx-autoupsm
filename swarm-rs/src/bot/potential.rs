@@ -26,6 +26,15 @@ pub fn resolve_effective_potential_config_for_task(prof: &FarmProfile, task_id: 
         let sd = if prof.target_sd > 0 { prof.target_sd } else { 300 };
         return ("stage3_seq", hp, ki, sd);
     }
+    if prof.is_windt_pipeline() && task_id == 21
+        && (prof.stage4_up25_hp > 0 || prof.stage4_up25_ki > 0 || prof.stage4_up25_sd > 0)
+    {
+        let (_, base_hp, base_ki, base_sd) = resolve_effective_potential_config(prof);
+        let hp = if prof.stage4_up25_hp > 0 { prof.stage4_up25_hp } else { base_hp };
+        let ki = if prof.stage4_up25_ki > 0 { prof.stage4_up25_ki } else { base_ki };
+        let sd = if prof.stage4_up25_sd > 0 { prof.stage4_up25_sd } else { base_sd };
+        return (mode, hp, ki, sd);
+    }
     if prof.is_windt_pipeline() && task_id >= 20 && !prof.stage2_use_stage1 {
         let hp = if prof.stage2_target_hp > 0 { prof.stage2_target_hp } else { 20_000 };
         let ki = if prof.stage2_target_ki > 0 { prof.stage2_target_ki } else { 2_000 };

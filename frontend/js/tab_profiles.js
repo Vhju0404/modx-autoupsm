@@ -280,7 +280,7 @@ window.MX.ProfilesTab = (function () {
                 <option value="auto_create_daily" ${clanMode === 'auto_create_daily' ? 'selected' : ''}>📜 Tự Tạo Bang — Làm NV Hằng Ngày Bò Mộng</option>
                 <option value="auto_create_farm" ${clanMode === 'auto_create_farm' ? 'selected' : ''}>⚔ Tự Tạo Bang — Tự cày vàng thường</option>
               </select>
-              <label style="margin-top:6px;">🛡 Số acc tối đa xin vào 1 Bang (1–20)</label>
+              <label id="p-maxclan-lbl" style="margin-top:6px;">${clanMode === 'join_list' ? '🛡 Số acc tối đa xin vào 1 Bang (1–20)' : '🛡 Tổng số acc tối đa trong 1 Bang (1–20 · gồm cả Chủ Bang · đặt 9 để chừa 1 slot)'}</label>
               <input type="number" id="p-maxclan" value="${numOr(p.max_clones_per_clan, 3) || 3}" min="1" max="20" />
             </div>
             <div class="field" id="p-clan-list-wrap" style="${clanMode === 'join_list' ? '' : 'display:none;'}">
@@ -522,12 +522,19 @@ window.MX.ProfilesTab = (function () {
     });
     window.MX.ChallengeUI.bindEvents();
 
-    // Auto-hide Danh sách Tên Bang khi không chọn chế độ join_list
+    // Auto-hide Danh sách Tên Bang khi không chọn chế độ join_list + cập nhật nhãn sĩ số Bang
     const clanModeSel = document.getElementById('p-profclanmode');
     const clanListWrap = document.getElementById('p-clan-list-wrap');
+    const maxClanLbl = document.getElementById('p-maxclan-lbl');
     if (clanModeSel && clanListWrap) {
       const syncClanVis = () => {
-        clanListWrap.style.display = clanModeSel.value === 'join_list' ? '' : 'none';
+        const isJoin = clanModeSel.value === 'join_list';
+        clanListWrap.style.display = isJoin ? '' : 'none';
+        if (maxClanLbl) {
+          maxClanLbl.textContent = isJoin
+            ? '🛡 Số acc tối đa xin vào 1 Bang (1–20)'
+            : '🛡 Tổng số acc tối đa trong 1 Bang (1–20 · gồm cả Chủ Bang · đặt 9 để chừa 1 slot)';
+        }
       };
       clanModeSel.onchange = syncClanVis;
       syncClanVis();

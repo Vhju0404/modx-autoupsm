@@ -148,6 +148,9 @@ impl MapGraph {
         g.add_bidir(106, 107, 10);
         g.add_bidir(108, 105, 10);
         g.add_bidir(80, 105, 10);
+
+        // Doanh Trại Độc Nhãn (10 phòng tuyến tính — Chặng 4 đi M53 -> M58 -> M59)
+        g.add_chain(&[53, 58, 59, 60, 61, 62, 55, 56, 54, 57], 10);
         g
     }
 

@@ -16,6 +16,9 @@ impl Store {
                     l.password = pt;
                 }
             }
+            if !l.is_guest_user && l.password.is_empty() && crate::account_parser::looks_like_guest_username(&l.username) {
+                l.is_guest_user = true;
+            }
         }
         let mut members =
             read_json::<Vec<ClanJoinMember>>(&self.data_dir.join("clan_join_members.json")).unwrap_or_default();
@@ -24,6 +27,9 @@ impl Store {
                 if let Ok(pt) = self.decrypt(&m.password_enc) {
                     m.password = pt;
                 }
+            }
+            if !m.is_guest_user && m.password.is_empty() && crate::account_parser::looks_like_guest_username(&m.username) {
+                m.is_guest_user = true;
             }
         }
         let cfg = read_json::<ClanJoinConfig>(&self.data_dir.join("clan_join_config.json"))

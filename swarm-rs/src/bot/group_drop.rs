@@ -129,6 +129,18 @@ impl GroupDropEngine {
         mp_goc: i32,
         sd_goc: i32,
     ) -> bool {
+        if prof.is_windt_pipeline() && matches!(task_id, 17..=19) {
+            let goal_pow = prof.effective_target_power();
+            let stats_ready = prof.is_ready_for_bulon(power, hp_goc, mp_goc, sd_goc);
+            // NV#19 completion awards +2,000,000 SM: once stats are ready and power >= goal_pow - 2M
+            // (e.g. >= 13M for 15M milestone), release immediately to kill Akkuman/Tambourine/Drum + report!
+            let ready_for_nv19_finish = stats_ready
+                && goal_pow > 0
+                && power >= (goal_pow - 2_000_000).max(6_000_000);
+            if task_index >= 4 || (goal_pow > 0 && power >= goal_pow) || ready_for_nv19_finish {
+                return false;
+            }
+        }
         if self.group_enabled {
             // QLTK da dong bo group_farm_sync (ke ca Clan Co-op Quest Sync map 27/32/36/30/34/38):
             // co hold_quest tu Go la SSOT duy nhat — cam local fallback dung group_map_id ghi de
@@ -665,5 +677,22 @@ mod tests {
         assert_eq!(out.len(), 2);
         eng.on_server_notice("Mỗi khu chỉ được đặt tối đa 2 cái", 9_500);
         assert!(eng.sat_backoff_until_ms >= 39_500);
+
+        // Win DT regression: NEVER hold NV#19 once power >= milestone target (15M) or on NV#19.4 NPC report
+        let mut wprof = FarmProfile::default();
+        wprof.milestone_mode = "windt_nv17".into();
+        wprof.target_task_id = 20;
+        wprof.target_power = 15_000_000;
+        wprof.target_hp = 20_000;
+        wprof.target_ki = 10_000;
+        wprof.target_sd = 300;
+        let mut gd_w = GroupDropEngine::new();
+        gd_w.apply_group_farm_sync(true, 19, 101, false, 343, 3, true, true);
+        assert!(gd_w.should_hold_quest_for_group_stats(&wprof, 19, 2, 11_000_000, true, 20_000, 8_000, 300));
+        assert!(gd_w.should_hold_quest_for_group_stats(&wprof, 19, 2, 12_500_000, true, 20_000, 10_000, 300));
+        // Ready stats + >= 13M (goal 15M - 2M NV#19 reward) releases immediately to finish NV#19 -> 15M DONE!
+        assert!(!gd_w.should_hold_quest_for_group_stats(&wprof, 19, 2, 13_200_000, true, 20_000, 10_000, 300));
+        assert!(!gd_w.should_hold_quest_for_group_stats(&wprof, 19, 2, 15_200_000, true, 20_000, 8_000, 300));
+        assert!(!gd_w.should_hold_quest_for_group_stats(&wprof, 19, 4, 11_000_000, true, 20_000, 8_000, 300));
     }
 }

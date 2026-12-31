@@ -60,7 +60,7 @@ pub fn try_soft_reset(
     nav.reset.reset_count = nav.reset.reset_count.saturating_add(1);
     nav.reset.last_reset_ms = now_ms;
 
-    if nav.reset.reset_count == 1 && !is_offline_map(st.map_id) {
+    if nav.reset.reset_count == 1 && !is_offline_map(st.map_id) && !matches!(st.map_id, 53..=62) {
         let alt = if st.zone_id == 0 { 1 } else { 0 };
         out.push(tx::request_change_zone(alt));
         return Some(format!(
@@ -106,6 +106,99 @@ pub fn manual_hard_reset(nav: &mut Navigator, st: &mut SessionState, now_ms: i64
     st.reset_point_count = 0;
 }
 
+/// Escape right/left edge wall pockets inside Doanh Trại (`53..=62`) after repeated `RESET_POINT`.
+pub fn escape_camp_portal_wall(st: &mut SessionState, send_resync: bool, out: &mut Vec<Packet>) {
+    let map_w = st.map_grid.as_ref().map(|g| g.pxw()).unwrap_or(1680);
+    let away_x = if st.cx > map_w / 2 {
+        (st.cx - 96).max(48)
+    } else {
+        (st.cx + 96).min((map_w - 48).max(48))
+    };
+    teleport_to_capped(st, away_x, st.cy, false, 64, out);
+    if send_resync {
+        out.push(tx::finish_load_map());
+    }
+}
+
+pub fn compute_portal_target(
+    min_x: i16,
+    min_y: i16,
+    max_x: i16,
+    max_y: i16,
+    is_enter: bool,
+    is_offline: bool,
+    map_w: i16,
+    floor_y: i16,
+    probe_mode: u8,
+) -> (i16, i16) {
+    let mut safe_lo_x = if max_x >= 10 { min_x.max(10) } else { min_x };
+    let mut safe_hi_x = if map_w > 20 && min_x <= map_w - 10 {
+        max_x.min(map_w - 10)
+    } else {
+        max_x
+    };
+    if safe_lo_x > safe_hi_x {
+        safe_lo_x = min_x;
+        safe_hi_x = max_x;
+    }
+
+    let is_left_edge = !is_enter && max_x <= 60;
+    let is_right_edge = !is_enter && map_w > 120 && min_x >= map_w - 60;
+    let tx = if is_left_edge {
+        match probe_mode {
+            1 => max_x.clamp(safe_lo_x, safe_hi_x),
+            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
+            _ => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
+        }
+    } else if is_right_edge {
+        match probe_mode {
+            1 => min_x.clamp(safe_lo_x, safe_hi_x),
+            2 => ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x),
+            3 => (max_x - 4).clamp(safe_lo_x, safe_hi_x),
+            _ => (min_x + 4).clamp(safe_lo_x, safe_hi_x),
+        }
+    } else {
+        ((min_x + max_x) / 2).clamp(safe_lo_x, safe_hi_x)
+    };
+
+    let floor_inside = !is_enter && floor_y >= min_y && floor_y <= max_y;
+    let eff_max_y = if floor_inside { floor_y } else { max_y };
+    let mid_y = (min_y + eff_max_y) / 2;
+    let ty = match probe_mode {
+        0 => {
+            if is_enter || is_offline {
+                if (floor_y - max_y).abs() <= 36 {
+                    floor_y.clamp(min_y, max_y)
+                } else {
+                    max_y
+                }
+            } else if floor_inside {
+                floor_y
+            } else {
+                mid_y
+            }
+        }
+        1 => {
+            if is_enter || is_offline || floor_inside {
+                mid_y
+            } else if eff_max_y > min_y + 24 {
+                (eff_max_y - 12).clamp(min_y, eff_max_y)
+            } else {
+                (eff_max_y - 2).clamp(min_y, eff_max_y)
+            }
+        }
+        2 => {
+            if eff_max_y > min_y + 4 {
+                (min_y + 2).clamp(min_y, eff_max_y)
+            } else {
+                max_y
+            }
+        }
+        _ => if floor_inside { floor_y } else { max_y },
+    };
+    (tx, ty)
+}
+
 /// Handle "chưa hoàn thành nhiệm vụ / không thể vào / chưa thể đến" map-lock server notice.
 pub fn handle_locked_map_notice(
     nav: &mut Navigator,
@@ -115,6 +208,9 @@ pub fn handle_locked_map_notice(
     cur_task: i32,
     now_ms: i64,
 ) {
+    if matches!(cur_map, 53..=62) {
+        return;
+    }
     let unlock = cur_task + 1;
     let goal = nav.target_map;
     if goal.map(|m| (42..=44).contains(&m)).unwrap_or(false) {

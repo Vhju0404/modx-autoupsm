@@ -1,0 +1,384 @@
+//! Stage 5 ("5 · Up Tự Do") Actions, Clan Scanner, Wild-Boss Handler & Unit Tests.
+//! Split from `windt_stage5.rs` so every module stays clean and well below 500 lines.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::model::{now_unix_ms, ClanFarmSpot, WinDtConfig};
+
+use super::windt_stage4::windt_station_of;
+use super::windt_stage5::Stage5QuickConfigReq;
+use super::Manager;
+
+const S5_BOSS_BAN_MS: i64 = 600_000;
+const S5_SCAN_NO_CLAN_GRACE_MS: i64 = 4_000;
+
+impl Manager {
+    /// Wild boss evacuation handler for Stage 5 accounts (`zone_id == -1` auto clans or `solo_split`).
+    pub fn handle_windt_stage5_boss_zone(&self, account_id: &str, msg: &str) {
+        let Some(acc) = self.store.get_windt_account_by_id(account_id) else { return };
+        let wcfg = self.store.get_windt_config();
+        if wcfg.effective_stage_for_account(Some(&acc)) != "free_farm" { return; }
+        let parts: Vec<&str> = msg.split(':').collect();
+        if parts.len() < 2 { return; }
+        let Ok(map_id) = parts[0].trim().parse::<i32>() else { return };
+        let Ok(zone_id) = parts[1].trim().parse::<i32>() else { return };
+        let now_ms = now_unix_ms();
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.s5.boss_zones.insert((acc.server_id.clone(), map_id, zone_id), now_ms + S5_BOSS_BAN_MS);
+            live.s5.solo_zones.remove(account_id);
+            live.s5.clan_auto_zones.retain(|_, &mut z| z != zone_id);
+            live.last_group_sig.remove(account_id);
+        }
+        self.add_log(
+            "WARN",
+            &acc.username,
+            &format!("[Trạm 5] Né Boss M{} K{} -> tự đổi sang khu khác (khóa 10p)", map_id, zone_id),
+        );
+        self.tick_windt_stage5_farm();
+    }
+
+    /// Finishes 1-click clan scan cleanly once character enters world and clan info arrives (or after 4s grace).
+    pub fn on_windt_stage5_telemetry(
+        self: &Arc<Self>,
+        account_id: &str,
+        map_id: i32,
+        char_name: &str,
+        has_clan: bool,
+        clan_id: i32,
+        clan_name: &str,
+    ) {
+        if map_id < 0 || char_name.trim().is_empty() { return; }
+        let now_ms = now_unix_ms();
+        let finish_scan = {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(first_seen) = live.s5.scan_only.get_mut(account_id) {
+                if *first_seen == 0 { *first_seen = now_ms; }
+                let ready = (has_clan && (clan_id > 0 || !clan_name.trim().is_empty()))
+                    || (now_ms - *first_seen >= S5_SCAN_NO_CLAN_GRACE_MS);
+                if ready { live.s5.scan_only.remove(account_id); true } else { false }
+            } else {
+                false
+            }
+        };
+        if finish_scan {
+            let uname = self
+                .store
+                .get_windt_account_by_id(account_id)
+                .map(|a| a.username)
+                .unwrap_or_else(|| account_id.to_string());
+            let clan_lbl = if has_clan && !clan_name.trim().is_empty() {
+                format!("Bang [{}]", clan_name.trim())
+            } else {
+                "Không có Bang".to_string()
+            };
+            self.add_log(
+                "INFO",
+                &uname,
+                &format!("[Trạm 5 · Quét Bang] {} · {} -> xong, tự đóng tab", char_name, clan_lbl),
+            );
+            let mgr = self.clone();
+            let aid = account_id.to_string();
+            tokio::spawn(async move { mgr.stop_windt_accounts(&[aid]).await; });
+        }
+    }
+
+    /// Supervisor hook: feeds remaining `s5.scan_queue` accounts whenever a tab slot frees up.
+    pub async fn tick_windt_stage5_scan_queue(self: &Arc<Self>) {
+        let wcfg = self.store.get_windt_config();
+        let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
+        let to_launch: Vec<String> = {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            if live.s5.scan_queue.is_empty() { return; }
+            let running = live.runtimes.values().filter(|r| r.running).count();
+            let avail = max_tabs.saturating_sub(running + live.launching.len()).min(4);
+            let mut batch = Vec::with_capacity(avail);
+            while batch.len() < avail {
+                let Some(id) = live.s5.scan_queue.pop_front() else { break };
+                let busy = live.runtimes.get(&id).map(|r| r.running).unwrap_or(false)
+                    || live.launching.contains(&id);
+                if !busy {
+                    live.s5.scan_only.insert(id.clone(), 0);
+                    batch.push(id);
+                }
+            }
+            batch
+        };
+        if !to_launch.is_empty() {
+            self.start_windt_accounts_ex(&to_launch, false, false).await;
+        }
+    }
+
+    /// 1-click "🔍 Quét Bang" on Station 5: scans provided IDs (or all unknown-clan Station 5 accounts) headless.
+    pub async fn scan_windt_stage5_clans(self: &Arc<Self>, ids: &[String]) -> Result<usize, String> {
+        let wcfg = self.store.get_windt_config();
+        let accs = self.store.get_windt_accounts();
+        let id_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let targets: Vec<String> = {
+            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            accs.iter()
+                .filter(|a| {
+                    if !id_set.is_empty() {
+                        id_set.contains(a.id.as_str())
+                    } else {
+                        windt_station_of(&wcfg, a, live.runtimes.get(&a.id)) == 5
+                            && a.last_clan_id <= 0
+                            && a.last_clan_name.trim().is_empty()
+                    }
+                })
+                .filter(|a| !live.runtimes.get(&a.id).map(|r| r.running).unwrap_or(false))
+                .map(|a| a.id.clone())
+                .collect()
+        };
+        if targets.is_empty() { return Ok(0); }
+        let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
+        let first_batch: Vec<String> = {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            let running = live.runtimes.values().filter(|r| r.running).count();
+            let avail = max_tabs.saturating_sub(running).min(targets.len());
+            let mut now_ids = Vec::with_capacity(avail);
+            for (idx, id) in targets.iter().enumerate() {
+                if idx < avail {
+                    live.s5.scan_only.insert(id.clone(), 0);
+                    now_ids.push(id.clone());
+                } else if !live.s5.scan_queue.contains(id) {
+                    live.s5.scan_queue.push_back(id.clone());
+                }
+            }
+            now_ids
+        };
+        self.add_log(
+            "INFO",
+            "Trạm 5",
+            &format!("🔍 Bắt đầu quét Bang tự động cho {} acc (tự đóng sau khi đọc xong tên Bang)", targets.len()),
+        );
+        if !first_batch.is_empty() {
+            self.start_windt_accounts_ex(&first_batch, false, false).await;
+        }
+        self.notify_ui();
+        Ok(targets.len())
+    }
+
+    /// Upsert or clear a per-clan Map+Zone assignment in `windt_config.stage5_clan_spots`.
+    pub fn set_stage5_clan_spot(&self, clan_name: &str, map_id: i32, zone_id: i32) -> Result<WinDtConfig, String> {
+        let cn = clan_name.trim();
+        if cn.is_empty() { return Err("tên Bang không được rỗng".into()); }
+        let mut cfg = self.store.get_windt_config();
+        cfg.stage5_clan_spots.retain(|s| !s.clan_name.trim().eq_ignore_ascii_case(cn));
+        if map_id >= 0 || zone_id >= 0 {
+            cfg.stage5_clan_spots.push(ClanFarmSpot {
+                clan_name: cn.to_string(),
+                map_id: map_id.clamp(-1, 300),
+                zone_id: zone_id.clamp(-1, 99),
+            });
+        }
+        let saved = self.store.save_windt_config(cfg)?;
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.last_group_sig.clear();
+            live.s5.clan_auto_zones.clear();
+        }
+        self.push_windt_config_update();
+        self.add_log(
+            "INFO",
+            "Trạm 5",
+            &format!(
+                "Lưu bãi Bang [{}]: Map {} · Khu {}",
+                cn,
+                if map_id >= 0 { map_id.to_string() } else { "Mặc định".into() },
+                if zone_id >= 0 { format!("K{}", zone_id) } else { "Tự gom trống".into() }
+            ),
+        );
+        Ok(saved)
+    }
+
+    /// Fast inline toolbar config update for Station 5.
+    pub fn set_stage5_quick_config(&self, req: Stage5QuickConfigReq) -> Result<WinDtConfig, String> {
+        let mut cfg = self.store.get_windt_config();
+        if let Some(m) = req.stage5_mode {
+            cfg.stage5_mode = if m.trim() == "solo_split" { "solo_split".into() } else { "clan".into() };
+        }
+        if let Some(mid) = req.stage5_map_id { cfg.stage5_map_id = mid.clamp(0, 300); }
+        if let Some(zid) = req.stage5_zone_id { cfg.stage5_zone_id = zid.clamp(-1, 99); }
+        if let Some(lo) = req.stage5_solo_min_zone { cfg.stage5_solo_min_zone = lo.clamp(0, 99); }
+        if let Some(hi) = req.stage5_solo_max_zone { cfg.stage5_solo_max_zone = hi.clamp(0, 99); }
+        if let Some(tp) = req.stage5_target_power { cfg.stage5_target_power = tp.max(0); }
+        let saved = self.store.save_windt_config(cfg)?;
+        let _ = self.store.reconcile_windt_done_flags(&saved);
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.last_group_sig.clear();
+            live.s5.solo_zones.clear();
+            live.s5.clan_auto_zones.clear();
+        }
+        self.push_windt_config_update();
+        Ok(saved)
+    }
+
+    /// Move selected accounts (or all Stage 4 `✓ XONG TR.ÚY` accounts when `only_stage4_done == true`) into Station 5.
+    pub fn move_windt_accounts_to_stage5(&self, ids: &[String], only_stage4_done: bool) -> Result<usize, String> {
+        let id_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let wcfg = self.store.get_windt_config();
+        let runtimes = self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.clone();
+        let mut moved_ids: Vec<String> = Vec::new();
+        self.store.mutate_windt_accounts(|list| {
+            let mut dirty = false;
+            for a in list.iter_mut() {
+                let matched = if !id_set.is_empty() {
+                    id_set.contains(a.id.as_str())
+                } else if only_stage4_done {
+                    let rt = runtimes.get(&a.id);
+                    let st = windt_station_of(&wcfg, a, rt);
+                    let tid = rt.map(|r| r.task_id).unwrap_or(0).max(a.reached_task);
+                    let tidx = match rt {
+                        Some(r) if r.task_id > 0 => r.task_index,
+                        _ => a.reached_task_index,
+                    };
+                    st == 4 && crate::model::is_stage4_trung_uy_done(tid, tidx)
+                } else {
+                    false
+                };
+                if !matched { continue; }
+                a.windt_stage_override = "free_farm".into();
+                a.target_task_override = 0;
+                a.target_power_override = 0;
+                a.done = false;
+                a.done_reason.clear();
+                moved_ids.push(a.id.clone());
+                dirty = true;
+            }
+            dirty
+        })?;
+        if !moved_ids.is_empty() {
+            self.clear_stale_done_runtimes();
+            for id in &moved_ids { self.push_windt_account_update(id); }
+            self.add_log("LOOT", "Trạm 5", &format!("➡ Đã đẩy {} acc sang Trạm 5 · Up Tự Do", moved_ids.len()));
+            self.notify_ui();
+        }
+        Ok(moved_ids.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use crate::manager::windt_stage4::windt_station_of;
+    use crate::manager::windt_stage5::{allocate_stage5_solo_zones_pure, build_stage5_squads};
+    use crate::model::{Account, AccountRow, AccountRuntime, ClanFarmSpot, WinDtConfig};
+
+    #[test]
+    fn solo_split_allocator_is_zero_collision_sticky_and_avoids_boss_zones() {
+        let members = vec![
+            ("a1".to_string(), None, None),
+            ("a2".to_string(), Some(5), None),
+            ("a3".to_string(), None, Some(3)),
+            ("a4".to_string(), None, None),
+            ("a5".to_string(), None, None),
+        ];
+        let mut existing = HashMap::new();
+        existing.insert("a4".to_string(), 2);
+        let mut banned = HashSet::new();
+        banned.insert(0);
+
+        let alloc = allocate_stage5_solo_zones_pure(&members, &existing, &banned, 0, 10);
+        assert_eq!(alloc.get("a2"), Some(&5));
+        assert_eq!(alloc.get("a4"), Some(&2));
+        assert_eq!(alloc.get("a3"), Some(&3));
+        assert_eq!(alloc.get("a1"), Some(&1));
+        assert_eq!(alloc.get("a5"), Some(&4));
+        let uniq: HashSet<i32> = alloc.values().copied().collect();
+        assert_eq!(uniq.len(), 5);
+
+        let small = vec![
+            ("x1".to_string(), None, None),
+            ("x2".to_string(), None, None),
+            ("x3".to_string(), None, None),
+        ];
+        let wrap = allocate_stage5_solo_zones_pure(&small, &HashMap::new(), &HashSet::new(), 0, 1);
+        assert_eq!(wrap.len(), 3);
+        assert!(wrap.values().all(|&z| z == 0 || z == 1));
+    }
+
+    #[test]
+    fn free_farm_station_classification_and_profile_have_zero_quest_or_dt_hijack() {
+        let mut cfg = WinDtConfig::default();
+        cfg.stage5_mode = "solo_split".into();
+        cfg.stage5_map_id = 68;
+        cfg.stage5_target_power = 0;
+        cfg.stage5_target_hp = 50_000;
+        let mut acc = Account {
+            id: "wdt_s5_1".into(),
+            server_id: "sv1".into(),
+            windt_stage_override: "free_farm".into(),
+            map_id: -1,
+            reached_task: 22,
+            reached_task_index: 0,
+            reached_power: 45_000_000,
+            ..Default::default()
+        };
+        assert_eq!(windt_station_of(&cfg, &acc, None), 5);
+        assert!(!cfg.is_dhvt_stage_for_account(Some(&acc)));
+        assert!(!cfg.is_account_goal_met(&acc));
+
+        let prof = cfg.to_farm_profile_for_account(&[], Some(&acc));
+        assert_eq!(prof.milestone_mode, "free_farm");
+        assert!(!prof.do_main_quest);
+        assert!(!prof.dynamic_power_map);
+        assert_eq!(prof.target_task_id, 0);
+        assert_eq!(prof.target_power, 0);
+        assert_eq!(prof.farm_map_id, 68);
+        assert_eq!(prof.target_hp, 50_000);
+        assert!(prof.group_farm_enabled);
+        assert!(!prof.group_by_clan);
+
+        acc.map_id = 70;
+        assert_eq!(cfg.to_farm_profile_for_account(&[], Some(&acc)).farm_map_id, 70);
+        acc.map_id = 0;
+        assert_eq!(cfg.to_farm_profile_for_account(&[], Some(&acc)).farm_map_id, 68);
+
+        cfg.stage5_target_power = 40_000_000;
+        assert!(cfg.is_account_goal_met(&acc));
+    }
+
+    #[test]
+    fn build_stage5_squads_resolves_custom_spots_and_fallback() {
+        let mut cfg = WinDtConfig::default();
+        cfg.stage5_map_id = 19;
+        cfg.stage5_zone_id = -1;
+        cfg.stage5_clan_spots = vec![ClanFarmSpot {
+            clan_name: "BangAlpha".into(),
+            map_id: 68,
+            zone_id: 7,
+        }];
+        let mk_row = |id: &str, cid: i32, cname: &str| AccountRow {
+            account: Account {
+                id: id.into(),
+                server_id: "sv3".into(),
+                windt_stage_override: "free_farm".into(),
+                map_id: -1,
+                last_clan_id: cid,
+                last_clan_name: cname.into(),
+                ..Default::default()
+            },
+            runtime: AccountRuntime::default(),
+            server_name: "Super 3".into(),
+            profile_name: "Trạm 5".into(),
+            proxy_label: "Auto".into(),
+            proxy_status: "live".into(),
+        };
+        let rows = vec![
+            mk_row("wdt_1", 10, "BangAlpha"),
+            mk_row("wdt_2", 10, "BangAlpha"),
+            mk_row("wdt_3", 20, "BangBeta"),
+            mk_row("wdt_4", 0, ""),
+        ];
+        let squads = build_stage5_squads(&cfg, &rows);
+        assert_eq!(squads.len(), 3);
+        let alpha = squads.iter().find(|s| s.clan_name == "BangAlpha").unwrap();
+        assert_eq!((alpha.assigned_map_id, alpha.assigned_zone_id, alpha.has_custom_spot, alpha.total), (68, 7, true, 2));
+        let beta = squads.iter().find(|s| s.clan_name == "BangBeta").unwrap();
+        assert_eq!((beta.assigned_map_id, beta.assigned_zone_id, beta.has_custom_spot, beta.total), (19, -1, false, 1));
+        assert!(squads.last().unwrap().unknown_clan);
+    }
+}

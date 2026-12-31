@@ -209,7 +209,7 @@ impl LiveRelayServer {
     }
 
     pub fn is_timed_out_unattached(&self) -> bool {
-        !self.ever_connected && self.opened_at.elapsed() >= Duration::from_secs(15)
+        !self.ever_connected && self.opened_at.elapsed() >= Duration::from_secs(45)
     }
 
     pub fn queue_raw(&mut self, bytes: &[u8]) {
@@ -704,15 +704,18 @@ pub async fn drive_session_relay(
     }
 
     let mut should_detach = false;
+    let mut timed_out_unattached = false;
     let mut to_forward = Vec::new();
     if let Some(ref mut r) = live_relay {
         let res = r.poll_step(world, cache, st, fsm, viewer.privacy_mode);
         to_forward = res.forward_to_server;
-        if res.client_disconnected || r.is_timed_out_unattached() {
+        let is_timeout = r.is_timed_out_unattached();
+        if res.client_disconnected || is_timeout {
             if r.paused_by_relay {
                 fsm.paused = false;
             }
             should_detach = true;
+            timed_out_unattached = is_timeout && !res.client_disconnected;
         } else if r.is_live() {
             r.send_sync(st, fsm, viewer.privacy_mode, false);
         }
@@ -721,6 +724,12 @@ pub async fn drive_session_relay(
     if should_detach {
         *live_relay = None;
         conn.set_keep_visual_cmds(viewer.attached);
+        if let Some(b) = bridge {
+            b.send_event(
+                if timed_out_unattached { "relay_timeout" } else { "relay_detached" },
+                "",
+            );
+        }
     }
     if !to_forward.is_empty() && conn.send_all(&to_forward).await.is_err() {
         return false;

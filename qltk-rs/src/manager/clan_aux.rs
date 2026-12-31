@@ -75,6 +75,18 @@ fn is_squad_clan_eligible(rt: &AccountRuntime) -> bool {
     false
 }
 
+/// Resolve total member cap for an auto-created squad clan (including the founder).
+/// Enforces `prof_max_clones` (1..=20) clamped by server `clan_max` (Lv1 default 10):
+/// e.g. `prof_max_clones = 9`, `server_clan_max = 10` => `9` (1 founder + 8 members, 1 free slot left).
+pub fn resolve_squad_clan_cap(server_clan_max: i32, prof_max_clones: i32) -> i32 {
+    let srv = if server_clan_max > 0 { server_clan_max.clamp(1, 20) } else { 10 };
+    if prof_max_clones > 0 {
+        srv.min(prof_max_clones.clamp(1, 20))
+    } else {
+        srv
+    }
+}
+
 impl Manager {
     pub fn try_elect_auto_create_clans(&self, by_sv: &HashMap<String, Vec<String>>) {
         let cfg = self.store.get_clan_config();
@@ -197,22 +209,32 @@ impl Manager {
                     let mgr = self.clone();
                     tokio::spawn(async move { mgr.coordinate_clan_pool_now().await });
                 } else {
-                    let key = format!("{}:{}", acc.server_id, cid);
-                    let now = now_unix_ms();
-                    self.clan_state.lock().unwrap().squad_clans.insert(
-                        key,
-                        SquadClanState {
-                            server_id: acc.server_id,
-                            clan_id: cid,
-                            clan_name: cname.clone(),
-                            leader_id: account_id.to_string(),
-                            max_member: max.clamp(2, 10),
-                            assigned_members: Vec::new(),
-                            created_ms: now,
-                            last_activity_ms: now,
-                            leader_offline_since_ms: 0,
-                        },
-                    );
+                    let prof_cap = self
+                        .store
+                        .get_profile_by_id(&acc.profile_id)
+                        .map(|p| p.max_clones_per_clan)
+                        .unwrap_or(0);
+                    let eff_cap = resolve_squad_clan_cap(max, prof_cap);
+                    if curr.max(1) >= eff_cap {
+                        let _ = self.hub.send_to(account_id, "clan_leader_release", None);
+                    } else {
+                        let key = format!("{}:{}", acc.server_id, cid);
+                        let now = now_unix_ms();
+                        self.clan_state.lock().unwrap().squad_clans.insert(
+                            key,
+                            SquadClanState {
+                                server_id: acc.server_id,
+                                clan_id: cid,
+                                clan_name: cname.clone(),
+                                leader_id: account_id.to_string(),
+                                max_member: eff_cap,
+                                assigned_members: Vec::new(),
+                                created_ms: now,
+                                last_activity_ms: now,
+                                leader_offline_since_ms: 0,
+                            },
+                        );
+                    }
                 }
                 self.add_log("LOOT", &acc.username, &format!("Đã tạo Bang [{}] (ID={})", cname, cid));
                 self.notify_ui();
@@ -555,13 +577,15 @@ impl Manager {
 
         // Filter eligible accounts per server
         let mut clanless_by_sv: HashMap<String, Vec<(Account, AccountRuntime, crate::model::FarmProfile)>> = HashMap::new();
-        let mut leaders_by_sv: HashMap<String, Vec<(Account, AccountRuntime)>> = HashMap::new();
+        let mut leaders_by_sv: HashMap<String, Vec<(Account, AccountRuntime, i32)>> = HashMap::new();
+        let mut acc_prof_cap: HashMap<String, i32> = HashMap::new();
 
         for acc in accounts {
             if matches!(acc.account_role.as_str(), "clan_leader" | "gold_mule") {
                 continue;
             }
             let Some(prof) = profiles.get(&acc.profile_id) else { continue };
+            acc_prof_cap.insert(acc.id.clone(), prof.max_clones_per_clan);
             if !matches!(prof.profile_clan_mode.as_str(), "auto_create_daily" | "auto_create_gold_mule" | "auto_create_farm") {
                 continue;
             }
@@ -570,9 +594,9 @@ impl Manager {
             }
             let Some(rt) = runtimes.get(&acc.id) else { continue };
             if rt.running && rt.connected && rt.has_clan && rt.clan_role == 0 && rt.clan_id > 0 {
-                let cap = if rt.clan_max > 0 { rt.clan_max.min(10) } else { 10 };
+                let cap = resolve_squad_clan_cap(rt.clan_max, prof.max_clones_per_clan);
                 if rt.clan_curr < cap {
-                    leaders_by_sv.entry(acc.server_id.clone()).or_default().push((acc, rt.clone()));
+                    leaders_by_sv.entry(acc.server_id.clone()).or_default().push((acc, rt.clone(), cap));
                 }
             } else if is_squad_clan_eligible(rt) {
                 clanless_by_sv.entry(acc.server_id.clone()).or_default().push((acc, rt.clone(), prof.clone()));
@@ -587,14 +611,14 @@ impl Manager {
                 if clanless_by_sv.get(sv).map(|v| v.is_empty()).unwrap_or(true) {
                     continue;
                 }
-                for (acc, rt) in ldrs {
+                for (acc, rt, eff_cap) in ldrs {
                     let key = format!("{}:{}", sv, rt.clan_id);
                     cs.squad_clans.entry(key).or_insert_with(|| SquadClanState {
                         server_id: sv.clone(),
                         clan_id: rt.clan_id,
                         clan_name: rt.clan_name.clone(),
                         leader_id: acc.id.clone(),
-                        max_member: if rt.clan_max > 0 { rt.clan_max.min(10) } else { 10 },
+                        max_member: *eff_cap,
                         assigned_members: Vec::new(),
                         created_ms: now,
                         last_activity_ms: now,
@@ -623,7 +647,18 @@ impl Manager {
                 }
                 sq.leader_offline_since_ms = 0;
                 let curr_mem = ldr_rt.map(|r| r.clan_curr).unwrap_or(1).max(1);
-                let max_mem = ldr_rt.map(|r| if r.clan_max > 0 { r.clan_max.min(10) } else { sq.max_member }).unwrap_or(sq.max_member);
+                let ldr_prof_cap = acc_prof_cap.get(&sq.leader_id).copied().unwrap_or(0);
+                let srv_max = ldr_rt.map(|r| if r.clan_max > 0 { r.clan_max } else { sq.max_member }).unwrap_or(sq.max_member);
+                let max_mem = resolve_squad_clan_cap(srv_max, ldr_prof_cap);
+                sq.max_member = max_mem;
+
+                // Prune members who already joined (now counted in `curr_mem`) or went offline so slots stay exact.
+                sq.assigned_members.retain(|mid| {
+                    runtimes
+                        .get(mid)
+                        .map(|mrt| mrt.running && mrt.connected && !mrt.has_clan)
+                        .unwrap_or(false)
+                });
 
                 let sv_list = clanless_by_sv.entry(sq.server_id.clone()).or_default();
                 let mut newly_added = false;
@@ -648,17 +683,14 @@ impl Manager {
                 }
 
                 let mut allowed = Vec::new();
-                let mut all_joined = true;
                 for mid in &sq.assigned_members {
                     if let Some(mrt) = runtimes.get(mid) {
-                        if !mrt.has_clan {
-                            all_joined = false;
-                            if !mrt.char_name.is_empty() {
-                                allowed.push(mrt.char_name.clone());
-                            }
+                        if !mrt.has_clan && !mrt.char_name.is_empty() {
+                            allowed.push(mrt.char_name.clone());
                         }
                     }
                 }
+                let all_joined = sq.assigned_members.is_empty();
                 if newly_added || !allowed.is_empty() {
                     cmds.push((
                         sq.leader_id.clone(),
@@ -674,7 +706,7 @@ impl Manager {
                 let idle = now - sq.last_activity_ms;
                 let rem_clanless = sv_list.len();
                 if curr_mem >= max_mem
-                    || (all_joined && rem_clanless == 0 && !sq.assigned_members.is_empty() && idle >= 12_000)
+                    || (all_joined && rem_clanless == 0 && curr_mem > 1 && idle >= 12_000)
                     || (all_joined && idle >= 90_000)
                 {
                     cmds.push((sq.leader_id.clone(), "clan_leader_release", None));

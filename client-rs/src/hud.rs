@@ -233,15 +233,28 @@ pub fn sync_game_visual_for_tx(cmd: i8, payload: &[u8]) {
             if let Ok(x) = rd.read_i16() {
                 let me = Char::myCharz();
                 if !me.is_null() {
-                    let prev_x = me.r().cx.get();
+                    let mr = me.r();
+                    let prev_x = mr.cx.get();
+                    let prev_y = mr.cy.get();
                     if (x as i32) != prev_x {
-                        me.r().cdir.set(if (x as i32) > prev_x { 1 } else { -1 });
+                        mr.cdir.set(if (x as i32) > prev_x { 1 } else { -1 });
                     }
-                    me.r().cx.set(x as i32);
-                    me.r().cxSend.set(x as i32);
+                    mr.cx.set(x as i32);
+                    mr.cxSend.set(x as i32);
+                    let mut ny = prev_y;
                     if let Ok(y) = rd.read_i16() {
-                        me.r().cy.set(y as i32);
-                        me.r().cySend.set(y as i32);
+                        ny = y as i32;
+                        mr.cy.set(ny);
+                        mr.cySend.set(ny);
+                    }
+                    mr.cvx.set(0);
+                    mr.cvy.set(0);
+                    if (ny - prev_y).abs() > 6 {
+                        mr.statusMe.set(3);
+                    } else if (x as i32 - prev_x).abs() > 4 {
+                        mr.statusMe.set(2);
+                    } else {
+                        mr.statusMe.set(1);
                     }
                 }
             }
@@ -251,6 +264,32 @@ pub fn sync_game_visual_for_tx(cmd: i8, payload: &[u8]) {
         if !menu.is_null() && menu.r().showMenu.get() {
             Menu::doCloseMenu(&menu);
         }
+    }
+}
+
+/// Pin `myCharz` visual position to the bot's authoritative `(cx, cy)` on every visible frame
+/// while auto is driving so `nro-game`'s local 30-FPS gravity (`Char::update`) never drops the
+/// character through floor crusts into the underground void between bot/relay ticks.
+pub fn pin_bot_visual_position(cx: i16, cy: i16, cdir: i8) {
+    if cx <= 0 || cy <= 0 {
+        return;
+    }
+    let me = Char::myCharz();
+    if me.is_null() {
+        return;
+    }
+    let mr = me.r();
+    mr.cx.set(cx as i32);
+    mr.cy.set(cy as i32);
+    mr.cxSend.set(cx as i32);
+    mr.cySend.set(cy as i32);
+    mr.cvx.set(0);
+    mr.cvy.set(0);
+    if cdir != 0 {
+        mr.cdir.set(if cdir < 0 { -1 } else { 1 });
+    }
+    if matches!(mr.statusMe.get(), 4 | 10) {
+        mr.statusMe.set(1);
     }
 }
 

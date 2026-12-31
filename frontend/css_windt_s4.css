@@ -1,0 +1,192 @@
+/* Chặng 4 — Khung Gom Đội Hình Theo Bang (Mỗi Bang 1 Màu) · Win DT Trung Úy Trắng */
+.s4-top-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.12), rgba(56, 189, 248, 0.08));
+  border: 1px solid rgba(52, 211, 153, 0.38);
+  flex-shrink: 0;
+}
+.s4-top-info { display: flex; flex-direction: column; gap: 3px; min-width: 260px; flex: 1; }
+.s4-top-title { font-size: 13.5px; font-weight: 700; color: var(--text); }
+.s4-top-sub { font-size: 11.8px; color: var(--text-dim); line-height: 1.45; }
+.s4-top-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.s4-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 10px;
+  align-items: start;
+  padding-bottom: 44px;
+}
+.s4-squad-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  border: 1px solid var(--s4-border, var(--border));
+  border-left: 4px solid var(--s4-color, #38bdf8);
+  overflow: hidden;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+}
+.s4-squad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  background: var(--s4-bg, rgba(56, 189, 248, 0.08));
+  border-bottom: 1px solid var(--s4-border, var(--border));
+}
+.s4-squad-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  min-width: 0;
+}
+.s4-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--s4-color, #38bdf8);
+  box-shadow: 0 0 8px var(--s4-color, #38bdf8);
+  flex-shrink: 0;
+  display: inline-block;
+}
+.s4-clan-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--s4-border, rgba(56, 189, 248, 0.4));
+  background: var(--s4-bg, rgba(56, 189, 248, 0.12));
+  color: var(--s4-color, #7dd3fc);
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.s4-squad-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-dim);
+}
+.s4-squad-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.25);
+}
+.s4-member-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 225px;
+  overflow-y: auto;
+}
+.s4-member-row {
+  display: grid;
+  grid-template-columns: minmax(105px, 1.1fr) auto minmax(95px, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 11px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  font-size: 11.5px;
+}
+.s4-member-row:last-child { border-bottom: none; }
+.s4-member-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.s4-member-st { text-align: right; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.s4-empty {
+  padding: 36px 20px;
+  text-align: center;
+  border-radius: var(--radius);
+  border: 1px dashed var(--border-light);
+  background: var(--bg-card);
+  color: var(--text-dim);
+  line-height: 1.6;
+}
+.wdt-row-clan-tint td:first-child {
+  box-shadow: inset 3px 0 0 var(--s4-color, transparent);
+}
+
+/* Trạm 5 — Up Tự Do (Thanh cài nhanh + Setup Map/Khu inline trên từng khung Bang) */
+.s5-quick-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+  font-size: 11.8px;
+}
+.s5-qgrp {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.s5-qgrp label {
+  font-size: 11.2px;
+  color: #94a3b8;
+  font-weight: 600;
+  white-space: nowrap;
+  margin: 0;
+}
+.s5-qgrp input,
+.s5-qgrp select {
+  height: 28px;
+  padding: 2px 7px;
+  font-size: 11.8px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s5-spot-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.38);
+}
+.s5-spot-row select {
+  flex: 1;
+  min-width: 120px;
+  max-width: 100%;
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 11.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.s5-spot-row input[type="number"] {
+  width: 56px;
+  height: 26px;
+  padding: 1px 5px;
+  font-size: 11.3px;
+  text-align: center;
+}

@@ -212,13 +212,20 @@ impl App {
                 self.mgr.peek_account(&id).await;
                 Ok(Some(Value::Bool(true)))
             }
+            "SwitchAccountMode" => {
+                let ids: Vec<String> = decode_arg(args, 0)?;
+                let visible: bool = decode_arg(args, 1)?;
+                self.mgr.switch_accounts_mode(&ids, visible).await;
+                Ok(Some(Value::Bool(true)))
+            }
             "FocusWindow" => {
                 let id: String = decode_arg(args, 0)?;
                 self.mgr.focus_account_window(&id);
                 Ok(Some(Value::Bool(true)))
             }
             "ArrangeWindows" => {
-                self.mgr.arrange_all_windows();
+                let mgr = self.mgr.clone();
+                let _ = tokio::task::spawn_blocking(move || mgr.arrange_all_windows()).await;
                 Ok(Some(Value::Bool(true)))
             }
             "SaveProfile" => {
@@ -311,7 +318,9 @@ impl App {
                 self.store.save_settings(cfg)?;
                 let saved = self.store.get_settings();
                 if saved.window_width != prev.window_width || saved.window_height != prev.window_height {
-                    self.mgr.resize_all_visible_windows(saved.window_width, saved.window_height);
+                    let mgr = self.mgr.clone();
+                    let (sw, sh) = (saved.window_width, saved.window_height);
+                    let _ = tokio::task::spawn_blocking(move || mgr.resize_all_visible_windows(sw, sh)).await;
                 }
                 self.bump_and_emit_now();
                 Ok(None)
@@ -335,7 +344,8 @@ impl App {
                 cfg.window_width = cw;
                 cfg.window_height = ch;
                 self.store.save_settings(cfg)?;
-                self.mgr.resize_all_visible_windows(cw, ch);
+                let mgr = self.mgr.clone();
+                let _ = tokio::task::spawn_blocking(move || mgr.resize_all_visible_windows(cw, ch)).await;
                 self.bump_and_emit_now();
                 Ok(Some(Value::Bool(true)))
             }
@@ -344,7 +354,8 @@ impl App {
                 let mut cfg = self.store.get_settings();
                 cfg.privacy_mode = on;
                 self.store.save_settings(cfg)?;
-                self.mgr.set_privacy_mode(on);
+                let mgr = self.mgr.clone();
+                let _ = tokio::task::spawn_blocking(move || mgr.set_privacy_mode(on)).await;
                 Ok(None)
             }
             "TestTelegram" => {
@@ -366,6 +377,32 @@ impl App {
             }
             "OpenDataFolder" => {
                 util::open_folder_explorer(self.store.data_dir());
+                Ok(Some(Value::Bool(true)))
+            }
+            "CheckForUpdate" => {
+                let force: bool = decode_arg(args, 0)?;
+                if !force {
+                    if let Some(cached) = self.cached_update.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                        return Ok(Some(serde_json::to_value(cached).map_err(|e| e.to_string())?));
+                    }
+                }
+                let base = self.base_dir.clone();
+                let res = tokio::task::spawn_blocking(move || crate::updater::check_update_status(&base))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                *self.cached_update.lock().unwrap_or_else(|e| e.into_inner()) = Some(res.clone());
+                Ok(Some(serde_json::to_value(res).map_err(|e| e.to_string())?))
+            }
+            "LaunchUpdater" => {
+                let url: String = decode_arg(args, 0)?;
+                let version: String = decode_arg(args, 1)?;
+                self.mgr.set_auto_running_with_mode(false, "");
+                self.mgr.stop_all_tabs().await;
+                crate::updater::spawn_updater_detached(&self.base_dir, &url, &version)?;
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    tray::request_tray_quit();
+                });
                 Ok(Some(Value::Bool(true)))
             }
             "ShutdownApp" => {

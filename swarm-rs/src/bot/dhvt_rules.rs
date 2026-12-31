@@ -368,8 +368,12 @@ pub fn classify_server_text_for_type(
 }
 
 /// Kiểm tra acc có đang ở bước NV #20.1 (Thắng vòng 2 Đại hội võ thuật) hay không.
+/// Khóa cứng `task_id == 20` để không bắt nhầm `NV #21.5: Đến đại hội võ thuật` (sau Trung Úy Trắng).
 pub fn is_on_task20_dhvt(task_id: i16, task_index: i8, sub_name: &str) -> bool {
-    if task_id == 20 && task_index == 1 {
+    if task_id != 20 {
+        return false;
+    }
+    if task_index == 1 {
         return true;
     }
     let f = fold_vi(sub_name);

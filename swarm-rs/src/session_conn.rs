@@ -43,6 +43,17 @@ pub fn adaptive_telemetry_interval() -> Duration {
     }
 }
 
+pub fn is_dead_sticky_exit_err(err: &str) -> bool {
+    err.contains("SOCKS5 connect rep=0x01")
+        || err.contains("SOCKS5 connect rep=0x03")
+        || err.contains("SOCKS5 connect rep=0x04")
+        || err.contains("SOCKS5 connect rep=0x05")
+        || err.contains("SOCKS5 connect rep=0x06")
+        || err.contains("HTTP CONNECT failed: HTTP/1.1 502")
+        || err.contains("HTTP CONNECT failed: HTTP/1.1 503")
+        || err.contains("HTTP CONNECT failed: HTTP/1.1 504")
+}
+
 pub fn connect_backoff_duration(streak: u32) -> Duration {
     const BASE_SECS: [u64; 5] = [2, 4, 8, 14, 22];
     let base = BASE_SECS[(streak as usize).min(BASE_SECS.len() - 1)];
@@ -233,26 +244,28 @@ impl LiveConn {
         let mut read_tmp = [0u8; 2048];
 
         let key_req = tx::get_session_key();
-        write_frame(&mut stream, &mut cipher, key_req.cmd, &key_req.data).await?;
-
+        if let Err(e) = write_frame(&mut stream, &mut cipher, key_req.cmd, &key_req.data).await {
+            crate::proxy::invalidate_dns_cache(&server.host);
+            return Err(e);
+        }
         let deadline = Instant::now() + Duration::from_secs(12);
         let key_pkt = loop {
-            if let Some(p) = decoder.next_packet(&mut cipher)? {
-                break p;
-            }
+            if let Some(p) = decoder.next_packet(&mut cipher)? { break p; }
             let rem = deadline.saturating_duration_since(Instant::now());
             if rem.is_zero() {
+                crate::proxy::invalidate_dns_cache(&server.host);
                 return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "key exchange timeout"));
             }
-            let n = timeout(rem, stream.read(&mut read_tmp))
-                .await
-                .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "key exchange timeout"))??;
-            if n == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof before key"));
-            }
+            let n = match timeout(rem, stream.read(&mut read_tmp)).await {
+                Ok(Ok(0)) => { crate::proxy::invalidate_dns_cache(&server.host); return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof before key")); }
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => { crate::proxy::invalidate_dns_cache(&server.host); return Err(e); }
+                Err(_) => { crate::proxy::invalidate_dns_cache(&server.host); return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "key exchange timeout")); }
+            };
             decoder.push(&read_tmp[..n]);
         };
         if key_pkt.cmd != -27 {
+            crate::proxy::invalidate_dns_cache(&server.host);
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("expected -27, got {}", key_pkt.cmd)));
         }
         let _ = parse_key_exchange(&key_pkt.data, &mut cipher)?;
@@ -573,6 +586,7 @@ pub fn apply_fsm_server_cmd(
             let z = cmd.data.get("zone_id").and_then(|v| v.as_i64()).unwrap_or(-1) as i8;
             fsm.combat.request_zone_switch(z);
         }
+        "dt_s4_sync" => fsm.windt_s4.apply_sync_json(&cmd.data),
         "set_flag" => {
             let fl = cmd.data.get("flag").and_then(|v| v.as_i64()).unwrap_or(8) as i8;
             fsm.survival.set_manual_flag(fl);
@@ -587,6 +601,7 @@ pub fn apply_fsm_server_cmd(
             fsm.milestone_sent = false;
             fsm.achievement.milestone_claimed = false;
         }
+        "reset_stats" => fsm.pending_stats_reset = true,
         "captcha_answer" => {
             if let Some(ans) = cmd.data.get("answer").and_then(|v| v.as_str()) {
                 out.captcha_answer = Some(ans.trim().to_string());
@@ -766,5 +781,14 @@ mod tests {
             preserve_login_cooldown_delay(Duration::from_secs(2), 999_000, 1_000),
             Duration::from_secs(45)
         );
+    }
+
+    #[test]
+    fn dead_sticky_exit_err_matches_socks5_and_http_gateway_failures() {
+        assert!(is_dead_sticky_exit_err("SOCKS5 connect rep=0x01"));
+        assert!(is_dead_sticky_exit_err("SOCKS5 connect rep=0x05"));
+        assert!(is_dead_sticky_exit_err("HTTP CONNECT failed: HTTP/1.1 502 Bad Gateway"));
+        assert!(!is_dead_sticky_exit_err("proxy/target connect timeout"));
+        assert!(!is_dead_sticky_exit_err("SOCKS5 auth rejected (1)"));
     }
 }

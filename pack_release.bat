@@ -3,18 +3,20 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-echo === [1/3] Build ban Full Rust v3.2.2-beta moi nhat ===
+echo === [1/3] Build ban Full Rust v3.2.3 (1 Click Tao Acc - Qua Nappa + update.exe) ===
 call build.bat
 if errorlevel 1 exit /b 1
 
-echo === [2/3] Dong goi ban sach 100%% Full Rust (Client Full v250 + Swarm SLL, KHONG .NET, KHONG Go, KHONG data/, KHONG reg_backup/) ===
-set STAGE=release\ModX_HTeam_AutoUpSM_v322_FullRust_Beta
-set ZIP=release\ModX_HTeam_AutoUpSM_v322_FullRust_Beta.zip
+echo === [2/3] Dong goi ban sach 100%% Full Rust (Client Full v250 + Swarm SLL + update.exe, KHONG data/, KHONG reg_backup/) ===
+set STAGE=release\ModX_HTeam_AutoUpSM_v323_FullRust_Public
+set ZIP=release\ModX_HTeam_AutoUpSM_v323_FullRust_Public.zip
 if exist "%STAGE%" rmdir /s /q "%STAGE%"
 if exist "%ZIP%" del /f /q "%ZIP%"
 mkdir "%STAGE%\game"
 
 copy /Y "ModX_HTeam_AutoUpSM.exe" "%STAGE%\" >nul
+if errorlevel 1 exit /b 1
+copy /Y "update.exe" "%STAGE%\" >nul
 if errorlevel 1 exit /b 1
 if exist "README.md" copy /Y "README.md" "%STAGE%\" >nul
 if exist "HDSD.md" copy /Y "HDSD.md" "%STAGE%\" >nul

@@ -205,7 +205,8 @@ function applyLiveSnapshot(snap, forceAccept) {
   window.MX.state.logs = snap.logs || [];
   renderGlobalChrome();
   const privChanged = prevPriv !== window.MX.privacy.isOn();
-  if (privChanged || window.MX.state.activeTab === 'accounts' || window.MX.state.activeTab === 'loot' || window.MX.state.activeTab === 'clan' || window.MX.state.activeTab === 'windt' || window.MX.state.activeTab === 'skill') {
+  const liveTabs = ['accounts', 'st2', 'st3', 'st4', 'st5', 'loot', 'clan', 'skill'];
+  if (privChanged || liveTabs.includes(window.MX.state.activeTab)) {
     renderActiveTab(privChanged);
   }
 }
@@ -241,64 +242,125 @@ function syncTopbarSizeSelector() {
   if (sel.value !== key) sel.value = key;
 }
 
-function syncTopbarMaxTabsInput() {
-  const inp = document.getElementById('topbar-max-tabs');
-  if (!inp || document.activeElement === inp) return;
+function setBadge(id, count) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const n = Number(count || 0);
+  el.textContent = String(n);
+  el.classList.toggle('has-items', n > 0);
+}
+
+function renderAdaptiveTopbar() {
+  const tab = window.MX.state.activeTab || 'accounts';
   const s = window.MX.state.summary || {};
-  const cfg = window.MX.state.settings || {};
-  const n = Number(s.max_tabs || cfg.max_tabs || 5);
-  if (Number(inp.value) !== n) inp.value = String(n);
+  const wdt = window.MX.state.windt || {};
+  const ws = wdt.summary || {};
+  const ds = wdt.dhvt_schedule || {};
+  const squads = wdt.stage4_squads || [];
+  const titleEl = document.getElementById('top-title');
+  const chipsEl = document.getElementById('top-chips');
+  if (!titleEl || !chipsEl) return;
+
+  const chip = (txt, cls = '') => `<span class="top-chip ${cls}">${txt}</span>`;
+  let title = 'Trạm 1 · Reg & Up NV#16';
+  let chips = [];
+
+  if (tab === 'accounts') {
+    title = 'Trạm 1 · Reg & NV#16';
+    const ramTag = (s.swarm_active > 0 && s.swarm_ram_kb > 0) ? ` · ${(s.swarm_ram_kb / 1024).toFixed(1)}MB` : '';
+    chips = [
+      chip(`Chạy <b>${s.running_tabs || 0}/${s.max_tabs || 5}</b>${ramTag}`, (s.running_tabs || 0) > 0 ? 'c-ok' : ''),
+      chip(`Xong <b>${s.done_accounts || 0}/${s.total_accounts || 0}</b>`, 'c-sky'),
+      chip(`<b>+${fmtShortNum(s.total_power_rate || 0)}/p</b>`),
+      chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`, (s.warning_accounts || 0) > 0 ? 'c-err' : ''),
+    ];
+  } else if (tab === 'st2') {
+    title = 'Trạm 2 · Tiền ĐHVT 15M';
+    chips = [
+      chip(`Trong trạm <b>${ws.station2_count || 0}</b>`),
+      chip(`Đang chạy <b>${ws.station2_running || 0}/${ws.max_tabs || 10}</b>`, (ws.station2_running || 0) > 0 ? 'c-ok' : ''),
+      chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`),
+    ];
+  } else if (tab === 'st3') {
+    title = 'Trạm 3 · Auto ĐHVT';
+    chips = [
+      chip(`Trạm 3 <b>${ws.station3_count || 0}</b>`, 'c-sky'),
+      chip(`Chạy <b>${ws.station3_running || 0}/${ws.max_tabs || 10}</b>`, (ws.station3_running || 0) > 0 ? 'c-ok' : ''),
+      ...(ws.sleeping ? [chip(`Ngủ <b>${ws.sleeping}</b>`)] : []),
+      ...(ws.in_ring ? [chip(`Đài <b>${ws.in_ring}</b>`, 'c-warn')] : []),
+      ...(ds.server_clock ? [chip(`VN <b>${window.MX.esc(ds.server_clock)}</b>`)] : []),
+    ];
+  } else if (tab === 'st4') {
+    title = 'Trạm 4 · Trung Úy DT';
+    const ready = squads.reduce((a, q) => a + (q.ready_count || 0), 0);
+    const up25 = squads.reduce((a, q) => a + (q.need_25m_count || 0), 0);
+    const camp = squads.reduce((a, q) => a + (q.in_camp_count || 0), 0);
+    const clans = squads.filter((q) => !q.unknown_clan).length;
+    chips = [
+      chip(`Bang <b>${clans}</b>`, 'c-ok'),
+      chip(`DT <b>${ready}</b>`, 'c-sky'),
+      ...(up25 > 0 ? [chip(`Up 25M: <b>${up25}</b>`, 'c-warn')] : []),
+      ...(camp > 0 ? [chip(`Trong DT <b>${camp}</b>`, 'c-ok')] : []),
+      chip(`Xong <b>${ws.station4_done_count || 0}</b>`),
+    ];
+  } else if (tab === 'st5') {
+    const cfg5 = wdt.config || {};
+    const s5Mode = cfg5.stage5_mode === 'solo_split' ? '👤 Tách 1 Acc/Khu' : '🏰 Up Theo Bang';
+    const s5Sq = (wdt.stage5_squads || []).filter((q) => !q.unknown_clan).length;
+    title = 'Trạm 5 · Up Tự Do';
+    chips = [
+      chip(s5Mode, 'c-sky'),
+      chip(`Trạm 5 <b>${ws.station5_count || 0}</b>`),
+      ...(s5Sq > 0 ? [chip(`Bang <b>${s5Sq}</b>`, 'c-ok')] : []),
+      chip(`Đang chạy <b>${ws.station5_running || 0}/${ws.max_tabs || 10}</b>`, (ws.station5_running || 0) > 0 ? 'c-ok' : ''),
+      chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`),
+    ];
+  } else {
+    const mapTitles = {
+      clan: 'Tự Tham Gia Bang',
+      skill: 'Auto Học Skill (Độc Lập)',
+      loot: 'Thống Kê & Đồ Đã Săn',
+      'cfg-hub': 'Cài Đặt Dây Chuyền & Profile',
+      infra: 'Proxy · VPS · Server · Telegram',
+    };
+    title = mapTitles[tab] || 'MOD X · H TEAM';
+    const totRun = (s.running_tabs || 0) + (ws.running || 0);
+    chips = [
+      chip(`Tổng đang chạy <b>${totRun}</b>`, totRun > 0 ? 'c-ok' : ''),
+      chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`),
+      ...((s.warning_accounts || 0) + (ws.error || 0) > 0 ? [chip(`Lỗi <b>${(s.warning_accounts || 0) + (ws.error || 0)}</b>`, 'c-err')] : []),
+    ];
+  }
+  titleEl.textContent = title;
+  chipsEl.innerHTML = chips.join('');
 }
 
 function renderGlobalChrome() {
   syncHeaderState();
   syncTopbarSizeSelector();
-  syncTopbarMaxTabsInput();
   const s = window.MX.state.summary || {};
-  const runEl = document.getElementById('kpi-running');
-  if (runEl) {
-    if (s.swarm_active > 0 && s.swarm_ram_kb > 0) {
-      const totMB = (s.swarm_ram_kb / 1024).toFixed(2);
-      const perKB = Math.max(1, Math.round(s.swarm_ram_kb / s.swarm_active));
-      runEl.innerHTML = `${s.running_tabs || 0} / ${s.max_tabs || 5} <span style="font-size:11px;font-weight:600;color:var(--sky);" title="Tiến trình Rust IOCP (${s.swarm_active} acc): tổng ${totMB} MB Private RAM (~${perKB} KB/acc)">⚡${totMB}MB</span>`;
-    } else {
-      runEl.textContent = `${s.running_tabs || 0} / ${s.max_tabs || 5}`;
-    }
-  }
-  document.getElementById('kpi-done').textContent = s.done_accounts || 0;
-  const m12El = document.getElementById('kpi-moc12');
-  if (m12El) m12El.textContent = `${s.moc1_count || 0} · ${s.moc2_count || 0}`;
-  const m3El = document.getElementById('kpi-moc3');
-  if (m3El) m3El.textContent = s.moc3_count || 0;
-  const rateEl = document.getElementById('kpi-rate');
-  if (rateEl) rateEl.textContent = `+${fmtShortNum(s.total_power_rate || 0)}/p`;
-  document.getElementById('kpi-proxy').textContent = `${s.live_proxies || 0}/${s.total_proxies || 0}`;
-  document.getElementById('kpi-warn').textContent = s.warning_accounts || 0;
+  const wdt = window.MX.state.windt || {};
+  const ws = wdt.summary || {};
 
-  document.getElementById('badge-accounts').textContent = s.total_accounts || 0;
-  const clanBadge = document.getElementById('badge-clan');
-  if (clanBadge) {
-    const cj = window.MX.state.clan_join || {};
-    clanBadge.textContent = Array.isArray(cj.leaders) ? cj.leaders.length : 0;
-  }
-  const windtBadge = document.getElementById('badge-windt');
-  if (windtBadge) {
-    const wdt = window.MX.state.windt || {};
-    windtBadge.textContent = Array.isArray(wdt.rows) ? wdt.rows.length : 0;
-  }
-  const skillBadge = document.getElementById('badge-skill');
-  if (skillBadge) {
-    const skl = window.MX.state.skill_tool || {};
-    skillBadge.textContent = Array.isArray(skl.rows) ? skl.rows.length : 0;
-  }
-  document.getElementById('badge-profiles').textContent = (window.MX.state.profiles || []).length;
-  document.getElementById('badge-skh').textContent = s.done_accounts || 0;
-  document.getElementById('badge-proxy').textContent = s.total_proxies || 0;
+  setBadge('badge-accounts', s.total_accounts || 0);
+  setBadge('badge-st2', ws.station2_count || 0);
+  setBadge('badge-st3', ws.station3_count || 0);
+  setBadge('badge-st4', ws.station4_count || 0);
+  setBadge('badge-st5', ws.station5_count || 0);
+  const cj = window.MX.state.clan_join || {};
+  setBadge('badge-clan', Array.isArray(cj.leaders) ? cj.leaders.length : 0);
+  const skl = window.MX.state.skill_tool || {};
+  setBadge('badge-skill', Array.isArray(skl.rows) ? skl.rows.length : 0);
+  setBadge('badge-profiles', (window.MX.state.profiles || []).length);
+  setBadge('badge-skh', s.done_accounts || 0);
+  setBadge('badge-proxy', s.total_proxies || 0);
+
+  renderAdaptiveTopbar();
 
   const dot = document.getElementById('engine-dot');
   const lbl = document.getElementById('engine-label');
   const pill = document.getElementById('engine-pill');
-  const btn = document.getElementById('btn-toggle-autorun');
+  const totRun = (s.running_tabs || 0) + (ws.running || 0);
 
   if (s.sync_locked) {
     dot.className = 'dot dot-maint';
@@ -306,39 +368,27 @@ function renderGlobalChrome() {
     if (pill) pill.title = 'Sai chữ ký toàn vẹn ứng dụng';
   } else if (s.outside_schedule) {
     dot.className = 'dot dot-maint';
-    lbl.textContent = 'Nghỉ ngoài ca chạy';
-    if (pill) pill.title = s.maint_reason || 'Đang ngoài khung giờ ca chạy tự chọn — tự mở lại khi đến ca';
+    lbl.textContent = 'Nghỉ ngoài ca';
+    if (pill) pill.title = s.maint_reason || 'Ngoài khung giờ ca chạy';
   } else if (s.in_maintenance) {
     dot.className = 'dot dot-maint';
-    lbl.textContent = 'Đang nghỉ bảo trì';
-    if (pill) pill.title = s.maint_reason || 'Server đang bảo trì — tự dò cổng mở lại mỗi 60s';
-  } else if (s.auto_running) {
+    lbl.textContent = 'Đang bảo trì';
+    if (pill) pill.title = s.maint_reason || 'Server đang bảo trì';
+  } else if (totRun > 0 || s.auto_running || ws.auto_running) {
     dot.className = 'dot dot-run';
-    const modeTag = s.auto_run_mode === 'headless'
-      ? ' · 👻 Ẩn tab'
-      : (s.auto_run_mode === 'visible' ? ' · 👁 Hiện tab' : '');
-    lbl.textContent = `Đang tự động${modeTag} (${s.running_tabs || 0}/${s.max_tabs || 5})`;
-    if (pill) pill.title = `Đang chạy tự động 24/7${modeTag}`;
+    lbl.textContent = `Đang chạy ${totRun} tab`;
+    if (pill) pill.title = `Trạm 1: ${s.running_tabs || 0} · Trạm 2–4: ${ws.running || 0}`;
   } else {
     dot.className = 'dot dot-idle';
-    lbl.textContent = 'Chế độ thủ công';
-    if (pill) pill.title = 'Chế độ thủ công — vẫn giữ Watchdog tự mở lại các tab bạn bấm Chạy';
-  }
-
-  btn.disabled = Boolean(s.sync_locked);
-  if (s.auto_running) {
-    btn.className = 'btn btn-danger-ghost btn-full';
-    btn.textContent = '⏸ Tạm Dừng Xoay Vòng';
-  } else {
-    btn.className = 'btn btn-primary btn-full';
-    btn.textContent = '▶ Bật Auto Xoay Vòng';
+    lbl.textContent = 'Sẵn sàng';
+    if (pill) pill.title = 'Tất cả 4 trạm đang nghỉ';
   }
 
   const privOn = window.MX.privacy.isOn();
   const privBtn = document.getElementById('btn-toggle-privacy');
   if (privBtn) {
     privBtn.className = privOn ? 'btn btn-privacy-on' : 'btn btn-secondary';
-    privBtn.textContent = privOn ? '🙈 Đang Che TK' : '👁 Che TK';
+    privBtn.textContent = privOn ? '🙈 Che TK' : '👁 Che TK';
   }
 
   renderLogs();
@@ -364,17 +414,74 @@ function renderLogs() {
   }).join('');
 }
 
+let activeCfgSub = 'windt';
+let activeInfraSub = 'proxy';
+
+function applyThemeClass(tab) {
+  document.body.classList.toggle('theme-st2', tab === 'st2');
+  document.body.classList.toggle('theme-st3', tab === 'st3');
+  document.body.classList.toggle('theme-st4', tab === 'st4');
+  document.body.classList.toggle('theme-st5', tab === 'st5');
+  document.body.classList.remove('theme-windt');
+}
+
+function activateTab(tab, force = true) {
+  window.MX.state.activeTab = tab;
+  applyThemeClass(tab);
+  document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
+  renderAdaptiveTopbar();
+  renderActiveTab(force);
+}
+
+window.MX.navigateToConfig = function (target) {
+  if (target === 'profiles') {
+    activeCfgSub = 'profiles';
+  } else {
+    activeCfgSub = 'windt';
+    if (window.MX.WinDtCfgUI && window.MX.WinDtCfgUI.setStep) {
+      window.MX.WinDtCfgUI.setStep(target || 's1');
+    }
+  }
+  activateTab('cfg-hub', true);
+};
+
+function renderCfgHub(force) {
+  document.querySelectorAll('#cfg-hub-tabs .hub-subbtn').forEach((b) => b.classList.toggle('active', b.dataset.sub === activeCfgSub));
+  const wdtHost = document.getElementById('wdt-cfg-host');
+  const profHost = document.getElementById('tab-profiles');
+  if (wdtHost) wdtHost.classList.toggle('active', activeCfgSub === 'windt');
+  if (profHost) profHost.classList.toggle('active', activeCfgSub === 'profiles');
+  if (activeCfgSub === 'windt' && force && window.MX.WinDtCfgUI) {
+    window.MX.WinDtCfgUI.render(wdtHost, window.MX.state.windt || {});
+  } else if (activeCfgSub === 'profiles' && force && window.MX.ProfilesTab) {
+    window.MX.ProfilesTab.render();
+  }
+}
+
+function renderInfraHub(force) {
+  document.querySelectorAll('#infra-hub-tabs .hub-subbtn').forEach((b) => b.classList.toggle('active', b.dataset.sub === activeInfraSub));
+  const prxHost = document.getElementById('tab-proxy');
+  const setHost = document.getElementById('tab-settings');
+  if (prxHost) prxHost.classList.toggle('active', activeInfraSub === 'proxy');
+  if (setHost) setHost.classList.toggle('active', activeInfraSub === 'settings');
+  if (activeInfraSub === 'proxy' && force && window.MX.ProxyTab) window.MX.ProxyTab.render();
+  else if (activeInfraSub === 'settings' && force && window.MX.SettingsTab) window.MX.SettingsTab.render();
+}
+
 function renderActiveTab(force) {
   const tab = window.MX.state.activeTab;
-  document.body.classList.toggle('theme-windt', tab === 'windt');
+  applyThemeClass(tab);
   if (tab === 'accounts') window.MX.AccountsTab.render();
+  else if (tab === 'st2' && window.MX.WinDtStationUI) window.MX.WinDtStationUI.render(2);
+  else if (tab === 'st3' && window.MX.WinDtStationUI) window.MX.WinDtStationUI.render(3);
+  else if (tab === 'st4' && window.MX.WinDtStationUI) window.MX.WinDtStationUI.render(4);
+  else if (tab === 'st5' && window.MX.WinDtStage5UI) window.MX.WinDtStage5UI.render();
   else if (tab === 'clan' && window.MX.ClanTab) window.MX.ClanTab.render(force);
-  else if (tab === 'profiles' && force) window.MX.ProfilesTab.render();
-  else if (tab === 'windt' && window.MX.WinDtTab) window.MX.WinDtTab.render(force);
   else if (tab === 'skill' && window.MX.SkillTab) window.MX.SkillTab.render(force);
   else if (tab === 'loot') window.MX.LootTab.render();
-  else if (tab === 'proxy' && force) window.MX.ProxyTab.render();
-  else if (tab === 'settings' && force) window.MX.SettingsTab.render();
+  else if (tab === 'cfg-hub') renderCfgHub(force);
+  else if (tab === 'infra') renderInfraHub(force);
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -388,15 +495,27 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Chuyển Tab Sidebar
   document.querySelectorAll('.nav-item').forEach((btn) => {
-    btn.onclick = () => {
-      const tab = btn.dataset.tab;
-      window.MX.state.activeTab = tab;
-      document.body.classList.toggle('theme-windt', tab === 'windt');
-      document.querySelectorAll('.nav-item').forEach((b) => b.classList.toggle('active', b === btn));
-      document.querySelectorAll('.tab-pane').forEach((p) => p.classList.toggle('active', p.id === `tab-${tab}`));
-      renderActiveTab(true);
-    };
+    btn.onclick = () => activateTab(btn.dataset.tab, true);
   });
+
+  const cfgTabs = document.getElementById('cfg-hub-tabs');
+  if (cfgTabs) {
+    cfgTabs.onclick = (e) => {
+      const btn = e.target.closest('.hub-subbtn');
+      if (!btn) return;
+      activeCfgSub = btn.dataset.sub;
+      renderCfgHub(true);
+    };
+  }
+  const infraTabs = document.getElementById('infra-hub-tabs');
+  if (infraTabs) {
+    infraTabs.onclick = (e) => {
+      const btn = e.target.closest('.hub-subbtn');
+      if (!btn) return;
+      activeInfraSub = btn.dataset.sub;
+      renderInfraHub(true);
+    };
+  }
 
   window.MX.chooseRunModeModal = function ({ title, subtitle, onChoose }) {
     const esc = window.MX.esc;
@@ -406,11 +525,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
           <button type="button" id="run-mode-visible" class="btn btn-secondary" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 12px;text-align:left;height:auto;border:1px solid var(--border);border-radius:10px;">
             <span style="font-size:14px;font-weight:700;color:#fff;">👁 1. Chạy hiện tab</span>
-            <span style="font-size:11.5px;color:var(--text-dim);font-weight:400;line-height:1.4;white-space:normal;">Mở cửa sổ <b>Client Rust Full v250</b> (<code>nro-client.exe</code>) đủ giao diện gốc để soi / cầm tay.</span>
+            <span style="font-size:11.5px;color:var(--text-dim);font-weight:400;line-height:1.4;white-space:normal;">Mở cửa sổ <b>30 FPS</b> gắn <b>Rust Master</b> — chuyển <b>Hiện ⇄ Ẩn 0ms</b> không out game.</span>
           </button>
           <button type="button" id="run-mode-headless" class="btn btn-sky" style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;padding:14px 12px;text-align:left;height:auto;border:1px solid rgba(56,189,248,0.45);border-radius:10px;">
             <span style="font-size:14px;font-weight:700;color:#7dd3fc;">👻 2. Chạy ẩn tab</span>
-            <span style="font-size:11.5px;color:#cbd5e1;font-weight:400;line-height:1.4;white-space:normal;">Treo ngầm <b>Rust IOCP</b> 0 cửa sổ (~50KB RAM/acc), kéo mượt 500–1.000 luồng.</span>
+            <span style="font-size:11.5px;color:#cbd5e1;font-weight:400;line-height:1.4;white-space:normal;">Treo ngầm <b>Rust IOCP</b> 0 cửa sổ (~50KB RAM/acc), bật hình bất cứ lúc nào <b>0ms</b> không out game.</span>
           </button>
         </div>
       </div>
@@ -428,53 +547,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     bind('run-mode-visible', 'visible');
     bind('run-mode-headless', 'headless');
-  };
-
-  document.getElementById('btn-toggle-autorun').onclick = async () => {
-    const s = window.MX.state.summary || {};
-    if (s.auto_running) {
-      try {
-        await window.MX.api.ToggleAutoRun(false, '');
-        window.MX.state.summary.auto_running = false;
-        window.MX.state.summary.auto_run_mode = '';
-        renderGlobalChrome();
-        window.MX.toast('Đã tắt xoay vòng tự động.', 'info');
-      } catch (err) {
-        window.MX.toast(String(err), 'err');
-      }
-      return;
-    }
-    const maxTabs = Number((window.MX.state.settings && window.MX.state.settings.max_tabs) || s.max_tabs || 5);
-    const pendingCnt = Math.max(0, Number(s.total_accounts || 0) - Number(s.done_accounts || 0));
-    window.MX.chooseRunModeModal({
-      title: '▶ Bật Auto Xoay Vòng — Chọn Chế Độ',
-      subtitle: `Sẽ tự mở & xoay vòng ${pendingCnt} nick chưa đạt mốc (giới hạn ${maxTabs} luồng song song).`,
-      onChoose: async (mode) => {
-        try {
-          await window.MX.api.ToggleAutoRun(true, mode);
-          window.MX.state.summary.auto_running = true;
-          window.MX.state.summary.auto_run_mode = mode;
-          renderGlobalChrome();
-          window.MX.toast(
-            mode === 'headless'
-              ? `👻 Đã bật Auto Xoay Vòng — Chạy ẩn tab Rust IOCP (tối đa ${maxTabs} luồng)!`
-              : `👁 Đã bật Auto Xoay Vòng — Chạy hiện tab cửa sổ game (tối đa ${maxTabs} luồng)!`,
-            'ok'
-          );
-        } catch (err) {
-          window.MX.toast(String(err), 'err');
-        }
-      },
-    });
-  };
-
-  document.getElementById('btn-stop-all').onclick = async () => {
-    try {
-      await window.MX.api.StopAllTabs();
-      window.MX.toast('Đã đóng toàn bộ cửa sổ game.');
-    } catch (err) {
-      window.MX.toast(String(err), 'err');
-    }
   };
 
   document.getElementById('btn-toggle-privacy').onclick = async () => {
@@ -505,37 +577,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   };
 
-  const maxTabsEl = document.getElementById('topbar-max-tabs');
-  if (maxTabsEl) {
-    const commitMaxTabs = async () => {
-      let n = parseInt(maxTabsEl.value, 10);
-      if (Number.isNaN(n) || n < 1) n = 1;
-      if (n > 2000) n = 2000;
-      maxTabsEl.value = String(n);
-      try {
-        const applied = await window.MX.api.SetMaxTabs(n);
-        const val = Number(applied || n);
-        window.MX.state.settings = window.MX.state.settings || {};
-        window.MX.state.settings.max_tabs = val;
-        window.MX.state.summary = window.MX.state.summary || {};
-        window.MX.state.summary.max_tabs = val;
-        document.getElementById('kpi-running').textContent = `${window.MX.state.summary.running_tabs || 0} / ${val}`;
-        if (window.MX.state.activeTab === 'settings') {
-          window.MX.SettingsTab.render();
-        }
-        window.MX.toast(`🚀 Đã đặt giới hạn chạy tối đa ${val} luồng song song!`, 'ok');
-      } catch (err) {
-        window.MX.toast(String(err), 'err');
-      }
-    };
-    maxTabsEl.onchange = commitMaxTabs;
-    maxTabsEl.onkeydown = (ev) => {
-      if (ev.key === 'Enter') {
-        maxTabsEl.blur();
-      }
-    };
-  }
-
   const sizeSel = document.getElementById('topbar-win-size');
   if (sizeSel) {
     sizeSel.onchange = async () => {
@@ -548,7 +589,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.MX.state.settings = window.MX.state.settings || {};
         window.MX.state.settings.window_width = w;
         window.MX.state.settings.window_height = h;
-        if (window.MX.state.activeTab === 'settings') {
+        if (window.MX.state.activeTab === 'infra' && activeInfraSub === 'settings') {
           window.MX.SettingsTab.render();
         }
         window.MX.toast(`Đã đổi kích thước tab game → ${w}×${h} px & xếp lại lưới!`, 'ok');

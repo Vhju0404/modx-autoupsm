@@ -1,13 +1,15 @@
 // Tab 3 (dưới cùng): 🏆 Setup Tới Win DT — Dữ liệu & Cài đặt tách biệt 100% với Tab 1
-// Chỉ áp dụng cho acc đã xong NV #16 (Thách Đấu thắng 10 người) -> cày & hoàn thành NV #19 (Tambourine · Drum · Akkuman -> NV #20)
+// Chỉ áp dụng cho acc đã xong NV #16 (Thách Đấu thắng 10 người) -> cày theo từng chặng (1 -> 2 -> 3 -> 4)
 window.MX = window.MX || {};
 
 window.MX.WinDtTab = (function () {
   const ui = {
     initialized: false,
-    subTab: 'accounts', // 'accounts' | 'config'
+    subTab: 'accounts', // 'accounts' | 'stage4' | 'config'
     filter: 'all', // all | running | pending | done | error
     search: '',
+    clanFilterKey: '',
+    clanFilterLabel: '',
     selected: new Set(),
     cfgRenderedOnce: false,
   };
@@ -17,11 +19,11 @@ window.MX.WinDtTab = (function () {
   }
 
   function stageMeta(cfg) {
-    const st = (cfg && cfg.target_stage) || 'nv19_done';
-    if (st === 'nv20_15m') return { short: 'NV #20.0 · 15M', title: 'Qua NV #20.0 — Đạt 15.000.000 SM (tới bước Đại Hội Võ Thuật)', badge: '✓ XONG 15M' };
-    if (st === 'nv20_dhvt') return { short: 'NV #20 · ĐHVT', title: 'Xong NV #20 — Thắng vòng 2 Đại Hội Võ Thuật (lên NV #21 · Auto ĐHVT)', badge: '✓ XONG ĐHVT', dhvt: true };
-    if (st === 'nv21_trung_uy' || st === 'nv20_trung_uy') return { short: 'NV #21 · Trung Úy', title: 'Xong NV #21 — Tiêu diệt Trung Úy Trắng trong Doanh Trại (lên NV #22)', badge: '✓ XONG TR.ÚY', dhvt: true };
-    return { short: 'NV #17–19', title: 'Xong NV #17–19 — Akkuman · Tambourine · Drum (lên NV #20)', badge: '✓ XONG NV#19', dhvt: false };
+    const M = window.MX.WinDtModals;
+    if (M && typeof M.stageMeta === 'function') {
+      return M.stageMeta(cfg && cfg.target_stage);
+    }
+    return { short: 'Chặng 1 · NV#19', title: 'Xong NV #17–19 — Akkuman · Tambourine · Drum (lên NV #20)', badge: '✓ XONG NV#19', dhvt: false };
   }
 
   function fmtCd(sec) {
@@ -29,26 +31,6 @@ window.MX.WinDtTab = (function () {
     const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
     const p = (n) => String(n).padStart(2, '0');
     return h > 0 ? `${p(h)}:${p(m)}:${p(r)}` : `${p(m)}:${p(r)}`;
-  }
-
-  function serverOpts(sel) {
-    return (window.MX.state.servers || []).map((s) =>
-      `<option value="${window.MX.esc(s.id)}" ${s.id === sel ? 'selected' : ''}>${window.MX.esc(s.name)}</option>`
-    ).join('');
-  }
-
-  function proxyOpts(sel) {
-    const privOn = window.MX.privacy.isOn();
-    const out = [
-      `<option value="auto" ${sel === 'auto' ? 'selected' : ''}>Tự động phân bổ (Proxy Manager)</option>`,
-      `<option value="home" ${sel === 'home' ? 'selected' : ''}>Home (IP gốc máy)</option>`,
-      `<option value="custom" ${sel === 'custom' ? 'selected' : ''}>🌐 Proxy riêng (nhập bên dưới)</option>`,
-    ];
-    (window.MX.state.proxies || []).forEach((p, idx) => {
-      const lbl = privOn ? `Proxy #${idx + 1} (••• · ${p.status})` : `${p.host}:${p.port} (${p.status})`;
-      out.push(`<option value="${window.MX.esc(p.id)}" ${p.id === sel ? 'selected' : ''}>${window.MX.esc(lbl)}</option>`);
-    });
-    return out.join('');
   }
 
   function render(force) {
@@ -61,15 +43,29 @@ window.MX.WinDtTab = (function () {
             <b id="wdt-banner-title">🏆 SETUP TỚI WIN DT — Xong NV #19 (Tambourine M6 · Drum M10 · Akkuman M19 → NV #20)</b><br/>
             <span>⚠️ <b>Chỉ áp dụng cho acc đã xong NV #16 (Thách Đấu 10 người)</b>. Dữ liệu, luồng chạy &amp; xoay vòng tách biệt 100% Tab 1. Không setup gì mặc định up <b>HP 10.000 · KI 1.000 · SĐ 300</b> rồi chạy theo mục tiêu đã chọn.</span>
           </div>
-          <label class="check-row" style="margin:0;white-space:nowrap;">
-            <input type="checkbox" id="wdt-autostart-fed" />
-            ⚡ Tự chạy khi Tab 1 nạp sang
-          </label>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end;">
+            <div style="display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:7px;border:1px solid rgba(56,189,248,0.34);background:rgba(14,165,233,0.08);">
+              <label class="check-row" style="margin:0;white-space:nowrap;" title="Acc xong chặng hiện tại tự nhảy sang chặng kế tiếp (1 → 2 → 3) và chuyển ngay cả các acc đã Xong chặng cũ">
+                <input type="checkbox" id="wdt-auto-advance" />
+                ⏩ <b>Tự chuyển chặng tiếp</b>
+              </label>
+              <select id="wdt-auto-advance-max" style="padding:2px 6px;font-size:11.5px;min-width:130px;" title="Giới hạn chặng cao nhất tự chuyển tới">
+                <option value="nv20_15m">tới Chặng 2 · 15M</option>
+                <option value="nv20_dhvt" selected>tới Chặng 3 · ĐHVT</option>
+                <option value="nv21_trung_uy">tới Chặng 4 · Tr.Úy</option>
+              </select>
+            </div>
+            <label class="check-row" style="margin:0;white-space:nowrap;">
+              <input type="checkbox" id="wdt-autostart-fed" />
+              ⚡ Tự chạy khi Tab 1 nạp sang
+            </label>
+          </div>
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;flex-shrink:0;">
           <div class="subtab-bar" id="wdt-subtabs">
             <button type="button" class="subtab-btn active" data-sub="accounts">📋 Dàn Acc Win DT (<span id="wdt-cnt-tab">0</span>)</button>
+            <button type="button" class="subtab-btn" data-sub="stage4">🏰 Đội Hình Bang · Chặng 4 (<span id="wdt-cnt-s4">0</span>)</button>
             <button type="button" class="subtab-btn" data-sub="config">⚙️ Cài Đặt Theo Chặng (1 → 2 → 3 → 4 · Chung)</button>
           </div>
           <span class="small-sub" id="wdt-kpi-line">Tổng: 0 · Đang chạy: 0/10 · Xong: 0 · Lỗi: 0</span>
@@ -87,6 +83,7 @@ window.MX.WinDtTab = (function () {
                 <button class="chip" data-f="pending">Chưa xong</button>
                 <button class="chip" data-f="done" id="wdt-chip-done">✓ Xong NV #19</button>
                 <button class="chip" data-f="error">⚠ Lỗi</button>
+                <button class="chip active" id="wdt-clan-filter-pill" style="display:none;border-color:rgba(56,189,248,0.55);color:#7dd3fc;" title="Bấm để bỏ lọc theo Bang">✕ Bỏ lọc Bang</button>
               </div>
             </div>
             <div class="toolbar-group">
@@ -98,6 +95,7 @@ window.MX.WinDtTab = (function () {
               <button class="btn btn-sky btn-sm" id="btn-wdt-auto-hl" title="Tự động xoay vòng Win DT chạy ẩn theo đúng số Luồng">🔄 Xoay Ẩn</button>
               <button class="btn btn-danger-ghost btn-sm" id="btn-wdt-auto-stop" style="display:none;">⏸ Dừng Xoay</button>
               <button class="btn btn-secondary btn-sm" id="btn-wdt-add">＋ Nhập Acc</button>
+              <button class="btn btn-secondary btn-sm" id="btn-wdt-assign" title="Gán Mốc Chặng, SM riêng, Vai trò ĐHVT, Map, Khu, Proxy cho các acc đã chọn (hoặc toàn bộ danh sách đang lọc)">🏷️ Gán Mốc</button>
               <button class="btn btn-sky btn-sm" id="btn-wdt-run-hl">👻 Chạy Ẩn</button>
               <button class="btn btn-secondary btn-sm" id="btn-wdt-run-vis">👁 Chạy Hiện</button>
               <button class="btn btn-danger-ghost btn-sm" id="btn-wdt-stop">⏹ Dừng</button>
@@ -106,6 +104,29 @@ window.MX.WinDtTab = (function () {
               <button class="btn btn-danger btn-sm" id="btn-wdt-del" disabled>🗑 Xóa</button>
             </div>
           </div>
+
+          <div class="bulk-bar hidden" id="wdt-bulk-bar">
+            <strong id="wdt-bulk-count" class="text-gold">Đã chọn 0</strong>
+            <button class="btn btn-xs btn-primary" data-wbulk="assign">🏷️ Gán Mốc &amp; Setting</button>
+            <button class="btn btn-xs btn-sky" data-wbulk="hl">👻 Chạy Ẩn</button>
+            <button class="btn btn-xs btn-secondary" data-wbulk="vis">👁 Chạy Hiện</button>
+            <button class="btn btn-xs btn-danger-ghost" data-wbulk="stop">⏹ Dừng</button>
+            <button class="btn btn-xs btn-secondary" data-wbulk="reset">↺ Reset Xong</button>
+            <select id="wdt-bulk-hot" class="bulk-select" title="Gửi lệnh nhanh xuống các acc Win DT đang chọn">
+              <option value="">⚡ Lệnh nhanh ▾</option>
+              <option value="reset_xmap">🔄 Reset Xmap (gỡ kẹt map)</option>
+              <option value="switch_zone">🔀 Đổi khu trống</option>
+              <option value="force_store">🏠 Ép cất đồ</option>
+              <option value="force_sell">💰 Ép bán rác</option>
+              <option value="flag_8">🏴 Bật Cờ Đen (+10% TNSM)</option>
+              <option value="flag_0">🏳 Tắt Cờ PK</option>
+              <option value="pause">⏸ Tạm dừng Auto</option>
+              <option value="resume">▶ Tiếp tục Auto</option>
+            </select>
+            <button class="btn btn-xs btn-danger" data-wbulk="delete">🗑 Xóa</button>
+            <button class="btn btn-xs btn-secondary" id="btn-wdt-clear-sel">✕ Bỏ chọn</button>
+          </div>
+
           <div class="table-wrap" style="flex:1;min-height:200px;">
             <table class="data-table">
               <thead>
@@ -116,9 +137,9 @@ window.MX.WinDtTab = (function () {
                   <th>Server · Bang</th>
                   <th>Map · Khu</th>
                   <th>SM · Chỉ số gốc</th>
-                  <th>NV #</th>
+                  <th>NV # · Mốc Gán</th>
                   <th>Trạng thái</th>
-                  <th style="width:96px;">Thao tác</th>
+                  <th style="width:146px;">Thao tác</th>
                 </tr>
               </thead>
               <tbody id="wdt-tbody"></tbody>
@@ -126,17 +147,60 @@ window.MX.WinDtTab = (function () {
           </div>
         </div>
 
-        <div id="wdt-view-config" style="display:none;flex-direction:column;gap:10px;overflow:auto;"></div>
+        <div id="wdt-view-stage4" style="display:none;flex-direction:column;gap:10px;overflow:auto;flex:1;min-height:0;padding-bottom:44px;"></div>
+
+        <div id="wdt-view-config" style="display:none;flex-direction:column;gap:10px;overflow:auto;padding-bottom:44px;"></div>
       `;
       bindStaticEvents();
       ui.initialized = true;
     }
 
     paintAccounts();
-    if (ui.subTab === 'config' && (force || !ui.cfgRenderedOnce)) {
+    if (ui.subTab === 'stage4') {
+      renderStage4View();
+    } else if (ui.subTab === 'config' && (force || !ui.cfgRenderedOnce)) {
       renderConfigView();
       ui.cfgRenderedOnce = true;
     }
+  }
+
+  async function executeBulkAction(act, ids) {
+    if (!ids || !ids.length) {
+      window.MX.toast('Chưa có acc Win DT nào!', 'info');
+      return;
+    }
+    try {
+      if (act === 'edit') {
+        window.MX.WinDtModals.openEditModal(ids[0]);
+      } else if (act === 'assign') {
+        window.MX.WinDtModals.openBulkAssignModal(ids);
+      } else if (act === 'hl') {
+        await window.MX.api.StartWinDtHeadless(ids);
+        window.MX.toast(`👻 Đang chạy ẩn ${ids.length} acc Win DT!`, 'ok');
+      } else if (act === 'vis') {
+        await window.MX.api.StartWinDtVisible(ids);
+        window.MX.toast(`👁 Đang chạy hiện ${ids.length} acc Win DT!`, 'ok');
+      } else if (act === 'stop') {
+        await window.MX.api.StopWinDtAccounts(ids);
+        window.MX.toast(`⏹ Đã dừng ${ids.length} acc Win DT.`);
+      } else if (act === 'reset') {
+        await window.MX.api.ResetWinDtDone(ids);
+        window.MX.toast(`↺ Đã reset trạng thái xong cho ${ids.length} acc Win DT.`, 'ok');
+        await window.MX.refreshBootstrap();
+      } else if (act === 'delete') {
+        if (!confirm(`Xóa ${ids.length} acc khỏi danh sách Win DT? (Không ảnh hưởng Tab 1)`)) return;
+        await window.MX.api.DeleteWinDtAccounts(ids);
+        ids.forEach((id) => ui.selected.delete(id));
+        window.MX.toast(`Đã xóa ${ids.length} acc Win DT.`);
+        await window.MX.refreshBootstrap();
+      } else if (act.startsWith('hot:')) {
+        const sub = act.slice(4);
+        const [cmd, arg] = sub === 'flag_8' ? ['set_flag', '8']
+          : (sub === 'flag_0' ? ['set_flag', '0'] : [sub, '']);
+        const n = await window.MX.api.SendWinDtHotCommand(ids, cmd, arg);
+        window.MX.toast(`⚡ Đã gửi lệnh "${cmd}" tới ${n} acc Win DT.`, 'ok');
+      }
+    } catch (err) { window.MX.toast(String(err), 'err'); }
   }
 
   function bindStaticEvents() {
@@ -146,8 +210,11 @@ window.MX.WinDtTab = (function () {
       ui.subTab = btn.dataset.sub;
       document.querySelectorAll('#wdt-subtabs .subtab-btn').forEach((b) => b.classList.toggle('active', b === btn));
       document.getElementById('wdt-view-accounts').style.display = ui.subTab === 'accounts' ? 'flex' : 'none';
+      document.getElementById('wdt-view-stage4').style.display = ui.subTab === 'stage4' ? 'flex' : 'none';
       document.getElementById('wdt-view-config').style.display = ui.subTab === 'config' ? 'flex' : 'none';
-      if (ui.subTab === 'config') {
+      if (ui.subTab === 'stage4') {
+        renderStage4View();
+      } else if (ui.subTab === 'config') {
         renderConfigView();
         ui.cfgRenderedOnce = true;
       }
@@ -161,12 +228,51 @@ window.MX.WinDtTab = (function () {
       } catch (err) { window.MX.toast(String(err), 'err'); }
     };
 
-    document.getElementById('wdt-search').oninput = (e) => { ui.search = e.target.value; paintAccounts(); };
+    const saveAutoAdvance = async () => {
+      const advChk = document.getElementById('wdt-auto-advance');
+      const advMax = document.getElementById('wdt-auto-advance-max');
+      const on = Boolean(advChk && advChk.checked);
+      const maxSt = (advMax && advMax.value) || 'nv20_dhvt';
+      const beforeDone = Number((getSnap().summary && getSnap().summary.done) || 0);
+      const cfg = { ...(getSnap().config || {}), auto_advance_stage: on, auto_advance_max_stage: maxSt };
+      try {
+        await window.MX.api.SaveWinDtConfig(cfg);
+        await window.MX.refreshBootstrap();
+        const afterDone = Number((getSnap().summary && getSnap().summary.done) || 0);
+        const moved = Math.max(0, beforeDone - afterDone);
+        const maxLbl = stageMeta({ target_stage: maxSt }).short;
+        if (on) {
+          window.MX.toast(
+            moved > 0
+              ? `⏩ Bật tự chuyển chặng tới ${maxLbl} — đã chuyển ngay ${moved} acc xong chặng cũ sang chặng tiếp!`
+              : `⏩ Đã bật tự chuyển chặng tiếp (tối đa ${maxLbl}).`,
+            'ok'
+          );
+        } else {
+          window.MX.toast('Đã tắt tự chuyển chặng tiếp.', 'info');
+        }
+      } catch (err) { window.MX.toast(String(err), 'err'); }
+    };
+    document.getElementById('wdt-auto-advance').onchange = saveAutoAdvance;
+    document.getElementById('wdt-auto-advance-max').onchange = saveAutoAdvance;
+
+    document.getElementById('wdt-search').oninput = (e) => {
+      ui.search = e.target.value;
+      if (ui.clanFilterKey) { ui.clanFilterKey = ''; ui.clanFilterLabel = ''; }
+      paintAccounts();
+    };
     document.getElementById('wdt-chips').addEventListener('click', (e) => {
+      if (e.target.closest('#wdt-clan-filter-pill')) {
+        ui.clanFilterKey = '';
+        ui.clanFilterLabel = '';
+        paintAccounts();
+        return;
+      }
       const btn = e.target.closest('.chip');
-      if (!btn) return;
+      if (!btn || !btn.dataset.f) return;
       ui.filter = btn.dataset.f;
-      document.querySelectorAll('#wdt-chips .chip').forEach((c) => c.classList.toggle('active', c === btn));
+      if (ui.clanFilterKey) { ui.clanFilterKey = ''; ui.clanFilterLabel = ''; }
+      document.querySelectorAll('#wdt-chips .chip[data-f]').forEach((c) => c.classList.toggle('active', c === btn));
       paintAccounts();
     });
 
@@ -177,26 +283,36 @@ window.MX.WinDtTab = (function () {
       paintAccounts();
     };
 
-    document.getElementById('wdt-tbody').addEventListener('change', (e) => {
+    const tbody = document.getElementById('wdt-tbody');
+    tbody.addEventListener('change', (e) => {
       const chk = e.target.closest('.wdt-chk');
       if (!chk) return;
       if (chk.checked) ui.selected.add(chk.dataset.id);
       else ui.selected.delete(chk.dataset.id);
-      updateDelBtn();
+      const tr = chk.closest('tr');
+      if (tr) tr.classList.toggle('selected', chk.checked);
+      updateSelectionChrome();
     });
 
-    document.getElementById('wdt-tbody').addEventListener('click', async (e) => {
+    tbody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
       const id = btn.dataset.id;
       const act = btn.dataset.act;
       try {
-        if (act === 'hl') await window.MX.api.StartWinDtHeadless([id]);
+        if (act === 'edit') window.MX.WinDtModals.openEditModal(id);
+        else if (act === 'hl') await window.MX.api.StartWinDtHeadless([id]);
         else if (act === 'vis') await window.MX.api.StartWinDtVisible([id]);
         else if (act === 'stop') await window.MX.api.StopWinDtAccounts([id]);
-        else if (act === 'peek') {
-          await window.MX.api.PeekWinDtAccount(id);
-          window.MX.toast('👁 Đang mở Soi Tab Win DT (đóng X tự lặn lại Rust ngầm)!', 'ok');
+        else if (act === 'focus') await window.MX.api.FocusWindow(id);
+        else if (act === 'show_0ms' || act === 'peek') {
+          await window.MX.api.SwitchAccountMode([id], true);
+          window.MX.toast('👁 Mở cửa sổ 30 FPS Win DT (0ms ngắt mạng — đóng X tự ẩn lại)!', 'ok');
+        } else if (act === 'hide_0ms') {
+          await window.MX.api.SwitchAccountMode([id], false);
+          window.MX.toast('👻 Chuyển chạy ẩn Win DT (0ms ngắt mạng, giữ nguyên phiên)!', 'ok');
+        } else if (act === 'stats') {
+          if (window.MX.LootTab) window.MX.LootTab.openForAccount(id);
         } else if (act === 'role') {
           const next = btn.dataset.next || 'fighter';
           await window.MX.api.SetWinDtAccountDhvtRole(id, next);
@@ -204,6 +320,39 @@ window.MX.WinDtTab = (function () {
         }
       } catch (err) { window.MX.toast(String(err), 'err'); }
     });
+
+    tbody.addEventListener('contextmenu', (e) => {
+      const tr = e.target.closest('tr[data-id]');
+      if (!tr) return;
+      e.preventDefault();
+      const id = tr.dataset.id;
+      if (!ui.selected.has(id)) {
+        ui.selected.clear();
+        ui.selected.add(id);
+        paintAccounts();
+      }
+      window.MX.WinDtModals.openContextMenu(e.clientX, e.clientY, Array.from(ui.selected), {
+        onAction: (act, ids) => executeBulkAction(act, ids),
+      });
+    });
+
+    document.getElementById('wdt-bulk-bar').addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-wbulk]');
+      if (!btn) return;
+      executeBulkAction(btn.dataset.wbulk, Array.from(ui.selected));
+    });
+    document.getElementById('wdt-bulk-hot').onchange = (e) => {
+      const v = e.target.value;
+      e.target.value = '';
+      if (!v) return;
+      executeBulkAction(`hot:${v}`, Array.from(ui.selected));
+    };
+    document.getElementById('btn-wdt-clear-sel').onclick = () => {
+      ui.selected.clear();
+      const chkAll = document.getElementById('wdt-chk-all');
+      if (chkAll) chkAll.checked = false;
+      paintAccounts();
+    };
 
     const targetIds = () => {
       const sel = Array.from(ui.selected);
@@ -238,23 +387,10 @@ window.MX.WinDtTab = (function () {
       } catch (e) { window.MX.toast(String(e), 'err'); }
     };
 
-    document.getElementById('btn-wdt-add').onclick = openAddModal;
-    document.getElementById('btn-wdt-run-hl').onclick = async () => {
-      const ids = targetIds();
-      if (!ids.length) { window.MX.toast('Chưa có acc Win DT nào!', 'info'); return; }
-      try {
-        await window.MX.api.StartWinDtHeadless(ids);
-        window.MX.toast(`👻 Đang chạy ẩn ${ids.length} acc Win DT!`, 'ok');
-      } catch (e) { window.MX.toast(String(e), 'err'); }
-    };
-    document.getElementById('btn-wdt-run-vis').onclick = async () => {
-      const ids = targetIds();
-      if (!ids.length) { window.MX.toast('Chưa có acc Win DT nào!', 'info'); return; }
-      try {
-        await window.MX.api.StartWinDtVisible(ids);
-        window.MX.toast(`👁 Đang chạy hiện ${ids.length} acc Win DT!`, 'ok');
-      } catch (e) { window.MX.toast(String(e), 'err'); }
-    };
+    document.getElementById('btn-wdt-add').onclick = () => window.MX.WinDtModals.openAddModal();
+    document.getElementById('btn-wdt-assign').onclick = () => window.MX.WinDtModals.openBulkAssignModal(targetIds());
+    document.getElementById('btn-wdt-run-hl').onclick = () => executeBulkAction('hl', targetIds());
+    document.getElementById('btn-wdt-run-vis').onclick = () => executeBulkAction('vis', targetIds());
     document.getElementById('btn-wdt-stop').onclick = async () => {
       const ids = Array.from(ui.selected);
       try {
@@ -263,25 +399,8 @@ window.MX.WinDtTab = (function () {
         window.MX.toast('⏹ Đã dừng tab Win DT.');
       } catch (e) { window.MX.toast(String(e), 'err'); }
     };
-    document.getElementById('btn-wdt-reset').onclick = async () => {
-      const ids = targetIds();
-      if (!ids.length) return;
-      try {
-        await window.MX.api.ResetWinDtDone(ids);
-        window.MX.toast(`↺ Đã reset trạng thái xong cho ${ids.length} acc Win DT.`, 'ok');
-        await window.MX.refreshBootstrap();
-      } catch (e) { window.MX.toast(String(e), 'err'); }
-    };
-    document.getElementById('btn-wdt-del').onclick = async () => {
-      const ids = Array.from(ui.selected);
-      if (!ids.length || !confirm(`Xóa ${ids.length} acc khỏi danh sách Win DT? (Không ảnh hưởng Tab 1)`)) return;
-      try {
-        await window.MX.api.DeleteWinDtAccounts(ids);
-        ui.selected.clear();
-        window.MX.toast(`Đã xóa ${ids.length} acc Win DT.`);
-        await window.MX.refreshBootstrap();
-      } catch (e) { window.MX.toast(String(e), 'err'); }
-    };
+    document.getElementById('btn-wdt-reset').onclick = () => executeBulkAction('reset', targetIds());
+    document.getElementById('btn-wdt-del').onclick = () => executeBulkAction('delete', Array.from(ui.selected));
     document.getElementById('btn-wdt-export').onclick = async () => {
       if (window.MX.privacy.isOn()) { window.MX.toast('🙈 Tắt Che TK trước khi xuất acc nhé!', 'info'); return; }
       try {
@@ -314,17 +433,34 @@ window.MX.WinDtTab = (function () {
       if (ui.filter === 'pending' && a.done) return false;
       if (ui.filter === 'done' && !a.done) return false;
       if (ui.filter === 'error' && !(rt.fsm_state === 'ERROR' || rt.last_error)) return false;
+      if (ui.clanFilterKey) {
+        const cid = Number(rt.clan_id || a.last_clan_id || 0);
+        const cname = String(rt.clan_name || a.last_clan_name || '').trim().toLowerCase();
+        const k1 = cid > 0 ? `${a.server_id}|c${cid}` : '';
+        const k2 = cname ? `${a.server_id}|n:${cname}` : '';
+        if (ui.clanFilterKey !== k1 && ui.clanFilterKey !== k2) return false;
+      }
       if (q) {
-        const hay = `${a.username} ${r.server_name} ${rt.char_name || ''} ${rt.clan_name || ''} ${rt.map_name || ''} ${rt.status_text || ''}`.toLowerCase();
+        const hay = `${a.username} ${a.tag || ''} ${r.server_name} ${r.profile_name || ''} ${rt.char_name || ''} ${rt.clan_name || ''} ${a.last_clan_name || ''} ${rt.map_name || ''} ${rt.status_text || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }
 
-  function updateDelBtn() {
+  function updateSelectionChrome() {
+    const cnt = ui.selected.size;
     const b = document.getElementById('btn-wdt-del');
-    if (b) b.disabled = ui.selected.size === 0;
+    if (b) b.disabled = cnt === 0;
+    const bar = document.getElementById('wdt-bulk-bar');
+    if (bar) bar.classList.toggle('hidden', cnt === 0);
+    const lbl = document.getElementById('wdt-bulk-count');
+    if (lbl) lbl.textContent = `Đã chọn ${cnt}`;
+    const chkAll = document.getElementById('wdt-chk-all');
+    if (chkAll) {
+      const rows = getFilteredRows();
+      chkAll.checked = rows.length > 0 && rows.every((r) => ui.selected.has(r.account.id));
+    }
   }
 
   function paintAccounts() {
@@ -347,6 +483,13 @@ window.MX.WinDtTab = (function () {
     if (chipDone) chipDone.textContent = `✓ Xong ${meta.short}`;
     const autoEl = document.getElementById('wdt-autostart-fed');
     if (autoEl) autoEl.checked = Boolean(cfg.auto_start_fed);
+    const advEl = document.getElementById('wdt-auto-advance');
+    if (advEl) advEl.checked = Boolean(cfg.auto_advance_stage);
+    const advMaxEl = document.getElementById('wdt-auto-advance-max');
+    if (advMaxEl && document.activeElement !== advMaxEl) {
+      advMaxEl.value = cfg.auto_advance_max_stage || 'nv20_dhvt';
+      advMaxEl.style.opacity = cfg.auto_advance_stage ? '1' : '0.62';
+    }
     const mtEl = document.getElementById('wdt-max-tabs');
     if (mtEl && document.activeElement !== mtEl) mtEl.value = String(maxTabs);
     const btnAutoVis = document.getElementById('btn-wdt-auto-vis');
@@ -360,6 +503,21 @@ window.MX.WinDtTab = (function () {
     }
     const cntEl = document.getElementById('wdt-cnt-tab');
     if (cntEl) cntEl.textContent = String(allRows.length);
+    const cfPill = document.getElementById('wdt-clan-filter-pill');
+    if (cfPill) {
+      if (ui.clanFilterKey) {
+        cfPill.style.display = '';
+        cfPill.textContent = `✕ Bỏ lọc: ${ui.clanFilterLabel || 'Bang'}`;
+      } else {
+        cfPill.style.display = 'none';
+      }
+    }
+    const cntS4El = document.getElementById('wdt-cnt-s4');
+    if (cntS4El) {
+      const squads = snap.stage4_squads || [];
+      const s4Total = squads.reduce((acc, s) => acc + (s.total || 0), 0);
+      cntS4El.textContent = String(s4Total);
+    }
     const kpiEl = document.getElementById('wdt-kpi-line');
     if (kpiEl) {
       const powTag = (cfg.target_power_enabled && Number(cfg.target_power || 0) > 0)
@@ -371,7 +529,8 @@ window.MX.WinDtTab = (function () {
     const dhvtBar = document.getElementById('wdt-dhvt-bar');
     if (dhvtBar) {
       const ds = snap.dhvt_schedule || {};
-      if (meta.dhvt && ds.server_clock) {
+      const anyDhvt = meta.dhvt || allRows.some((r) => window.MX.WinDtModals.effectiveAccountGoal(cfg, r.account).meta.dhvt);
+      if (anyDhvt && ds.server_clock) {
         dhvtBar.style.display = 'flex';
         const modeTxt = ds.wait_mode === 'farm' ? '⚔️ Cày chờ giờ'
           : (ds.wait_mode === 'map52' ? '🏟️ Đứng Map 52' : `💤 Hẹn giờ ON/OFF (bật sớm ${ds.wake_before_min ?? 2}p)`);
@@ -392,13 +551,16 @@ window.MX.WinDtTab = (function () {
 
     const tbody = document.getElementById('wdt-tbody');
     if (!tbody) return;
+    if (tbody.matches(':active')) return;
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--text-dim);">Chưa có acc nào trong Win DT — acc xong NV #16 ở Tab 1 sẽ tự nạp vào đây, hoặc bấm <b>＋ Nhập Acc Win DT</b> để thêm tay.</td></tr>`;
-      updateDelBtn();
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:30px;color:var(--text-dim);">Chưa có acc nào trong Win DT — acc xong NV #16 ở Tab 1 sẽ tự nạp vào đây, hoặc bấm <b>＋ Nhập Acc</b> để thêm tay.</td></tr>`;
+      updateSelectionChrome();
       return;
     }
 
     const fmt = (n) => (window.MX.fmtPower ? window.MX.fmtPower(n) : Number(n || 0).toLocaleString('vi-VN'));
+    const s4UI = window.MX.WinDtStage4UI;
+    const clanColorMap = s4UI ? s4UI.buildClanColorMap(snap) : null;
     tbody.innerHTML = rows.map((r, idx) => {
       const a = r.account;
       const rt = r.runtime;
@@ -406,8 +568,13 @@ window.MX.WinDtTab = (function () {
       const inGame = rt.running && rt.connected && Boolean(rt.char_name);
       const userDisp = priv.isOn() ? `WinDT #${idx + 1}` : a.username;
       const charDisp = priv.isOn() ? (rt.char_name ? 'Nhân vật •••' : '—') : (rt.char_name || '—');
-      const clanDisp = rt.clan_name ? (priv.isOn() ? 'Bang •••' : rt.clan_name) : '—';
+      const rawClanName = rt.clan_name || a.last_clan_name || '';
+      const rowClanColor = s4UI ? s4UI.resolveRowColor(r, clanColorMap) : null;
+      const clanHtml = s4UI
+        ? s4UI.renderClanPillHtml(rawClanName, rowClanColor, priv.isOn(), a.last_clan_id || rt.clan_id || '')
+        : `<span class="small-sub text-gold">🏰 ${esc(rawClanName ? (priv.isOn() ? 'Bang •••' : rawClanName) : '—')}</span>`;
       const userPill = a.is_guest_user ? ` <span class="badge b-sky" style="font-size:9.5px;padding:1px 4px;">User</span>` : '';
+      const goal = window.MX.WinDtModals.effectiveAccountGoal(cfg, a);
       const flagPill = (inGame && Number(rt.c_flag || 0) > 0)
         ? (Number(rt.c_flag) === 8
             ? ` <span class="badge b-err" style="font-size:9.5px;padding:1px 4px;">🏴CĐ</span>`
@@ -419,14 +586,25 @@ window.MX.WinDtTab = (function () {
       const taskLabel = tid > 0 ? (tid >= 20 ? `NV #${tid}.${tidx}` : `NV #${tid}`) : 'NV #0';
       const wins = Math.max(Number(rt.dhvt_wins || 0), Number(a.dhvt_wins || 0));
       const losses = Math.max(Number(rt.dhvt_losses || 0), Number(a.dhvt_losses || 0));
-      const wlSub = (meta.dhvt && (wins > 0 || losses > 0)) ? `<div class="small-sub">${wins}W / ${losses}L</div>` : '';
+      const wlSub = (goal.meta.dhvt && (wins > 0 || losses > 0)) ? `<div class="small-sub">${wins}W / ${losses}L</div>` : '';
+      const goalTag = `${goal.ovStage ? '★ ' : ''}${goal.meta.short}${goal.powOv > 0 ? ` · ${fmt(goal.powOv)}` : ''}`;
+      const goalSub = `<div class="small-sub" style="${goal.hasOverride ? 'color:#fde68a;font-weight:600;' : ''}" title="${esc(goal.meta.title)}">${esc(goalTag)}</div>`;
       const isFeeder = (a.dhvt_role || '').toLowerCase() === 'feeder';
-      const roleBtn = meta.dhvt
+      const roleBtn = goal.meta.dhvt
         ? ` <button type="button" class="badge ${isFeeder ? 'b-buff' : 'b-sky'}" data-act="role" data-id="${esc(a.id)}" data-next="${isFeeder ? 'fighter' : 'feeder'}" style="cursor:pointer;border:none;font-size:9.5px;padding:1px 5px;" title="Bấm để đổi vai trò ĐHVT giữa Đánh và Kẹp">${isFeeder ? '🛡️ Kẹp' : '⚔️ Đánh'}</button>`
         : '';
-      const statLine = inGame ? `HP:${fmt(rt.hp_goc)} · KI:${fmt(rt.mp_goc)} · SĐ:${rt.sd_goc || 0}` : (rt.sleeping ? '💤 Đang ngủ hẹn giờ ĐHVT' : 'Chưa vào game');
+      const ts = rt.train_stats || {};
+      const rateBit = (inGame && Number(ts.mobs_per_min || 0) > 0)
+        ? ` · <span class="text-green">${Math.round(ts.mobs_per_min)}q/p</span>`
+        : '';
+      const statLine = inGame ? `HP:${fmt(rt.hp_goc)} · KI:${fmt(rt.mp_goc)} · SĐ:${rt.sd_goc || 0}${rateBit}` : (rt.sleeping ? '💤 Đang ngủ hẹn giờ ĐHVT' : 'Chưa vào game');
+      const mapCell = inGame
+        ? `<b>${esc(rt.map_name || ('Map ' + rt.map_id))}</b><div class="small-sub">K${rt.zone_id}</div>`
+        : (a.map_id >= 0
+            ? `<span class="text-gold">Map ${a.map_id}</span><div class="small-sub">${a.zone_mode === 'fixed' ? 'K' + Math.max(0, a.zone_id) : 'Riêng'}</div>`
+            : '<span class="text-dim">—</span>');
       const stBadge = a.done
-        ? `<span class="badge b-done">${esc(meta.badge)}</span>`
+        ? `<span class="badge b-done">${esc(goal.meta.badge)}</span>`
         : (rt.fsm_state === 'ERROR'
             ? `<span class="badge b-err">⚠ LỖI</span>`
             : (rt.sleeping
@@ -437,81 +615,62 @@ window.MX.WinDtTab = (function () {
                         ? `<span class="badge b-farm">${esc(rt.fsm_state || 'CHẠY')}</span>`
                         : `<span class="badge b-idle">● NGHỈ</span>`))));
       const stTxt = priv.maskText(rt.status_text || a.done_reason || '');
+      const rowStyle = rowClanColor ? ` style="--s4-color:${rowClanColor.hex};"` : '';
       return `
-        <tr class="${chk ? 'selected' : ''}">
+        <tr data-id="${esc(a.id)}" class="${chk ? 'selected' : ''}${rowClanColor ? ' wdt-row-clan-tint' : ''}"${rowStyle}>
           <td><input type="checkbox" class="wdt-chk" data-id="${esc(a.id)}" ${chk ? 'checked' : ''} /></td>
           <td class="text-dim">${idx + 1}</td>
           <td><div><b>${esc(userDisp)}</b>${userPill}${roleBtn}${flagPill}</div><span class="small-sub">${esc(charDisp)}</span></td>
-          <td><div>${esc(r.server_name || a.server_id)}</div><span class="small-sub text-gold">🏰 ${esc(clanDisp)}</span></td>
-          <td>${inGame ? `<b>${esc(rt.map_name || ('Map ' + rt.map_id))}</b><div class="small-sub">K${rt.zone_id}</div>` : '<span class="text-dim">—</span>'}</td>
+          <td><div>${esc(r.server_name || a.server_id)}</div>${clanHtml}</td>
+          <td>${mapCell}</td>
           <td><b class="text-sky">⚡ ${fmt(pow)}</b><div class="small-sub">${statLine}</div></td>
-          <td><b>${taskLabel}</b>${wlSub}</td>
+          <td><b>${taskLabel}</b>${goalSub}${wlSub}</td>
           <td>${stBadge}<div class="small-sub cell-trunc" style="max-width:170px;" title="${esc(stTxt)}">${esc(stTxt)}</div></td>
           <td>
             <div class="act-btns">
               ${rt.running
                 ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng">⏹</button>
-                   <button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="👁 Soi Tab Win DT">👁</button>`
+                   ${rt.headless
+                     ? `<button class="btn btn-xs btn-sky" data-act="show_0ms" data-id="${esc(a.id)}" title="👁 Mở cửa sổ 30 FPS Win DT (0ms ngắt mạng)">👁</button>`
+                     : `<button class="btn btn-xs btn-sky" data-act="focus" data-id="${esc(a.id)}" title="Đưa cửa sổ lên trên">👁</button>
+                        <button class="btn btn-xs btn-secondary" data-act="hide_0ms" data-id="${esc(a.id)}" title="👻 Ẩn về Rust Master (0ms ngắt mạng)">👻</button>`}
+                   <button class="btn btn-xs btn-secondary" data-act="stats" data-id="${esc(a.id)}" title="📊 Thông Tin Úp Live">📊</button>`
                 : `<button class="btn btn-xs btn-sky" data-act="hl" data-id="${esc(a.id)}" title="Chạy ẩn">👻</button>
                    <button class="btn btn-xs btn-success" data-act="vis" data-id="${esc(a.id)}" title="Chạy hiện">▶</button>`}
+              <button class="btn btn-xs btn-secondary" data-act="edit" data-id="${esc(a.id)}" title="✎ Setting &amp; gán mốc riêng">✎</button>
             </div>
           </td>
         </tr>
       `;
     }).join('');
-    updateDelBtn();
+    updateSelectionChrome();
+  }
+
+  function renderStage4View() {
+    const box = document.getElementById('wdt-view-stage4');
+    if (!box || !window.MX.WinDtStage4UI) return;
+    window.MX.WinDtStage4UI.render(box, getSnap(), {
+      onFilterClan: (sq, dispLabel) => {
+        ui.subTab = 'accounts';
+        ui.clanFilterKey = (sq && sq.squad_key) || '';
+        ui.clanFilterLabel = dispLabel || '';
+        ui.search = '';
+        const sEl = document.getElementById('wdt-search');
+        if (sEl) sEl.value = '';
+        document.querySelectorAll('#wdt-subtabs .subtab-btn').forEach((b) => b.classList.toggle('active', b.dataset.sub === 'accounts'));
+        document.getElementById('wdt-view-accounts').style.display = 'flex';
+        document.getElementById('wdt-view-stage4').style.display = 'none';
+        document.getElementById('wdt-view-config').style.display = 'none';
+        paintAccounts();
+        window.MX.toast(`🔎 Đang lọc bảng theo ${dispLabel} (gõ ô tìm kiếm hoặc chọn chip để bỏ lọc).`, 'info');
+      },
+    });
   }
 
   function renderConfigView() {
     const box = document.getElementById('wdt-view-config');
     if (!box || !window.MX.WinDtCfgUI) return;
     window.MX.WinDtCfgUI.render(box, getSnap());
-  }
-
-  function openAddModal() {
-    const defSv = (window.MX.state.servers || [])[0]?.id || 'sv1';
-    const body = `
-      <div class="small-sub" style="margin-bottom:8px;color:#fde68a;">
-        ⚠️ Chỉ nhập acc <b>đã hoàn thành NV #16 (Thách Đấu thắng 10 người)</b>. Acc chưa xong NV #16 sẽ bị chặn an toàn khi chạy.
-      </div>
-      <div class="field">
-        <label>Dán danh sách acc Win DT (hỗ trợ <code>tk|mk|sv</code> · <code>User||sv</code> · <code>User|sv</code> · <code>User</code>)</label>
-        <textarea id="wdtm-raw" rows="6" placeholder="acc01|matkhau01|sv7&#10;User16325001||sv7&#10;User16325002|sv7"></textarea>
-      </div>
-      <div class="form-grid">
-        <div class="field"><label>Server mặc định</label><select id="wdtm-sv">${serverOpts(defSv)}</select></div>
-        <div class="field"><label>Nhóm / Tag</label><input type="text" id="wdtm-tag" placeholder="Vd: WinDT-Lo1" /></div>
-        <div class="field" style="grid-column:span 2;">
-          <label>Proxy</label>
-          <select id="wdtm-prx">${proxyOpts('auto')}</select>
-          <input type="text" id="wdtm-cprx" placeholder="Tùy chọn: dán proxy riêng host:port:user:pass" style="margin-top:6px;width:100%;" />
-        </div>
-      </div>
-    `;
-    window.MX.modal.open('🏆 Nhập Acc Vào Setup Tới Win DT', body, [
-      { label: 'Hủy', cls: 'btn-secondary', onClick: () => window.MX.modal.close() },
-      {
-        label: 'Thêm Vào Win DT',
-        cls: 'btn-primary',
-        onClick: async () => {
-          const raw = document.getElementById('wdtm-raw').value.trim();
-          if (!raw) { window.MX.toast('Chưa nhập tài khoản nào!', 'info'); return; }
-          const cprx = document.getElementById('wdtm-cprx').value.trim();
-          try {
-            const res = await window.MX.api.AddWinDtAccountsBulk({
-              raw_text: raw,
-              tag: document.getElementById('wdtm-tag').value.trim(),
-              server_id: document.getElementById('wdtm-sv').value,
-              proxy_id: cprx ? 'custom' : document.getElementById('wdtm-prx').value,
-              custom_proxy: cprx,
-            });
-            window.MX.modal.close();
-            window.MX.toast(`🏆 Đã thêm ${res.added} acc Win DT (bỏ qua ${res.skipped}).`, 'ok');
-            await window.MX.refreshBootstrap();
-          } catch (e) { window.MX.toast(String(e), 'err'); }
-        },
-      },
-    ]);
   }
 
   return { render };

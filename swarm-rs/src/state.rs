@@ -206,6 +206,21 @@ pub struct ClanBeanRequest {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct CapsuleState {
+    pub open: bool,
+    pub maps: Vec<(String, String)>,
+    pub opened_ms: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TextTimerEntry {
+    pub id: i8,
+    pub text: String,
+    pub secs: i32,
+    pub updated_ms: i64,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct MagicTreeState {
     pub level: i8,
     pub curr_peas: i16,
@@ -255,6 +270,9 @@ pub struct SessionState {
     pub can_auto_play: bool,
     pub tdlt_item_time_sec: i32,
     pub tdlt_item_time_at_ms: i64,
+    pub item_times: HashMap<i16, (i32, i64)>,
+    pub text_timers: HashMap<i8, TextTimerEntry>,
+    pub capsule: CapsuleState,
     pub power: i64,
     pub potential: i64,
     pub hp: i64,
@@ -307,6 +325,7 @@ pub struct SessionState {
     pub tile_types: Vec<i32>,
     pub waypoints: Vec<Waypoint>,
     pub mobs: Vec<MobState>,
+    pub mob_dead_at_ms: HashMap<u8, i64>,
     pub npcs: Vec<NpcState>,
     pub items: Vec<ItemMapState>,
     pub others: Vec<OtherCharState>,
@@ -349,12 +368,18 @@ pub struct SessionState {
     pub kyc_have_name: i8,
     pub is_loading_map: bool,
     pub total_hits: u64,
+    pub mobs_killed: u64,
+    pub deaths: u32,
+    pub gained_power_accum: i64,
+    pub gained_potential_accum: i64,
+    pub gained_gold_accum: i64,
     pub pick_tx: u64,
     pub pick_ok: u64,
     pub last_attack_sent_ms: i64,
     pub last_hit_confirm_ms: i64,
+    pub hit_confirm_count: u64,
     pub last_attack_mob_ids: Vec<u8>,
-    pub mob_last_1hp_ms: [i64; 64],
+    pub analytics: crate::bot::stats_combat::CombatAnalytics,
     pub last_exp_ms: i64,
     pub last_power_seen: i64,
     pub reset_point_count: u32,
@@ -399,6 +424,9 @@ impl Default for SessionState {
             can_auto_play: false,
             tdlt_item_time_sec: 0,
             tdlt_item_time_at_ms: 0,
+            item_times: HashMap::new(),
+            text_timers: HashMap::new(),
+            capsule: CapsuleState::default(),
             power: 0,
             potential: 0,
             hp: 0,
@@ -447,6 +475,7 @@ impl Default for SessionState {
             tile_types: Vec::new(),
             waypoints: Vec::new(),
             mobs: Vec::new(),
+            mob_dead_at_ms: HashMap::new(),
             npcs: Vec::new(),
             items: Vec::new(),
             others: Vec::new(),
@@ -484,12 +513,18 @@ impl Default for SessionState {
             kyc_have_name: 0,
             is_loading_map: false,
             total_hits: 0,
+            mobs_killed: 0,
+            deaths: 0,
+            gained_power_accum: 0,
+            gained_potential_accum: 0,
+            gained_gold_accum: 0,
             pick_tx: 0,
             pick_ok: 0,
             last_attack_sent_ms: 0,
             last_hit_confirm_ms: 0,
+            hit_confirm_count: 0,
             last_attack_mob_ids: Vec::new(),
-            mob_last_1hp_ms: [0; 64],
+            analytics: crate::bot::stats_combat::CombatAnalytics::default(),
             last_exp_ms: 0,
             last_power_seen: 0,
             reset_point_count: 0,
@@ -577,5 +612,39 @@ impl SessionState {
             .iter()
             .filter(|c| c.char_id > 0 && c.char_id != self.char_id && !c.is_die)
             .count()
+    }
+
+    pub fn has_item_icon(&self, icon_id: i16, now_ms: i64) -> bool {
+        let Some(&(secs, at_ms)) = self.item_times.get(&icon_id) else {
+            return false;
+        };
+        if secs <= 0 {
+            return false;
+        }
+        let elapsed = (now_ms - at_ms).max(0) / 1000;
+        (secs as i64) > elapsed
+    }
+
+    /// TeaMobi icon `3784` (`Khiên Năng Lượng` via `cmd=-106`).
+    pub fn has_energy_shield(&self, now_ms: i64) -> bool {
+        self.has_item_icon(3784, now_ms)
+    }
+
+    /// Remaining Doanh Trại countdown seconds from `cmd=65` (`TextTimer`), if active.
+    pub fn camp_timer_left_secs(&self, now_ms: i64) -> Option<i32> {
+        let mut best: Option<i32> = None;
+        for entry in self.text_timers.values() {
+            let f = crate::text::fold_vi(&entry.text);
+            if !(f.contains("doanhtrai") || f.contains("docnhan") || f.contains("trai")) {
+                continue;
+            }
+            let elapsed = (now_ms - entry.updated_ms).max(0) / 1000;
+            let rem = (entry.secs as i64) - elapsed;
+            if rem > 0 {
+                let r = rem as i32;
+                best = Some(best.map(|b| b.max(r)).unwrap_or(r));
+            }
+        }
+        best
     }
 }

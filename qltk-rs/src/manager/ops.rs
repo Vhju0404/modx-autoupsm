@@ -90,6 +90,9 @@ impl Manager {
                 st.remove_from_queue_locked(account_id);
             }
         }
+        if !keep_desired {
+            self.clear_want_viewer(account_id);
+        }
         let closed_viewer = self.viewers.close_viewer(account_id);
         let _ = self.hub.send_to(account_id, "exit", None);
         self.shards.stop_account(account_id);
@@ -123,7 +126,7 @@ impl Manager {
             let aid = id.clone();
             handles.push(tokio::spawn(async move {
                 let _p = sem_c.acquire().await.ok();
-                let was_vis = mgr.viewers.is_open(&aid) && !mgr.shards.is_account_active(&aid);
+                let was_vis = mgr.wants_viewer(&aid) || mgr.viewers.is_open(&aid);
                 mgr.stop_one_internal(&aid, "Đang khởi động lại...", true).await;
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 let mode = if was_vis { Some("visible") } else { None };
@@ -142,7 +145,7 @@ impl Manager {
         status_msg: &str,
         count_circuit: bool,
     ) {
-        let was_vis = self.viewers.is_open(&account_id) && !self.shards.is_account_active(&account_id);
+        let was_vis = self.wants_viewer(&account_id) || self.viewers.is_open(&account_id);
         self.stop_one_internal(&account_id, status_msg, true).await;
         if count_circuit {
             self.record_restart(&account_id);
@@ -290,19 +293,101 @@ impl Manager {
         self.arrange_all_windows_opts(true);
     }
 
+    /// Coalesce bursty auto-arrange triggers (e.g. 30 simultaneous relay windows opening)
+    /// into serialized `spawn_blocking` passes so Win32 `SetWindowPos` calls NEVER race
+    /// each other and NEVER block Tokio HTTP/SSE worker threads.
+    pub fn request_debounced_arrange(&self, force: bool, bring_to_front: bool, delay_ms: u64) {
+        use std::sync::atomic::Ordering;
+        if force {
+            self.arrange_force.store(true, Ordering::SeqCst);
+        }
+        if bring_to_front {
+            self.arrange_front.store(true, Ordering::SeqCst);
+        }
+        let handle = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.rt_handle.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let mgr_opt = self
+            .self_weak
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|w| w.upgrade());
+        let (Some(handle), Some(mgr)) = (handle, mgr_opt) else {
+            let f = self.arrange_force.swap(false, Ordering::SeqCst);
+            let front = self.arrange_front.swap(false, Ordering::SeqCst);
+            if front {
+                self.arrange_all_windows_opts(true);
+            } else {
+                self.auto_arrange_if_enabled_blocking(f);
+            }
+            return;
+        };
+        self.arrange_dirty.store(true, Ordering::SeqCst);
+        if self.arrange_worker_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        handle.spawn(async move {
+            const MAX_COALESCE_PASSES: usize = 12;
+            if delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            for pass in 0..MAX_COALESCE_PASSES {
+                mgr.arrange_dirty.store(false, Ordering::SeqCst);
+                let f = mgr.arrange_force.swap(false, Ordering::SeqCst);
+                let front = mgr.arrange_front.swap(false, Ordering::SeqCst);
+                let m2 = mgr.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if front {
+                        m2.arrange_all_windows_opts(true);
+                    } else {
+                        m2.auto_arrange_if_enabled_blocking(f);
+                    }
+                })
+                .await;
+                if !mgr.arrange_dirty.load(Ordering::SeqCst) {
+                    mgr.arrange_worker_running.store(false, Ordering::SeqCst);
+                    if !mgr.arrange_dirty.load(Ordering::SeqCst)
+                        || mgr.arrange_worker_running.swap(true, Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                }
+                if pass + 1 < MAX_COALESCE_PASSES {
+                    tokio::time::sleep(Duration::from_millis(140)).await;
+                }
+            }
+            mgr.arrange_worker_running.store(false, Ordering::SeqCst);
+        });
+    }
+
     pub fn auto_arrange_if_enabled(&self, force: bool) {
+        if !self.store.get_settings().auto_arrange_grid {
+            return;
+        }
+        self.request_debounced_arrange(force, false, if force { 180 } else { 0 });
+    }
+
+    pub(crate) fn auto_arrange_if_enabled_blocking(&self, force: bool) {
         let cfg = self.store.get_settings();
         if !cfg.auto_arrange_grid {
             return;
         }
+        let _guard = self.arrange_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(hwnds) = self.viewers.take_hwnds_if_layout_changed(force) else {
             return;
         };
-        util::arrange_grid_with_options(&hwnds, cfg.window_width, cfg.window_height, false);
+        util::arrange_grid_with_options(
+            &hwnds,
+            cfg.window_width.clamp(160, 2560),
+            cfg.window_height.clamp(120, 1440),
+            false,
+        );
     }
 
     pub fn arrange_all_windows_opts(&self, bring_to_front: bool) {
         let cfg = self.store.get_settings();
+        let _guard = self.arrange_lock.lock().unwrap_or_else(|e| e.into_inner());
         let Some(hwnds) = self.viewers.take_hwnds_if_layout_changed(true) else {
             return;
         };
@@ -315,8 +400,13 @@ impl Manager {
     }
 
     pub fn resize_all_visible_windows(&self, w: i32, h: i32) {
-        self.viewers.resize_all(w, h);
-        self.arrange_all_windows_opts(true);
+        let cw = w.clamp(160, 2560);
+        let ch = h.clamp(120, 1440);
+        let _guard = self.arrange_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.viewers.resize_all(cw, ch);
+        if let Some(hwnds) = self.viewers.take_hwnds_if_layout_changed(true) {
+            util::arrange_grid_with_options(&hwnds, cw, ch, true);
+        }
     }
 
     pub fn focus_account_window(self: &Arc<Self>, id: &str) {

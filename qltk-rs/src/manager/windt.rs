@@ -29,10 +29,18 @@ pub struct WinDtLiveState {
     pub desired_running: HashSet<String>,
     pub launching: HashSet<String>,
     pub manual_override: HashSet<String>,
+    /// Accounts armed for ĐHVT sleep/wake scheduling (`account_id -> visible`), matching `auto-dhvt`.
+    pub dhvt_scheduled: HashMap<String, bool>,
     pub sleep_grace_until: HashMap<String, i64>,
     pub last_group_sig: HashMap<String, String>,
+    pub s4_skipped_openers: HashSet<String>,
+    pub s4_last_sync_sig: HashMap<String, String>,
+    pub s4_clan_sleep: HashMap<(String, i32), super::windt_stage4_sleep::Stage4ClanSleepRecord>,
+    pub s4_scheduled: HashMap<String, bool>,
+    pub s5: super::windt_stage5::Stage5LiveState,
     pub auto_running: bool,
     pub auto_run_mode: String,
+    pub auto_run_station: u8,
 }
 
 impl Manager {
@@ -64,27 +72,40 @@ impl Manager {
             .into_iter()
             .map(|p| (p.id, (format!("{}:{}", p.host, p.port), p.status)))
             .collect();
+        let shared_drop_source = resolve_shared_drop_source(&self.store.get_profiles());
         let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut sum = WinDtSummary {
             total: accs.len(),
             auto_running: live.auto_running,
             auto_run_mode: live.auto_run_mode.clone(),
+            auto_run_station: live.auto_run_station,
             max_tabs: cfg.max_tabs.clamp(1, 500),
             ..Default::default()
         };
-        let stage_prof_name = format!("Win DT ({})", cfg.stage_label());
         let rows: Vec<AccountRow> = accs
             .into_iter()
             .map(|mut a| {
                 a.password.clear();
                 a.password_enc.clear();
+                let eff_stage = cfg.effective_stage_for_account(Some(&a));
+                let has_ov = !a.windt_stage_override.trim().is_empty()
+                    || a.target_power_override > 0
+                    || a.target_task_override > 0;
+                let row_prof_name = if has_ov {
+                    format!("★ {}", crate::model::WinDtConfig::stage_short_label(eff_stage))
+                } else {
+                    crate::model::WinDtConfig::stage_short_label(eff_stage).to_string()
+                };
                 let mut rt = live.runtimes.get(&a.id).cloned().unwrap_or_else(|| AccountRuntime {
                     account_id: a.id.clone(),
                     fsm_state: if a.done { "DONE".into() } else { "IDLE".into() },
                     status_text: if a.done { a.done_reason.clone() } else { "Sẵn sàng (NV#16+)".into() },
                     char_name: a.last_char_name.clone(),
                     planet: a.last_planet.clone(),
+                    has_clan: a.last_clan_id > 0 || !a.last_clan_name.is_empty(),
+                    clan_id: a.last_clan_id,
+                    clan_name: a.last_clan_name.clone(),
                     power: a.reached_power,
                     task_id: a.reached_task,
                     task_index: a.reached_task_index,
@@ -95,6 +116,9 @@ impl Manager {
                 });
                 if a.done && !rt.running {
                     rt.fsm_state = "DONE".into();
+                } else if !a.done && !rt.running && rt.fsm_state == "DONE" {
+                    rt.fsm_state = "IDLE".into();
+                    rt.status_text = "Sẵn sàng (mốc mới)".into();
                 }
                 if rt.running { sum.running += 1; }
                 if rt.connected { sum.connected += 1; }
@@ -102,6 +126,7 @@ impl Manager {
                 if rt.dhvt_in_ring { sum.in_ring += 1; }
                 if a.done { sum.done += 1; }
                 if rt.fsm_state == "ERROR" { sum.error += 1; }
+                super::windt_stage5::tally_windt_station_summary(&mut sum, &cfg, &a, &rt);
                 if a.note.contains("Tab 1") {
                     sum.auto_fed += 1;
                 }
@@ -119,22 +144,26 @@ impl Manager {
                     account: a,
                     runtime: rt,
                     server_name: sv_name,
-                    profile_name: stage_prof_name.clone(),
+                    profile_name: row_prof_name,
                     proxy_label: plabel,
                     proxy_status: pstat,
                 }
             })
             .collect();
 
-        let shared_drop_source = resolve_shared_drop_source(&self.store.get_profiles());
+        drop(live);
         let now_secs = now_unix_ms() / 1000;
         let dhvt_schedule = super::windt_dhvt::compute_dhvt_schedule_info(&cfg, now_secs);
+        let stage4_squads = super::windt_stage4::build_stage4_squads(&cfg, &rows);
+        let stage5_squads = super::windt_stage5::build_stage5_squads(&cfg, &rows);
         WinDtSnapshot {
             config: cfg,
             rows,
             summary: sum,
             shared_drop_source,
             dhvt_schedule,
+            stage4_squads,
+            stage5_squads,
         }
     }
 
@@ -179,10 +208,18 @@ impl Manager {
         let tab1_profiles = self.store.get_profiles();
         let app_cfg = self.store.get_settings();
         let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
+        let use_unified_swarm = self.shards.is_available();
         let mut launched_visible = 0usize;
         for (idx, id) in ids.iter().enumerate() {
             let Some(acc) = self.store.get_windt_account_by_id(id) else { continue };
             if acc.done {
+                continue;
+            }
+            if self.switch_active_swarm_mode(id, visible) {
+                continue;
+            }
+            let (slept_now, dhvt_managed) = self.precheck_windt_dhvt_sleep(&wcfg, &acc, visible);
+            if slept_now {
                 continue;
             }
             let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
@@ -204,12 +241,13 @@ impl Manager {
             self.viewers.close_viewer(id);
             self.shards.stop_account(id);
             self.hub.disconnect(id);
+            self.set_want_viewer(id, use_unified_swarm && visible);
 
             {
                 let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 live.desired_running.insert(id.clone());
                 live.sleep_grace_until.remove(id);
-                if manual { live.manual_override.insert(id.clone()); } else { live.manual_override.remove(id); }
+                if manual && !dhvt_managed { live.manual_override.insert(id.clone()); } else { live.manual_override.remove(id); }
                 let rt = live.runtimes.entry(id.clone()).or_default();
                 rt.account_id = id.clone();
                 if rt.char_name.is_empty() { rt.char_name = acc.last_char_name.clone(); }
@@ -225,7 +263,7 @@ impl Manager {
                 rt.active_proxy = proxy_label;
                 rt.fsm_state = "LOGIN".into();
                 rt.status_text = if visible {
-                    "Đang mở Client Grid (Win DT)...".into()
+                    "Đang vào game Win DT (tự mở cửa sổ)...".into()
                 } else {
                     "Đang chạy ngầm Rust Swarm (Win DT)...".into()
                 };
@@ -233,10 +271,16 @@ impl Manager {
                 rt.last_heartbeat = rt.started_at;
             }
 
-            let res = if visible {
+            // Resolved `(goal_task, goal_pow)` is already baked into `prof` via `to_farm_profile_for_account`,
+            // so zero out raw override fields on the wire to avoid clobbering stage-level SM gates in Swarm FSM.
+            let mut wire_acc = acc.clone();
+            wire_acc.target_task_override = 0;
+            wire_acc.target_power_override = 0;
+
+            let res = if visible && !use_unified_swarm {
                 let title = self.build_windt_window_title(&acc, &server.name, app_cfg.privacy_mode, false);
                 let cspec = ClientLaunchSpec {
-                    account: acc.clone(),
+                    account: wire_acc,
                     server,
                     profile: prof.clone(),
                     proxy_str,
@@ -257,7 +301,7 @@ impl Manager {
                 self.viewers.open_client(&cspec, app_cfg.window_width, app_cfg.window_height, on_closed)
             } else {
                 let spec = SwarmLaunchSpec {
-                    account: acc.clone(),
+                    account: wire_acc,
                     server,
                     profile: prof.clone(),
                     proxy_str,
@@ -269,6 +313,7 @@ impl Manager {
             };
 
             if let Err(e) = res {
+                self.clear_want_viewer(id);
                 self.add_log("ERROR", &acc.username, &format!("[Win DT] Mở tab lỗi: {}", e));
                 let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 live.desired_running.remove(id);
@@ -277,7 +322,7 @@ impl Manager {
                     rt.fsm_state = "ERROR".into();
                     rt.status_text = e;
                 }
-            } else if visible {
+            } else if visible && !use_unified_swarm {
                 launched_visible += 1;
                 if idx + 1 < ids.len() {
                     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -285,11 +330,7 @@ impl Manager {
             }
         }
         if launched_visible > 0 && app_cfg.auto_arrange_grid {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                mgr.arrange_all_windows_opts(true);
-            });
+            self.request_debounced_arrange(true, true, 700);
         }
         self.notify_ui();
     }
@@ -300,12 +341,17 @@ impl Manager {
             for id in ids {
                 live.desired_running.remove(id);
                 live.manual_override.remove(id);
+                live.dhvt_scheduled.remove(id);
+                live.s4_scheduled.remove(id);
+                live.s5.clear_account(id);
                 live.sleep_grace_until.remove(id);
                 live.last_group_sig.remove(id);
                 if let Some(rt) = live.runtimes.get_mut(id) {
                     rt.running = false;
                     rt.connected = false;
                     rt.sleeping = false;
+                    rt.next_wake_at = 0;
+                    rt.next_wake_slot.clear();
                     rt.dhvt_in_ring = false;
                     if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
                         rt.fsm_state = "IDLE".into();
@@ -316,6 +362,7 @@ impl Manager {
         }
         let mut closed_any = false;
         for id in ids {
+            self.clear_want_viewer(id);
             closed_any |= self.viewers.close_viewer(id);
             let _ = self.hub.send_to(id, "exit", None);
             self.shards.stop_account(id);
@@ -333,6 +380,9 @@ impl Manager {
             live.auto_running = false;
             live.auto_run_mode.clear();
             live.launching.clear();
+            live.dhvt_scheduled.clear();
+            live.s4_scheduled.clear();
+            live.s5.clear_all();
         }
         let ids: Vec<String> = self
             .store
@@ -344,13 +394,79 @@ impl Manager {
     }
 
     pub async fn peek_windt_account(self: &Arc<Self>, id: &str) {
-        if self.viewers.focus_or_show(id) {
+        let _ = self.switch_account_mode(id, true).await;
+    }
+
+    pub fn clear_stale_done_runtimes(&self) {
+        let accs: HashMap<String, bool> = self
+            .store
+            .get_windt_accounts()
+            .into_iter()
+            .map(|a| (a.id, a.done))
+            .collect();
+        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+        for (id, rt) in live.runtimes.iter_mut() {
+            let is_done = accs.get(id).copied().unwrap_or(false);
+            if !is_done && !rt.running && rt.fsm_state == "DONE" {
+                rt.fsm_state = "IDLE".into();
+                rt.status_text = "Sẵn sàng (mốc mới)".into();
+            }
+        }
+    }
+
+    pub fn push_windt_account_update(&self, id: &str) {
+        let Some(acc) = self.store.get_windt_account_by_id(id) else { return };
+        let wcfg = self.store.get_windt_config();
+        let tab1_profiles = self.store.get_profiles();
+        let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
+        if let Ok(pval) = serde_json::to_value(&prof) {
+            let _ = self.hub.send_to(id, "profile_update", Some(pval));
+        }
+        let zm = if acc.zone_mode.is_empty() || acc.zone_mode == "profile" {
+            prof.zone_strategy.as_str()
+        } else {
+            acc.zone_mode.as_str()
+        };
+        let zid = if acc.zone_mode.is_empty() || acc.zone_mode == "profile" {
+            prof.fixed_zone_id
+        } else {
+            acc.zone_id.max(0)
+        };
+        let _ = self.hub.send_to(
+            id,
+            "account_update",
+            Some(serde_json::json!({
+                "map_id": acc.map_id,
+                "zone_mode": zm,
+                "zone_id": zid,
+                "is_guest_user": acc.is_guest_user,
+                "target_task_override": 0,
+                "target_power_override": 0,
+            })),
+        );
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.last_group_sig.remove(id);
+            live.s4_last_sync_sig.remove(id);
+        }
+        self.tick_windt_group_farm();
+        self.tick_windt_stage4_clans();
+        self.tick_windt_stage5_farm();
+    }
+
+    pub fn sync_windt_account_updated(self: &Arc<Self>, old: &Account, new_acc: &Account) {
+        if !old.username.eq_ignore_ascii_case(&new_acc.username) || old.server_id != new_acc.server_id {
+            let mgr = self.clone();
+            let aid = new_acc.id.clone();
+            tokio::spawn(async move {
+                mgr.stop_windt_accounts(&[aid.clone()]).await;
+                let mut live = mgr.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                live.runtimes.remove(&aid);
+            });
             return;
         }
-        if self.shards.is_account_active(id) && self.hub.send_to(id, "open_live_relay", None) {
-            return;
-        }
-        self.start_windt_accounts(&[id.to_string()], true).await;
+        self.clear_stale_done_runtimes();
+        self.push_windt_account_update(&new_acc.id);
     }
 
     pub fn push_windt_config_update(&self) {
@@ -363,17 +479,26 @@ impl Manager {
             }
         }
         {
-            self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).last_group_sig.clear();
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.last_group_sig.clear();
+            live.s4_last_sync_sig.clear();
         }
+        self.clear_stale_done_runtimes();
+        self.on_windt_s4_config_changed(wcfg.stage4_allow_gems);
         self.tick_windt_group_farm();
+        self.tick_windt_stage4_clans();
+        self.tick_windt_stage5_farm();
     }
 
     pub fn validate_windt_hello(&self, account_id: &str, sig: &str) -> bool {
         if !layout::runtime_integrity_ok() || !sig.eq_ignore_ascii_case(&layout::compute_session_sig(account_id)) {
             return false;
         }
-        let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-        live.desired_running.contains(account_id) && self.store.get_windt_account_by_id(account_id).is_some()
+        let desired = {
+            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.desired_running.contains(account_id)
+        };
+        desired && self.store.get_windt_account_by_id(account_id).is_some()
     }
 
     pub fn handle_windt_hello(self: &Arc<Self>, account_id: &str, pid: u32) {
@@ -404,13 +529,19 @@ impl Manager {
             let _ = self.hub.send_to(account_id, "profile_update", Some(pval));
         }
         let _ = self.hub.send_to(account_id, "set_privacy", Some(serde_json::json!({ "enabled": cfg.privacy_mode })));
+        {
+            self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).s4_last_sync_sig.remove(account_id);
+        }
         self.tick_windt_group_farm();
+        self.tick_windt_stage4_clans();
+        self.tick_windt_stage5_farm();
         self.auto_arrange_if_enabled(false);
         self.notify_ui();
     }
 
     pub fn handle_windt_telemetry(self: &Arc<Self>, account_id: &str, t: TelemetryPayload) {
         let planet = match t.gender { 0 => "TĐ", 1 => "NM", 2 => "XD", _ => "" }.to_string();
+        let viewer_open = self.viewers.is_open(account_id);
         let mut mark_done = false;
         {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -421,6 +552,8 @@ impl Manager {
             rt.account_id = account_id.to_string();
             rt.running = true;
             rt.connected = true;
+            rt.headless = !viewer_open && !self.wants_viewer(account_id);
+            rt.hwnd = self.viewers.get_hwnd(account_id);
             rt.char_name = t.char_name.clone();
             rt.gender = t.gender;
             rt.planet = planet.clone();
@@ -442,23 +575,29 @@ impl Manager {
             rt.dhvt_in_ring = t.map_id == 51;
             rt.has_clan = t.has_clan;
             rt.clan_id = t.clan_id;
-            rt.clan_name = t.clan_name;
+            rt.clan_name = t.clan_name.clone();
             rt.gold = t.gold;
             rt.gem = t.gem;
             rt.gem_lock = t.gem_lock;
             rt.tdlt_minutes = t.tdlt_minutes;
             rt.has_tdlt_active = t.has_tdlt_active;
             rt.c_flag = t.c_flag;
+            rt.hits_per_min = t.hits_per_min;
+            rt.total_hits = t.total_hits;
+            rt.target_mob = t.target_mob;
+            rt.active_skill = t.active_skill;
+            rt.bag_used = t.bag_used;
+            rt.bag_max = t.bag_max;
+            rt.train_stats = t.train_stats;
             rt.skill_learn_label = t.skill_learn_label;
             rt.fsm_state = t.fsm_state.clone();
             rt.status_text = t.status_text;
             rt.last_heartbeat = now_unix_ms();
             if t.fsm_state == "DONE" {
-                live.desired_running.remove(account_id);
                 mark_done = true;
             }
         }
-        if !t.char_name.is_empty() || t.power > 0 || t.task_id > 0 {
+        if !t.char_name.is_empty() || t.power > 0 || t.task_id > 0 || (t.has_clan && t.clan_id > 0) {
             let _ = self.store.mutate_windt_accounts(|list| {
                 if let Some(a) = list.iter_mut().find(|x| x.id == account_id) {
                     let mut dirty = false;
@@ -470,7 +609,24 @@ impl Manager {
                         a.last_planet = planet.clone();
                         dirty = true;
                     }
-                    if t.power > a.reached_power { a.reached_power = t.power; dirty = true; }
+                    if t.has_clan && t.clan_id > 0 {
+                        if a.last_clan_id != t.clan_id {
+                            a.last_clan_id = t.clan_id;
+                            dirty = true;
+                        }
+                        if !t.clan_name.trim().is_empty() && a.last_clan_name != t.clan_name.trim() {
+                            a.last_clan_name = t.clan_name.trim().to_string();
+                            dirty = true;
+                        }
+                    }
+                    // Throttle disk writes for incremental power gains (250k SM hysteresis, matching Tab 1)
+                    // while always persisting immediately on first power reading, task advance, or completion.
+                    if t.power > a.reached_power
+                        && (mark_done || a.reached_power == 0 || t.power >= a.reached_power + 250_000)
+                    {
+                        a.reached_power = t.power;
+                        dirty = true;
+                    }
                     if t.task_id > a.reached_task
                         || (t.task_id == a.reached_task && t.task_index > a.reached_task_index)
                     {
@@ -478,18 +634,26 @@ impl Manager {
                         a.reached_task_index = t.task_index;
                         dirty = true;
                     }
-                    if mark_done && !a.done {
-                        let lbl = self.store.get_windt_config().stage_label();
-                        a.done = true;
-                        a.done_reason = format!("Hoàn thành {}", lbl);
-                        dirty = true;
-                    }
                     return dirty;
                 }
                 false
             });
         }
+        if mark_done {
+            let uname = self
+                .store
+                .get_windt_account_by_id(account_id)
+                .map(|a| a.username)
+                .unwrap_or_else(|| account_id.to_string());
+            self.complete_or_advance_windt_stage(account_id, &uname, t.power, t.task_id, t.task_index, "", false);
+        }
+        if t.map_id >= 0 && !t.char_name.is_empty() && !mark_done {
+            self.maybe_auto_open_relay(account_id);
+        }
+        self.on_windt_stage5_telemetry(account_id, t.map_id, &t.char_name, t.has_clan, t.clan_id, &t.clan_name);
         self.tick_windt_group_farm();
+        self.tick_windt_stage4_clans();
+        self.tick_windt_stage5_farm();
         self.notify_ui();
     }
 
@@ -501,32 +665,20 @@ impl Manager {
             .unwrap_or_else(|| account_id.to_string());
         match e.kind.as_str() {
             "milestone_done" => {
-                let (pow, tid) = {
+                let (msg_pow, msg_tid, msg_tidx) = super::windt_auto::parse_milestone_power_and_task(&e.message);
+                let (pow, tid, tidx) = {
                     let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-                    live.desired_running.remove(account_id);
                     let rt = live.runtimes.entry(account_id.to_string()).or_default();
-                    rt.fsm_state = "DONE".into();
-                    rt.status_text = e.message.clone();
-                    (rt.power, rt.task_id)
-                };
-                self.add_log("LOOT", &uname, &format!("[Win DT] Xong mốc: {}", e.message));
-                let _ = self.store.mutate_windt_accounts(|list| {
-                    if let Some(a) = list.iter_mut().find(|x| x.id == account_id) {
-                        a.done = true;
-                        a.done_reason = e.message.clone();
-                        if pow > a.reached_power { a.reached_power = pow; }
-                        if tid > a.reached_task { a.reached_task = tid; }
-                        return true;
+                    if msg_pow > rt.power { rt.power = msg_pow; }
+                    if msg_tid > rt.task_id {
+                        rt.task_id = msg_tid;
+                        rt.task_index = msg_tidx;
+                    } else if msg_tid == rt.task_id && msg_tidx > rt.task_index {
+                        rt.task_index = msg_tidx;
                     }
-                    false
-                });
-                let mgr = self.clone();
-                let aid = account_id.to_string();
-                tokio::spawn(async move {
-                    tokio::time::sleep(Duration::from_millis(1200)).await;
-                    mgr.stop_windt_accounts(&[aid]).await;
-                });
-                self.notify_ui();
+                    (rt.power, rt.task_id, rt.task_index)
+                };
+                self.complete_or_advance_windt_stage(account_id, &uname, pow, tid, tidx, &e.message, true);
             }
             "windt_prereq_not_met" | "fatal_error" => {
                 self.add_log("ERROR", &uname, &format!("[Win DT] {}", e.message));
@@ -558,6 +710,18 @@ impl Manager {
             "dhvt_event" => {
                 self.handle_windt_dhvt_event(account_id, &e.message);
             }
+            "s4_opener_skip" => {
+                self.handle_windt_s4_opener_skip(account_id, &e.message);
+            }
+            "s4_clan_free_exhausted" => {
+                self.handle_windt_s4_clan_free_exhausted(account_id, &e.message);
+            }
+            "s4_solo_wait_sleep" => {
+                self.handle_windt_s4_solo_wait_sleep(account_id, &e.message);
+            }
+            "boss_zone" => {
+                self.handle_windt_stage5_boss_zone(account_id, &e.message);
+            }
             "quest_info" => {
                 self.add_log("INFO", &uname, &format!("[Win DT] {}", e.message));
             }
@@ -566,47 +730,14 @@ impl Manager {
             }
             "relay_ready" => {
                 if let Ok(port) = e.message.trim().parse::<u16>() {
-                    self.open_windt_live_relay(account_id, port);
+                    self.open_live_relay_viewer(account_id, port);
                 }
             }
+            "relay_detached" => self.handle_relay_detached(account_id),
+            "relay_timeout" => self.handle_relay_timeout(account_id),
+            "relay_reconnecting" => self.mark_relay_reconnecting(account_id),
             _ => {}
         }
-    }
-
-    fn open_windt_live_relay(self: &Arc<Self>, account_id: &str, relay_port: u16) {
-        if relay_port == 0 || self.viewers.focus_or_show(account_id) {
-            return;
-        }
-        let Some(mut acc) = self.store.get_windt_account_by_id(account_id) else { return };
-        let Some(server) = self.store.get_server_by_id(&acc.server_id) else { return };
-        let prof = self.build_windt_farm_profile_for_account(&acc);
-        let cfg = self.store.get_settings();
-        let title = self.build_windt_window_title(&acc, &server.name, cfg.privacy_mode, true);
-        acc.password.clear();
-        acc.password_enc.clear();
-        let cspec = ClientLaunchSpec {
-            account: acc,
-            server,
-            profile: prof,
-            proxy_str: "home".into(),
-            proxy_type: "direct".into(),
-            hub_port: 0,
-            relay_port,
-            clan_join_mode: String::new(),
-            window_title: title,
-            privacy_mode: cfg.privacy_mode,
-            eco_mode: "grid".into(),
-        };
-        let mgr_w = Arc::downgrade(self);
-        let on_closed = Arc::new(move |aid: String, _pid: u32, _clean: bool| {
-            if let Some(m) = mgr_w.upgrade() {
-                if let Some(rt) = m.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.get_mut(&aid) {
-                    rt.headless = true;
-                }
-                m.notify_ui();
-            }
-        });
-        let _ = self.viewers.open_client(&cspec, cfg.window_width, cfg.window_height, on_closed);
     }
 
     pub fn build_windt_window_title(&self, acc: &Account, server_name: &str, privacy: bool, is_peek: bool) -> String {
@@ -626,7 +757,7 @@ impl Manager {
             rt.connected = false;
             if !alive {
                 rt.running = false;
-                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP") {
                     rt.fsm_state = "IDLE".into();
                     rt.status_text = "Đã ngắt kết nối".into();
                 }
@@ -637,12 +768,14 @@ impl Manager {
     }
 
     pub fn handle_windt_exit(&self, account_id: &str, reason: &str) {
+        self.clear_want_viewer(account_id);
+        let _ = self.viewers.close_viewer(account_id);
         let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
         live.desired_running.remove(account_id);
         if let Some(rt) = live.runtimes.get_mut(account_id) {
             rt.running = false;
             rt.connected = false;
-            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP") {
                 rt.fsm_state = "IDLE".into();
                 rt.status_text = if reason.is_empty() { "Đã thoát".into() } else { reason.to_string() };
             }

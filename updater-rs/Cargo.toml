@@ -1,0 +1,13 @@
+[package]
+name = "upsm-updater"
+version = "3.2.3"
+edition = "2021"
+
+[[bin]]
+name = "update"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned to exact workspace Cargo.lock versions (rustc 1.77.2, Win Server 2012 R2+ pure msvcrt.dll)
+miniz_oxide = "=0.7.4"
+serde_json = "=1.0.120"

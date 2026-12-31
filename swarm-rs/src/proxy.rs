@@ -1,77 +1,25 @@
 use rand::Rng;
-use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{OnceLock, RwLock};
-use std::time::{Duration, Instant};
+use std::net::Ipv4Addr;
+use std::sync::OnceLock;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{lookup_host, TcpStream};
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::net::TcpStream;
+use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
-const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+pub use crate::fresh_dns::{
+    apply_tcp_keepalive, cached_dns_entry_count, invalidate_dns_cache, resolve_cached,
+    resolve_target_for_proxy_async, DNS_CACHE_TTL,
+};
+
 const MAX_CONCURRENT_DIALS: usize = 36;
 
-static DNS_CACHE: OnceLock<RwLock<HashMap<(String, u16), (Vec<SocketAddr>, Instant)>>> = OnceLock::new();
-static DNS_RESOLVE_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
-static DNS_RR: AtomicUsize = AtomicUsize::new(0);
 static DIAL_SEM: OnceLock<Semaphore> = OnceLock::new();
-
-fn dns_cache() -> &'static RwLock<HashMap<(String, u16), (Vec<SocketAddr>, Instant)>> {
-    DNS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
-}
 
 fn dial_semaphore() -> &'static Semaphore {
     DIAL_SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_DIALS))
-}
-
-/// Resolve `(host, port)` via 60s singleflight cache so 1,000 sessions emit ~1 DNS query/min
-/// instead of spawning hundreds of blocking `getaddrinfo` threads and choking home router DNS.
-pub async fn resolve_cached(host: &str, port: u16) -> io::Result<SocketAddr> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, port));
-    }
-    let key = (host.to_ascii_lowercase(), port);
-    if let Ok(guard) = dns_cache().read() {
-        if let Some((addrs, ts)) = guard.get(&key) {
-            if !addrs.is_empty() && ts.elapsed() < DNS_CACHE_TTL {
-                let idx = DNS_RR.fetch_add(1, Ordering::Relaxed) % addrs.len();
-                return Ok(addrs[idx]);
-            }
-        }
-    }
-    // Coalesce concurrent cold lookups so only 1 OS DNS lookup runs per host
-    let _single = DNS_RESOLVE_LOCK.get_or_init(|| AsyncMutex::new(())).lock().await;
-    if let Ok(guard) = dns_cache().read() {
-        if let Some((addrs, ts)) = guard.get(&key) {
-            if !addrs.is_empty() && ts.elapsed() < DNS_CACHE_TTL {
-                let idx = DNS_RR.fetch_add(1, Ordering::Relaxed) % addrs.len();
-                return Ok(addrs[idx]);
-            }
-        }
-    }
-    let resolved: Vec<SocketAddr> = lookup_host((host, port)).await?.collect();
-    if resolved.is_empty() {
-        return Err(io::Error::new(io::ErrorKind::AddrNotAvailable, "DNS returned no addresses"));
-    }
-    // Prefer IPv4 records first for Windows ISP/SOCKS5 stability
-    let mut ipv4: Vec<SocketAddr> = resolved.iter().copied().filter(|a| a.is_ipv4()).collect();
-    let addrs = if !ipv4.is_empty() { ipv4.shrink_to_fit(); ipv4 } else { resolved };
-    let pick = addrs[DNS_RR.fetch_add(1, Ordering::Relaxed) % addrs.len()];
-    if let Ok(mut guard) = dns_cache().write() {
-        if guard.len() > 128 {
-            guard.clear();
-        }
-        guard.insert(key, (addrs, Instant::now()));
-    }
-    Ok(pick)
-}
-
-#[cfg(test)]
-pub fn cached_dns_entry_count() -> usize {
-    dns_cache().read().map(|g| g.len()).unwrap_or(0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -231,7 +179,8 @@ pub fn random_session_id() -> String {
 }
 
 /// Connect to target through Direct / SOCKS5 / HTTP CONNECT (strict fail-closed,
-/// DNS-cached, and globally bounded by `MAX_CONCURRENT_DIALS` to protect home router NAT).
+/// `<= 15s` fresh UDP:53 DNS with instant invalidation, IPv4 pre-resolution for proxies,
+/// TCP KeepAlive `15s/5s`, and bounded by `MAX_CONCURRENT_DIALS`).
 pub async fn connect_tcp(
     proxy: &ProxyConfig,
     target_host: &str,
@@ -243,32 +192,82 @@ pub async fn connect_tcp(
         .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "dial queue timeout"))?
         .map_err(|_| io::Error::new(io::ErrorKind::Other, "dial semaphore closed"))?;
 
-    timeout(connect_timeout, async {
+    let res = timeout(connect_timeout, async {
         match proxy.kind {
             ProxyKind::Direct => {
                 let addr = resolve_cached(target_host, target_port).await?;
-                let s = TcpStream::connect(addr).await?;
-                let _ = s.set_nodelay(true);
-                Ok(s)
+                match TcpStream::connect(addr).await {
+                    Ok(s) => {
+                        let _ = s.set_nodelay(true);
+                        let _ = apply_tcp_keepalive(&s);
+                        Ok(s)
+                    }
+                    Err(e) => {
+                        invalidate_dns_cache(target_host);
+                        Err(e)
+                    }
+                }
             }
             ProxyKind::Socks5 => {
                 let addr = resolve_cached(proxy.host.as_str(), proxy.port).await?;
-                let mut s = TcpStream::connect(addr).await?;
+                let mut s = match TcpStream::connect(addr).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        invalidate_dns_cache(proxy.host.as_str());
+                        return Err(e);
+                    }
+                };
                 let _ = s.set_nodelay(true);
-                socks5_handshake(&mut s, proxy, target_host, target_port).await?;
+                let _ = apply_tcp_keepalive(&s);
+                let dial_target = resolve_target_for_proxy_async(target_host, target_port).await;
+                if let Err(e) = socks5_handshake(&mut s, proxy, &dial_target, target_port).await {
+                    invalidate_dns_cache(target_host);
+                    if dial_target != target_host && e.to_string().contains("rep=0x02") {
+                        let mut s2 = TcpStream::connect(addr).await?;
+                        let _ = s2.set_nodelay(true);
+                        let _ = apply_tcp_keepalive(&s2);
+                        socks5_handshake(&mut s2, proxy, target_host, target_port).await?;
+                        return Ok(s2);
+                    }
+                    return Err(e);
+                }
                 Ok(s)
             }
             ProxyKind::Http => {
                 let addr = resolve_cached(proxy.host.as_str(), proxy.port).await?;
-                let mut s = TcpStream::connect(addr).await?;
+                let mut s = match TcpStream::connect(addr).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        invalidate_dns_cache(proxy.host.as_str());
+                        return Err(e);
+                    }
+                };
                 let _ = s.set_nodelay(true);
-                http_connect_handshake(&mut s, proxy, target_host, target_port).await?;
+                let _ = apply_tcp_keepalive(&s);
+                let dial_target = resolve_target_for_proxy_async(target_host, target_port).await;
+                if let Err(e) = http_connect_handshake(&mut s, proxy, &dial_target, target_port).await {
+                    invalidate_dns_cache(target_host);
+                    if dial_target != target_host && e.to_string().contains(" 403") {
+                        let mut s2 = TcpStream::connect(addr).await?;
+                        let _ = s2.set_nodelay(true);
+                        let _ = apply_tcp_keepalive(&s2);
+                        http_connect_handshake(&mut s2, proxy, target_host, target_port).await?;
+                        return Ok(s2);
+                    }
+                    return Err(e);
+                }
                 Ok(s)
             }
         }
     })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "proxy/target connect timeout"))?
+    .await;
+    match res {
+        Ok(inner) => inner,
+        Err(_) => {
+            invalidate_dns_cache(target_host);
+            Err(io::Error::new(io::ErrorKind::TimedOut, "proxy/target connect timeout"))
+        }
+    }
 }
 
 async fn socks5_handshake(
@@ -309,13 +308,20 @@ async fn socks5_handshake(
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("SOCKS5 unsupported method {}", resp[1])));
     }
 
-    let hb = target_host.as_bytes();
-    if hb.len() > 255 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "target host too long"));
+    let mut req = Vec::with_capacity(10 + target_host.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00]);
+    if let Ok(ip4) = target_host.parse::<Ipv4Addr>() {
+        req.push(0x01);
+        req.extend_from_slice(&ip4.octets());
+    } else {
+        let hb = target_host.as_bytes();
+        if hb.len() > 255 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "target host too long"));
+        }
+        req.push(0x03);
+        req.push(hb.len() as u8);
+        req.extend_from_slice(hb);
     }
-    let mut req = Vec::with_capacity(7 + hb.len());
-    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hb.len() as u8]);
-    req.extend_from_slice(hb);
     req.extend_from_slice(&target_port.to_be_bytes());
     s.write_all(&req).await?;
 
@@ -431,5 +437,45 @@ mod tests {
         let lh = resolve_cached("localhost", 20278).await.unwrap();
         assert_eq!(lh.port(), 20278);
         assert!(cached_dns_entry_count() >= 1);
+    }
+
+    #[tokio::test]
+    async fn socks5_handshake_sends_atyp_ipv4_for_resolved_ip_and_http_connect_accepts_ipv4() {
+        use tokio::net::TcpListener;
+
+        // 1. Mock SOCKS5 server asserts ATYP=0x01 + 4 IPv4 bytes + port 17001
+        let s5_ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let s5_port = s5_ln.local_addr().unwrap().port();
+        let s5_srv = tokio::spawn(async move {
+            let (mut s, _) = s5_ln.accept().await.unwrap();
+            let mut g = [0u8; 3];
+            s.read_exact(&mut g).await.unwrap();
+            assert_eq!(g, [0x05, 0x01, 0x00]);
+            s.write_all(&[0x05, 0x00]).await.unwrap();
+            let mut req = [0u8; 10];
+            s.read_exact(&mut req).await.unwrap();
+            assert_eq!(req[3], 0x01, "SOCKS5 MUST use ATYP=0x01 for IPv4 target");
+            assert_eq!(&req[4..8], &[125, 212, 212, 1]);
+            assert_eq!(u16::from_be_bytes([req[8], req[9]]), 17001);
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x42, 0x69]).await.unwrap();
+        });
+        let p_s5 = ProxyConfig::parse(&format!("socks5://127.0.0.1:{}", s5_port)).unwrap();
+        let _conn = connect_tcp(&p_s5, "125.212.212.1", 17001, Duration::from_secs(3)).await.unwrap();
+        s5_srv.await.unwrap();
+
+        // 2. Mock HTTP CONNECT proxy verifies `CONNECT 125.212.212.1:17001 HTTP/1.1`
+        let h_ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let h_port = h_ln.local_addr().unwrap().port();
+        let h_srv = tokio::spawn(async move {
+            let (mut s, _) = h_ln.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let n = s.read(&mut buf).await.unwrap();
+            let txt = String::from_utf8_lossy(&buf[..n]);
+            assert!(txt.starts_with("CONNECT 125.212.212.1:17001 HTTP/1.1\r\n"));
+            s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.unwrap();
+        });
+        let p_http = ProxyConfig::parse(&format!("http://127.0.0.1:{}", h_port)).unwrap();
+        let _conn2 = connect_tcp(&p_http, "125.212.212.1", 17001, Duration::from_secs(3)).await.unwrap();
+        h_srv.await.unwrap();
     }
 }

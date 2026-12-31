@@ -35,6 +35,7 @@ const CMD_TRAY_OPEN_UI: usize = 1001;
 const CMD_TRAY_STOP_ALL: usize = 1002;
 const CMD_TRAY_QUIT: usize = 1003;
 const CMD_TRAY_OPEN_WEB: usize = 1004;
+const CMD_TRAY_CHECK_UPDATE: usize = 1005;
 
 pub struct TrayCallbacks {
     pub tooltip: String,
@@ -42,6 +43,7 @@ pub struct TrayCallbacks {
     pub icon_path: String,
     pub on_open_ui: Arc<dyn Fn() + Send + Sync>,
     pub on_open_web_ui: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub on_check_update: Option<Arc<dyn Fn() + Send + Sync>>,
     pub on_stop_all: Arc<dyn Fn() + Send + Sync>,
     pub on_quit: Arc<dyn Fn() + Send + Sync>,
 }
@@ -77,16 +79,16 @@ unsafe fn show_tray_popup_menu(hwnd: isize) {
     if menu == 0 {
         return;
     }
-    let (open_label, has_web) = TRAY_CB.with(|cell| {
+    let (open_label, has_web, has_upd) = TRAY_CB.with(|cell| {
         if let Some(cb) = cell.borrow().as_ref() {
             let lbl = if cb.open_ui_label.is_empty() {
                 "Mở bảng QLTK".to_string()
             } else {
                 cb.open_ui_label.clone()
             };
-            (lbl, cb.on_open_web_ui.is_some())
+            (lbl, cb.on_open_web_ui.is_some(), cb.on_check_update.is_some())
         } else {
-            ("Mở bảng QLTK".to_string(), false)
+            ("Mở bảng QLTK".to_string(), false, false)
         }
     });
     append_menu_text(menu, CMD_TRAY_OPEN_UI, &open_label);
@@ -96,6 +98,9 @@ unsafe fn show_tray_popup_menu(hwnd: isize) {
             CMD_TRAY_OPEN_WEB,
             "Mở Web Cài Đặt (Profile / Thêm Acc / Bang)",
         );
+    }
+    if has_upd {
+        append_menu_text(menu, CMD_TRAY_CHECK_UPDATE, "Kiểm tra cập nhật (update.exe)");
     }
     append_menu_text(menu, CMD_TRAY_STOP_ALL, "Dừng toàn bộ tab game");
     AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -151,6 +156,16 @@ unsafe extern "system" fn tray_wnd_proc(
                         c.borrow()
                             .as_ref()
                             .and_then(|cb| cb.on_open_web_ui.clone())
+                    });
+                    if let Some(f) = f_opt {
+                        std::thread::spawn(move || f());
+                    }
+                }
+                CMD_TRAY_CHECK_UPDATE => {
+                    let f_opt = TRAY_CB.with(|c| {
+                        c.borrow()
+                            .as_ref()
+                            .and_then(|cb| cb.on_check_update.clone())
                     });
                     if let Some(f) = f_opt {
                         std::thread::spawn(move || f());

@@ -16,6 +16,9 @@ impl Store {
                     a.password = pt;
                 }
             }
+            if !a.is_guest_user && a.password.is_empty() && crate::account_parser::looks_like_guest_username(&a.username) {
+                a.is_guest_user = true;
+            }
         }
         let cfg = read_json::<SkillToolConfig>(&self.data_dir.join("skill_config.json"))
             .unwrap_or_default()

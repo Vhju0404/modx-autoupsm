@@ -11,7 +11,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
-use crate::model::{null_default, LootItem};
+use crate::model::{null_default, LootItem, TrainStats};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ClientMsg {
@@ -187,6 +187,8 @@ pub struct TelemetryPayload {
     pub loot_ready: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub loot: Vec<LootItem>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub train_stats: TrainStats,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

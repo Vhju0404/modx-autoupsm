@@ -4,8 +4,8 @@ use std::sync::Arc;
 use crate::proto::codec::{Packet, Reader};
 use crate::proto::rx_map::{
     handle_map_info, handle_mob_change_drop, handle_mob_die, handle_mob_hp_or_miss,
-    handle_my_pick_item, handle_player_drop, parse_load_point, parse_other_char, read_item_array,
-    recount_potions,
+    handle_my_pick_item, handle_other_attack_packet, handle_player_drop, parse_load_point,
+    parse_other_char, read_item_array, recount_potions,
 };
 use crate::proto::rx_shop::{parse_clan_emblems, parse_shop};
 use crate::proto::rx_static::{parse_item_new, parse_tile_set};
@@ -115,12 +115,29 @@ fn dispatch_inner(
         }
         -25 | 94 | 35 | 92 | -70 => handle_server_notice_packet(pkt.cmd, &mut rd, st)?,
         65 => {
-            let _id = rd.read_i8()?;
+            let id = rd.read_i8()?;
             let text = rd.read_utf()?;
-            let secs = rd.read_i16().unwrap_or(0);
-            if secs != 0 && !text.trim().is_empty() {
-                st.pending_info_queue.push(text);
+            let secs = rd.read_i16().unwrap_or(0) as i32;
+            if secs <= 0 {
+                st.text_timers.remove(&id);
+            } else {
+                if !text.trim().is_empty() {
+                    st.pending_info_queue.push(text.clone());
+                }
+                st.text_timers.insert(id, TextTimerEntry { id, text, secs, updated_ms: now_ms });
             }
+        }
+        -91 => {
+            let n = rd.read_i8()?.max(0) as usize;
+            let mut maps = Vec::with_capacity(n);
+            for _ in 0..n {
+                let name = rd.read_utf()?;
+                let planet = rd.read_utf()?;
+                maps.push((name, planet));
+            }
+            st.capsule.open = !maps.is_empty();
+            st.capsule.maps = maps;
+            st.capsule.opened_ms = now_ms;
         }
         -24 => {
             st.transport_pending = false;
@@ -233,6 +250,11 @@ fn dispatch_inner(
         -106 => {
             let icon_id = rd.read_i16()?;
             let secs = rd.read_i16()? as i32;
+            if secs <= 0 {
+                st.item_times.remove(&icon_id);
+            } else {
+                st.item_times.insert(icon_id, (secs, now_ms));
+            }
             if icon_id == 4387 {
                 st.tdlt_item_time_sec = secs.max(0);
                 st.tdlt_item_time_at_ms = now_ms;
@@ -539,9 +561,11 @@ fn dispatch_inner(
             let delta = rd.read_i32()? as i64;
             if kind == 0 || kind == 2 {
                 st.power += delta;
+                if delta > 0 { st.gained_power_accum = st.gained_power_accum.saturating_add(delta); }
             }
             if kind == 1 || kind == 2 {
                 st.potential += delta;
+                if delta > 0 { st.gained_potential_accum = st.gained_potential_accum.saturating_add(delta); }
             }
             if delta > 0 && (kind == 0 || kind == 2 || st.power >= 40_000_000_000) {
                 st.last_exp_ms = now_ms;
@@ -549,15 +573,17 @@ fn dispatch_inner(
                 // Only use EXP as ACK for non-target AoE; single/multi-target uses exact -9/45/-12/74 ACK (avoids clan-share false ACK).
                 if st.last_attack_mob_ids.is_empty()
                     && st.last_attack_sent_ms > 0
-                    && now_ms - st.last_attack_sent_ms <= 800
+                    && now_ms - st.last_attack_sent_ms <= 1_200
                 {
                     st.last_hit_confirm_ms = now_ms;
+                    st.hit_confirm_count = st.hit_confirm_count.saturating_add(1);
                 }
             }
         }
-        -9 | 45 => handle_mob_hp_or_miss(pkt.cmd, &mut rd, st, now_ms)?,
-        -12 => handle_mob_die(&mut rd, st, now_ms)?,
-        74 => handle_mob_change_drop(&mut rd, st, now_ms)?,
+        -4 | 54 => handle_other_attack_packet(pkt.cmd, &mut rd, st, now_ms)?,
+        -9 | 45 => handle_mob_hp_or_miss(pkt.cmd, &mut rd, st, world, now_ms)?,
+        -12 => handle_mob_die(&mut rd, st, world, now_ms)?,
+        74 => handle_mob_change_drop(&mut rd, st, world, now_ms)?,
         -14 => handle_player_drop(&mut rd, st)?,
         -13 => {
             let idx = rd.read_u8()? as usize;
@@ -572,6 +598,8 @@ fn dispatch_inner(
                 m.max_hp = hp;
                 m.status = 5;
                 m.is_die = false;
+                st.mob_dead_at_ms.remove(&m.mob_id);
+                st.analytics.on_mob_respawn(m.mob_id);
             }
         }
         -11 => {
@@ -669,12 +697,20 @@ fn dispatch_inner(
                 if hp <= 0 { c.is_die = true; }
             }
         }
-        -17 => { st.is_die = true; st.hp = 0; }
+        -17 => { if !st.is_die { st.deaths = st.deaths.saturating_add(1); } st.is_die = true; st.hp = 0; }
         -16 => st.is_die = false,
         -69 => st.max_stamina = rd.read_i16()?,
         -68 => st.stamina = rd.read_i16()?,
         -76 => { let _ = crate::bot::achievement::parse_achievement_packet(&mut rd, st); }
-        6 => { st.xu = rd.read_i64()?; st.luong = rd.read_i32()?; st.luong_khoa = rd.read_i32()?; }
+        6 => {
+            let new_xu = rd.read_i64()?;
+            if st.in_world() && new_xu > st.xu {
+                st.gained_gold_accum = st.gained_gold_accum.saturating_add(new_xu - st.xu);
+            }
+            st.xu = new_xu;
+            st.luong = rd.read_i32()?;
+            st.luong_khoa = rd.read_i32()?;
+        }
         _ => {}
     }
     Ok(())
@@ -724,65 +760,4 @@ fn read_clan_msg_entry(rd: &mut Reader<'_>, st: &mut SessionState) -> io::Result
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn put_utf(buf: &mut Vec<u8>, s: &str) {
-        let b = s.as_bytes();
-        buf.extend_from_slice(&(b.len() as u16).to_be_bytes());
-        buf.extend_from_slice(b);
-    }
-
-    #[test]
-    fn decodes_cmd_neg47_search_clan_with_2byte_img_id() {
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        let mut st = SessionState::default();
-        let mut data = Vec::new();
-        data.push(2u8); // 2 clans
-        for (id, name, img_id, cur, max) in [(101i32, "BangAlpha", 512i16, 4u8, 10u8), (202, "BangBeta", 1024, 9, 10)] {
-            data.extend_from_slice(&id.to_be_bytes());
-            put_utf(&mut data, name);
-            put_utf(&mut data, "slogan");
-            data.extend_from_slice(&img_id.to_be_bytes()); // i16 (2 bytes!) per Controller.cs:1650
-            put_utf(&mut data, "10M");
-            put_utf(&mut data, "Leader");
-            data.push(cur);
-            data.push(max);
-            data.extend_from_slice(&123456i32.to_be_bytes());
-        }
-        let pkt = Packet { cmd: -47, data };
-        let _ = handle_packet(&pkt, &mut st, &world, 1000);
-        assert_eq!(st.clan_candidates.len(), 2);
-        assert_eq!(st.clan_candidates[0], (101, "BangAlpha".into(), 4, 10));
-        assert_eq!(st.clan_candidates[1], (202, "BangBeta".into(), 9, 10));
-    }
-
-    #[test]
-    fn cmd33_empty_payload_loads_static_npc_template_menus_for_karin() {
-        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
-        if let Ok(mut m) = world.meta.write() {
-            m.npcs.insert(
-                18,
-                crate::world::shared::NpcTemplateMeta {
-                    id: 18,
-                    name: "Thần Mèo Karin".into(),
-                    menus: vec![
-                        vec!["Nói chuyện".into()],
-                        vec!["Tập luyện".into(), "Tập luyện với Thần Mèo".into(), "Thách đấu Thần Mèo".into()],
-                    ],
-                },
-            );
-        }
-        let mut st = SessionState::default();
-        st.last_opened_npc_id = 18;
-        let _ = handle_packet(&Packet { cmd: 33, data: Vec::new() }, &mut st, &world, 1000);
-        let menu = st.menu.expect("cmd=33 len=0 must load static NpcTemplate[18] menus");
-        assert_eq!(menu.npc_id, 18);
-        assert!(menu.use_cmd22);
-        assert_eq!(menu.options, vec!["Nói chuyện", "Tập luyện"]);
-        assert_eq!(menu.sub_options[1], vec!["Tập luyện với Thần Mèo", "Thách đấu Thần Mèo"]);
-    }
 }

@@ -163,7 +163,7 @@ impl Manager {
             self.stop_all_tabs_internal("Lỗi toàn vẹn nhị phân", false).await;
             return;
         }
-        crate::win32::util::close_crash_dialogs();
+        let _ = tokio::task::spawn_blocking(crate::win32::util::close_crash_dialogs).await;
 
         let cfg = self.store.get_settings();
         let cur_min = current_vn_hhmm_minutes();
@@ -287,15 +287,23 @@ impl Manager {
                     continue;
                 }
                 if sample_ram {
-                    if client_pid > 0 {
+                    let swarm_on = self.shards.is_account_active(&id);
+                    if swarm_on && swarm_total_kb >= 0 {
+                        let share = swarm_total_kb / swarm_active_cnt;
+                        rt.swarm_total_kb = swarm_total_kb;
+                        if client_pid > 0 {
+                            let (_priv_kb, ws_kb) = crate::win32::util::get_process_memory_kb(client_pid);
+                            rt.ram_kb = ws_kb + share;
+                            rt.ram_mb = (ws_kb + 512) / 1024;
+                        } else {
+                            rt.ram_kb = share;
+                            rt.ram_mb = 0;
+                        }
+                    } else if client_pid > 0 {
                         let (_priv_kb, ws_kb) = crate::win32::util::get_process_memory_kb(client_pid);
                         rt.swarm_total_kb = 0;
                         rt.ram_kb = ws_kb;
                         rt.ram_mb = (ws_kb + 512) / 1024;
-                    } else if swarm_total_kb >= 0 {
-                        rt.swarm_total_kb = swarm_total_kb;
-                        rt.ram_kb = swarm_total_kb / swarm_active_cnt;
-                        rt.ram_mb = 0;
                     }
                 }
                 if !alive && !is_launching {
@@ -698,7 +706,7 @@ impl Manager {
         let mut handles = Vec::new();
         let (dh, dp) = (host.clone(), port);
         handles.push(tokio::spawn(async move {
-            if let Ok(Ok(stream)) = timeout(Duration::from_millis(3200), TcpStream::connect((dh.as_str(), dp))).await {
+            if let Ok(stream) = crate::fresh_dns::connect_direct_fresh(&dh, dp, Duration::from_millis(3200)).await {
                 return probe_nro_handshake_on_stream(stream, Duration::from_millis(3200)).await;
             }
             false

@@ -135,11 +135,15 @@ impl Manager {
         let prof = scfg.to_farm_profile();
         let app_cfg = self.store.get_settings();
         let max_tabs = scfg.max_tabs.clamp(1, 500) as usize;
+        let use_unified_swarm = self.shards.is_available();
         let mut launched_visible = 0usize;
 
         for (idx, id) in ids.iter().enumerate() {
             let Some(acc) = self.store.get_skill_account_by_id(id) else { continue };
             if acc.done { continue; }
+            if self.switch_active_swarm_mode(id, visible) {
+                continue;
+            }
             {
                 let live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
                 if live.runtimes.get(id).map(|r| r.running).unwrap_or(false) { continue; }
@@ -151,6 +155,7 @@ impl Manager {
             self.viewers.close_viewer(id);
             self.shards.stop_account(id);
             self.hub.disconnect(id);
+            self.set_want_viewer(id, use_unified_swarm && visible);
 
             {
                 let mut live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -168,12 +173,12 @@ impl Manager {
                 rt.headless = !visible;
                 rt.active_proxy = proxy_label;
                 rt.fsm_state = "LOGIN".into();
-                rt.status_text = if visible { "Đang mở Client (Học Skill)...".into() } else { "Đang chạy ẩn Học Skill...".into() };
+                rt.status_text = if visible { "Đang vào game Học Skill (tự mở cửa sổ)...".into() } else { "Đang chạy ẩn Học Skill...".into() };
                 rt.started_at = now_unix_ms();
                 rt.last_heartbeat = rt.started_at;
             }
 
-            let res = if visible {
+            let res = if visible && !use_unified_swarm {
                 let title = self.build_skill_window_title(&acc, &server.name, app_cfg.privacy_mode, false);
                 let cspec = ClientLaunchSpec {
                     account: acc.clone(),
@@ -209,6 +214,7 @@ impl Manager {
             };
 
             if let Err(e) = res {
+                self.clear_want_viewer(id);
                 self.add_log("ERROR", &acc.username, &format!("[Học Skill] Mở tab lỗi: {}", e));
                 let mut live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
                 live.desired_running.remove(id);
@@ -217,7 +223,7 @@ impl Manager {
                     rt.fsm_state = "ERROR".into();
                     rt.status_text = e;
                 }
-            } else if visible {
+            } else if visible && !use_unified_swarm {
                 launched_visible += 1;
                 if idx + 1 < ids.len() {
                     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -225,11 +231,7 @@ impl Manager {
             }
         }
         if launched_visible > 0 && app_cfg.auto_arrange_grid {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                mgr.arrange_all_windows_opts(true);
-            });
+            self.request_debounced_arrange(true, true, 700);
         }
         self.notify_ui();
     }
@@ -252,6 +254,7 @@ impl Manager {
         }
         let mut closed_any = false;
         for id in ids {
+            self.clear_want_viewer(id);
             closed_any |= self.viewers.close_viewer(id);
             let _ = self.hub.send_to(id, "exit", None);
             self.shards.stop_account(id);
@@ -333,17 +336,18 @@ impl Manager {
     }
 
     pub async fn peek_skill_account(self: &Arc<Self>, id: &str) {
-        if self.viewers.focus_or_show(id) { return; }
-        if self.shards.is_account_active(id) && self.hub.send_to(id, "open_live_relay", None) { return; }
-        self.start_skill_accounts(&[id.to_string()], true).await;
+        let _ = self.switch_account_mode(id, true).await;
     }
 
     pub fn validate_skill_hello(&self, account_id: &str, sig: &str) -> bool {
         if !layout::runtime_integrity_ok() || !sig.eq_ignore_ascii_case(&layout::compute_session_sig(account_id)) {
             return false;
         }
-        let live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
-        live.desired_running.contains(account_id) && self.store.get_skill_account_by_id(account_id).is_some()
+        let desired = {
+            let live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
+            live.desired_running.contains(account_id)
+        };
+        desired && self.store.get_skill_account_by_id(account_id).is_some()
     }
 
     pub fn handle_skill_hello(self: &Arc<Self>, account_id: &str, pid: u32) {
@@ -389,6 +393,7 @@ impl Manager {
 
     pub fn handle_skill_telemetry(self: &Arc<Self>, account_id: &str, t: TelemetryPayload) {
         let planet = match t.gender { 0 => "TĐ", 1 => "NM", 2 => "XD", _ => "" }.to_string();
+        let viewer_open = self.viewers.is_open(account_id);
         {
             let mut live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
             if !live.desired_running.contains(account_id) { return; }
@@ -396,6 +401,8 @@ impl Manager {
             rt.account_id = account_id.to_string();
             rt.running = true;
             rt.connected = true;
+            rt.headless = !viewer_open && !self.wants_viewer(account_id);
+            rt.hwnd = self.viewers.get_hwnd(account_id);
             rt.char_name = t.char_name.clone();
             rt.gender = t.gender;
             rt.planet = planet.clone();
@@ -418,7 +425,10 @@ impl Manager {
                     let mut dirty = false;
                     if !t.char_name.is_empty() && a.last_char_name != t.char_name { a.last_char_name = t.char_name.clone(); dirty = true; }
                     if !planet.is_empty() && a.last_planet != planet { a.last_planet = planet.clone(); dirty = true; }
-                    if t.power > a.reached_power { a.reached_power = t.power; dirty = true; }
+                    if t.power > a.reached_power && (a.reached_power == 0 || t.power >= a.reached_power + 250_000) {
+                        a.reached_power = t.power;
+                        dirty = true;
+                    }
                     if t.task_id > a.reached_task { a.reached_task = t.task_id; dirty = true; }
                     if t.skill_learn_ready_at > 0 && t.skill_learn_ready_at != a.skill_learn_ready_at {
                         a.skill_learn_ready_at = t.skill_learn_ready_at;
@@ -429,6 +439,9 @@ impl Manager {
                 }
                 false
             });
+        }
+        if t.map_id >= 0 && !t.char_name.is_empty() {
+            self.maybe_auto_open_relay(account_id);
         }
         self.notify_ui();
     }
@@ -545,38 +558,14 @@ impl Manager {
             "quest_info" => self.add_log("INFO", &uname, &format!("[Học Skill] {}", e.message)),
             "relay_ready" => {
                 if let Ok(port) = e.message.trim().parse::<u16>() {
-                    self.open_skill_live_relay(account_id, port);
+                    self.open_live_relay_viewer(account_id, port);
                 }
             }
+            "relay_detached" => self.handle_relay_detached(account_id),
+            "relay_timeout" => self.handle_relay_timeout(account_id),
+            "relay_reconnecting" => self.mark_relay_reconnecting(account_id),
             _ => {}
         }
-    }
-
-    fn open_skill_live_relay(self: &Arc<Self>, account_id: &str, relay_port: u16) {
-        if relay_port == 0 || self.viewers.focus_or_show(account_id) { return; }
-        let Some(mut acc) = self.store.get_skill_account_by_id(account_id) else { return };
-        let Some(server) = self.store.get_server_by_id(&acc.server_id) else { return };
-        let prof = self.store.get_skill_config().to_farm_profile();
-        let cfg = self.store.get_settings();
-        let title = self.build_skill_window_title(&acc, &server.name, cfg.privacy_mode, true);
-        acc.password.clear();
-        acc.password_enc.clear();
-        let cspec = ClientLaunchSpec {
-            account: acc, server, profile: prof,
-            proxy_str: "home".into(), proxy_type: "direct".into(),
-            hub_port: 0, relay_port, clan_join_mode: String::new(),
-            window_title: title, privacy_mode: cfg.privacy_mode, eco_mode: "grid".into(),
-        };
-        let mgr_w = Arc::downgrade(self);
-        let on_closed = Arc::new(move |aid: String, _pid: u32, _clean: bool| {
-            if let Some(m) = mgr_w.upgrade() {
-                if let Some(rt) = m.skill_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.get_mut(&aid) {
-                    rt.headless = true;
-                }
-                m.notify_ui();
-            }
-        });
-        let _ = self.viewers.open_client(&cspec, cfg.window_width, cfg.window_height, on_closed);
     }
 
     pub fn build_skill_window_title(&self, acc: &Account, server_name: &str, privacy: bool, is_peek: bool) -> String {
@@ -607,6 +596,8 @@ impl Manager {
     }
 
     pub fn handle_skill_exit(&self, account_id: &str, reason: &str) {
+        self.clear_want_viewer(account_id);
+        let _ = self.viewers.close_viewer(account_id);
         let mut live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
         live.desired_running.remove(account_id);
         if let Some(rt) = live.runtimes.get_mut(account_id) {
@@ -660,19 +651,19 @@ impl Manager {
         }
 
         // Auto-rotation (skips accounts still waiting on skill-learn timer; automatically wakes when timer expires!)
+        let eligible_accs: Vec<Account> = self
+            .store
+            .get_skill_accounts()
+            .into_iter()
+            .filter(|a| !(scfg.sleep_during_timer && a.skill_learn_ready_at > now))
+            .collect();
         let (batch, visible) = {
             let mut live = self.skill_state.lock().unwrap_or_else(|e| e.into_inner());
             if !live.auto_running {
                 (Vec::new(), false)
             } else {
-                let accs: Vec<Account> = self
-                    .store
-                    .get_skill_accounts()
-                    .into_iter()
-                    .filter(|a| !(scfg.sleep_during_timer && a.skill_learn_ready_at > now))
-                    .collect();
                 let picks = select_next_windt_rotation_batch(
-                    &accs,
+                    &eligible_accs,
                     &live.runtimes,
                     &live.launching,
                     scfg.max_tabs.clamp(1, 500) as usize,

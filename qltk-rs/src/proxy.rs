@@ -1,4 +1,4 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,6 +9,7 @@ use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 
+use crate::fresh_dns::{invalidate_dns_cache, resolve_cached, resolve_target_for_proxy_async};
 use crate::model::{now_unix_ms, ProxyItem};
 
 pub fn parse_line(raw: &str, default_type: &str) -> Result<ProxyItem, String> {
@@ -250,23 +251,60 @@ pub async fn dial_target(
     dur: Duration,
 ) -> Result<TcpStream, String> {
     let dur = if dur.is_zero() { Duration::from_secs(6) } else { dur };
-    let addr = format!("{}:{}", p.host, p.port);
-    let mut stream = timeout(dur, TcpStream::connect(&addr))
+    let proxy_addr = timeout(dur, resolve_cached(&p.host, p.port as u16))
         .await
-        .map_err(|_| "proxy connect timeout".to_string())?
-        .map_err(|e| format!("proxy connect err: {}", e))?;
+        .map_err(|_| "proxy dns timeout".to_string())?
+        .map_err(|e| format!("proxy dns err: {}", e))?;
+    let mut stream = timeout(dur, TcpStream::connect(proxy_addr))
+        .await
+        .map_err(|_| {
+            invalidate_dns_cache(&p.host);
+            "proxy connect timeout".to_string()
+        })?
+        .map_err(|e| {
+            invalidate_dns_cache(&p.host);
+            format!("proxy connect err: {}", e)
+        })?;
     let _ = stream.set_nodelay(true);
 
+    let dial_target = resolve_target_for_proxy_async(target_host, target_port).await;
+    let is_socks5 = p.r#type.eq_ignore_ascii_case("socks5");
     let res = timeout(dur, async {
-        if p.r#type.eq_ignore_ascii_case("socks5") {
-            handshake_socks5(&mut stream, p, target_host, target_port).await
+        if is_socks5 {
+            handshake_socks5(&mut stream, p, &dial_target, target_port).await
         } else {
-            handshake_http_connect(&mut stream, p, target_host, target_port).await
+            handshake_http_connect(&mut stream, p, &dial_target, target_port).await
         }
     })
     .await
-    .map_err(|_| "proxy handshake timeout".to_string())?;
-    res?;
+    .map_err(|_| {
+        invalidate_dns_cache(target_host);
+        "proxy handshake timeout".to_string()
+    })?;
+    if let Err(e) = res {
+        invalidate_dns_cache(target_host);
+        let acl_reject = dial_target != target_host
+            && ((is_socks5 && e.contains("rep=2")) || (!is_socks5 && e.contains(" 403")));
+        if acl_reject {
+            let mut s2 = timeout(dur, TcpStream::connect(proxy_addr))
+                .await
+                .map_err(|_| "proxy connect timeout".to_string())?
+                .map_err(|err| format!("proxy connect err: {}", err))?;
+            let _ = s2.set_nodelay(true);
+            let res2 = timeout(dur, async {
+                if is_socks5 {
+                    handshake_socks5(&mut s2, p, target_host, target_port).await
+                } else {
+                    handshake_http_connect(&mut s2, p, target_host, target_port).await
+                }
+            })
+            .await
+            .map_err(|_| "proxy handshake timeout".to_string())?;
+            res2?;
+            return Ok(s2);
+        }
+        return Err(e);
+    }
     Ok(stream)
 }
 
@@ -348,13 +386,20 @@ async fn handshake_socks5(
         return Err(format!("SOCKS5 auth không hỗ trợ: {}", greeting[1]));
     }
 
-    let hb = target_host.as_bytes();
-    if hb.len() > 255 {
-        return Err("target host quá dài".into());
+    let mut req = Vec::with_capacity(10 + target_host.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00]);
+    if let Ok(ip4) = target_host.parse::<Ipv4Addr>() {
+        req.push(0x01);
+        req.extend_from_slice(&ip4.octets());
+    } else {
+        let hb = target_host.as_bytes();
+        if hb.len() > 255 {
+            return Err("target host quá dài".into());
+        }
+        req.push(0x03);
+        req.push(hb.len() as u8);
+        req.extend_from_slice(hb);
     }
-    let mut req = Vec::with_capacity(7 + hb.len());
-    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, hb.len() as u8]);
-    req.extend_from_slice(hb);
     req.extend_from_slice(&target_port.to_be_bytes());
     stream.write_all(&req).await.map_err(|e| e.to_string())?;
 

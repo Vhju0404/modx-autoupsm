@@ -143,31 +143,40 @@ pub fn parse_account_line(
         return None;
     }
 
-    // Case 2: 2-column or 3-column with trailing empty col (`User123|sv6`, `User123|sv6|`, `User123|6`, `User123|Super 3`)
+    // Case 2: Guest `User...` accounts with 2+ columns:
+    // - `User123||sv6[|map|zone|tag|proxy]` or `User123||sv6|host:port[:u:p]`
+    // - `User123|sv6[|map|zone|tag|proxy]` or `User123|sv6|` or `User123|sv6|host:port[:u:p]`
+    // - `User123|host:port[:u:p]` (2-col inline proxy, default server)
     if looks_like_guest_username(user) {
         let p1 = parts[1];
-        let p2 = parts.get(2).copied().unwrap_or("");
         if p1.is_empty() {
-            // `User123||sv6[|...]`
             out.is_guest_user = true;
             out.password.clear();
             parse_tail_cols(&parts, 2, sep, default_sv, servers, &mut out);
             return Some(out);
         }
         if let Some(matched_sv) = match_server_token(p1, servers) {
-            // `User123|sv6` or `User123|sv6|` or `User123|sv6|proxy`
-            if parts.len() == 2 || (parts.len() == 3 && p2.is_empty()) {
+            out.is_guest_user = true;
+            out.password.clear();
+            out.server_id = matched_sv;
+            parse_after_server_cols(&parts, 2, sep, &mut out);
+            return Some(out);
+        }
+        if parts.len() == 2 && p1.contains(':') {
+            if let Ok(prx) = proxy::parse_line(p1, "http") {
                 out.is_guest_user = true;
-                out.server_id = matched_sv;
+                out.password.clear();
+                out.custom_proxy = Some(proxy::normalize_raw(&prx));
                 return Some(out);
             }
-            if parts.len() == 3 && p2.contains(':') {
-                if let Ok(prx) = proxy::parse_line(p2, "http") {
-                    out.is_guest_user = true;
-                    out.server_id = matched_sv;
-                    out.custom_proxy = Some(proxy::normalize_raw(&prx));
-                    return Some(out);
-                }
+        }
+        if sep == ':' && parts.len() >= 3 && p1.contains('.') {
+            let joined = parts[1..].join(":");
+            if let Ok(prx) = proxy::parse_line(&joined, "http") {
+                out.is_guest_user = true;
+                out.password.clear();
+                out.custom_proxy = Some(proxy::normalize_raw(&prx));
+                return Some(out);
             }
         }
     }
@@ -214,22 +223,42 @@ fn parse_tail_cols(
             out.server_id = normalize_server_token_or_default(sv_tok, default_sv, servers);
         }
     }
-    if let Some(&m_tok) = parts.get(start + 1) {
+    parse_after_server_cols(parts, start + 1, sep, out);
+}
+
+fn parse_after_server_cols(parts: &[&str], start: usize, sep: char, out: &mut ParsedAccountLine) {
+    if parts.len() <= start {
+        return;
+    }
+    if parts.len() == start + 1 && parts[start].contains(':') {
+        if let Ok(prx) = proxy::parse_line(parts[start], "http") {
+            out.custom_proxy = Some(proxy::normalize_raw(&prx));
+            return;
+        }
+    }
+    if sep == ':' && parts.len() >= start + 2 && parts[start].contains('.') {
+        let joined = parts[start..].join(":");
+        if let Ok(prx) = proxy::parse_line(&joined, "http") {
+            out.custom_proxy = Some(proxy::normalize_raw(&prx));
+            return;
+        }
+    }
+    if let Some(&m_tok) = parts.get(start) {
         if let Ok(m) = m_tok.parse::<i32>() {
             out.map_id = Some(m);
         }
     }
-    if let Some(&z_tok) = parts.get(start + 2) {
+    if let Some(&z_tok) = parts.get(start + 1) {
         if let Ok(z) = z_tok.parse::<i32>() {
             out.zone_id = Some(z);
         }
     }
-    if let Some(&t_tok) = parts.get(start + 3) {
+    if let Some(&t_tok) = parts.get(start + 2) {
         if !t_tok.is_empty() {
             out.tag = Some(t_tok.to_string());
         }
     }
-    if let Some(&p_tok) = parts.get(start + 4) {
+    if let Some(&p_tok) = parts.get(start + 3) {
         if let Ok(prx) = proxy::parse_line(p_tok, "http") {
             out.custom_proxy = Some(proxy::normalize_raw(&prx));
         }
@@ -267,5 +296,24 @@ mod tests {
         assert!(parse_account_line("regularuser|", "sv1", &svs).is_none());
         assert!(normalize_single_guest_flag("User998877", "", false));
         assert!(!normalize_single_guest_flag("abc@gmail.com", "pw", false));
+
+        // Multi-column guest User without `||` and inline proxy variants
+        let p6 = parse_account_line("User16325001|sv7|37|2|lo1", "sv1", &svs).unwrap();
+        assert!(p6.is_guest_user && p6.password.is_empty() && p6.server_id == "sv7");
+        assert_eq!(p6.map_id, Some(37));
+        assert_eq!(p6.zone_id, Some(2));
+        assert_eq!(p6.tag.as_deref(), Some("lo1"));
+
+        let p7 = parse_account_line("User16325002||super3|103.1.2.3:8080:u:p", "sv1", &svs).unwrap();
+        assert!(p7.is_guest_user && p7.password.is_empty() && p7.server_id == "super3");
+        assert!(p7.custom_proxy.as_deref().unwrap_or("").contains("103.1.2.3:8080"));
+
+        let p8 = parse_account_line("User16325003|103.1.2.3:8080:u:p", "super3", &svs).unwrap();
+        assert!(p8.is_guest_user && p8.password.is_empty() && p8.server_id == "super3");
+        assert!(p8.custom_proxy.as_deref().unwrap_or("").contains("103.1.2.3:8080"));
+
+        // Numeric normal accounts with passwords remain standard (is_guest_user = false)
+        let p9 = parse_account_line("0202013010|secret123|super3", "sv1", &svs).unwrap();
+        assert!(!p9.is_guest_user && p9.password == "secret123" && p9.server_id == "super3");
     }
 }

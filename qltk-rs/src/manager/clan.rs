@@ -682,3 +682,25 @@ impl Manager {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::clan_aux::resolve_squad_clan_cap;
+
+    #[test]
+    fn squad_clan_cap_strictly_honors_profile_max_clones_per_clan() {
+        // Profile sets 9 on Lv1 clan (server max 10) => total 9 (1 founder + 8 members, leaving 1 free slot!)
+        assert_eq!(resolve_squad_clan_cap(10, 9), 9);
+        // Profile sets 5 => strictly capped at 5
+        assert_eq!(resolve_squad_clan_cap(10, 5), 5);
+        // Profile sets 1 => solo clan (1 founder, 0 joiners)
+        assert_eq!(resolve_squad_clan_cap(10, 1), 1);
+        // Profile sets 15 on Lv1 clan (server max 10) => bounded by server max 10
+        assert_eq!(resolve_squad_clan_cap(10, 15), 10);
+        // Upgraded Lv2 clan (server max 15) + profile sets 12 => 12
+        assert_eq!(resolve_squad_clan_cap(15, 12), 12);
+        // Unset/zero profile cap => falls back to server max
+        assert_eq!(resolve_squad_clan_cap(10, 0), 10);
+        assert_eq!(resolve_squad_clan_cap(0, 9), 9);
+    }
+}

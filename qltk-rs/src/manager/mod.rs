@@ -7,16 +7,22 @@ pub mod clan_join;
 pub mod events;
 pub mod group_farm;
 pub mod ops;
+pub mod relay_viewer;
 pub mod skill_tool;
 pub mod watchdog;
 pub mod windt;
 pub mod windt_auto;
 pub mod windt_dhvt;
 pub mod windt_group;
+pub mod windt_stage4;
+pub mod windt_stage4_sleep;
+pub mod windt_stage5;
+pub mod windt_stage5_ops;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
@@ -34,6 +40,7 @@ use self::clan::ClanState;
 use self::clan_join::ClanJoinLiveState;
 use self::events::ManagerHubBridge;
 use self::group_farm::GroupFarmEngine;
+use self::relay_viewer::RelayViewerState;
 use self::skill_tool::SkillToolLiveState;
 use self::watchdog::MaintState;
 use self::windt::WinDtLiveState;
@@ -179,9 +186,17 @@ pub struct Manager {
     pub cj_state: Mutex<ClanJoinLiveState>,
     pub windt_state: Mutex<WinDtLiveState>,
     pub skill_state: Mutex<SkillToolLiveState>,
+    pub relay: Mutex<RelayViewerState>,
     pub clan_coord_lock: AsyncMutex<()>,
     pub group_farm: Mutex<GroupFarmEngine>,
     pub challenge: Mutex<ChallengeCoordinator>,
+    pub arrange_lock: Mutex<()>,
+    pub(crate) arrange_dirty: AtomicBool,
+    pub(crate) arrange_worker_running: AtomicBool,
+    pub(crate) arrange_force: AtomicBool,
+    pub(crate) arrange_front: AtomicBool,
+    pub(crate) self_weak: Mutex<Option<Weak<Manager>>>,
+    pub(crate) rt_handle: Mutex<Option<tokio::runtime::Handle>>,
     pub on_ui_change: NotifyUiCb,
     stop_tx: watch::Sender<bool>,
     pub stop_rx: watch::Receiver<bool>,
@@ -219,18 +234,38 @@ impl Manager {
             cj_state: Mutex::new(ClanJoinLiveState::default()),
             windt_state: Mutex::new(WinDtLiveState::default()),
             skill_state: Mutex::new(SkillToolLiveState::default()),
+            relay: Mutex::new(RelayViewerState::default()),
             clan_coord_lock: AsyncMutex::new(()),
             group_farm: Mutex::new(GroupFarmEngine::default()),
             challenge: Mutex::new(ChallengeCoordinator::default()),
+            arrange_lock: Mutex::new(()),
+            arrange_dirty: AtomicBool::new(false),
+            arrange_worker_running: AtomicBool::new(false),
+            arrange_force: AtomicBool::new(false),
+            arrange_front: AtomicBool::new(false),
+            self_weak: Mutex::new(None),
+            rt_handle: Mutex::new(None),
             on_ui_change,
             stop_tx,
             stop_rx,
         });
-        *weak_slot.lock().unwrap() = Some(Arc::downgrade(&mgr));
+        let weak_mgr = Arc::downgrade(&mgr);
+        *weak_slot.lock().unwrap() = Some(weak_mgr.clone());
+        *mgr.self_weak.lock().unwrap() = Some(weak_mgr.clone());
+        mgr.viewers.set_on_hwnd_ready(Arc::new(move || {
+            if let Some(m) = weak_mgr.upgrade() {
+                if m.store.get_settings().auto_arrange_grid {
+                    m.request_debounced_arrange(true, false, 220);
+                }
+            }
+        }));
         mgr
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<(), String> {
+        if let Ok(h) = tokio::runtime::Handle::try_current() {
+            *self.rt_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+        }
         let bridge = Arc::new(ManagerHubBridge { mgr: self.clone() });
         self.hub.start(bridge).await?;
         self.spawn_supervisor_loop();
@@ -365,97 +400,15 @@ impl Manager {
         self.launch_parallel(immediate, Some("visible"), false).await;
         let cfg = self.store.get_settings();
         if cfg.auto_arrange_grid {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                mgr.arrange_all_windows_opts(true);
-            });
+            self.request_debounced_arrange(true, true, 700);
         }
     }
 
-    fn is_swarm_in_world(&self, account_id: &str) -> bool {
-        if !self.shards.is_account_active(account_id) {
-            return false;
-        }
-        let st = self.state.lock().unwrap();
-        st.runtimes
-            .get(account_id)
-            .map(|r| r.connected && (r.map_id >= 0 || !r.char_name.is_empty()))
-            .unwrap_or(false)
-    }
-
-    /// "Soi Tab": focuses an already-open full Rust client (`game\nro-client.exe`),
-    /// attaches ZERO-DISCONNECT live relay on an already-InWorld headless swarm account (`< 1s`,
-    /// 0 logout, 0 `cmd=122`), or launches standalone `game\nro-client.exe` when stopped/pre-world.
+    /// "Soi Tab" / 0ms `Ẩn -> Hiện`: attaches zero-disconnect live relay viewer when running
+    /// inside `nro-swarm` Master, or launches in visible mode (Unified Master + auto-relay) if stopped.
     pub async fn peek_account(self: &Arc<Self>, id: &str) {
         self.reset_circuit_breaker(&[id.to_string()]);
-        if self.viewers.focus_or_show(id) {
-            return;
-        }
-        if self.is_swarm_in_world(id) && self.hub.send_to(id, "open_live_relay", None) {
-            return;
-        }
-        let immediate = self.plan_batch_start(&[id.to_string()], "visible");
-        self.notify_ui();
-        self.launch_parallel(immediate, Some("visible"), true).await;
-    }
-
-    /// Spawn zero-disconnect `game\nro-client.exe` attached to an active `nro-swarm` local loopback relay.
-    pub fn open_live_relay_viewer(self: &Arc<Self>, account_id: &str, relay_port: u16) {
-        if relay_port == 0 || !self.shards.is_account_active(account_id) {
-            return;
-        }
-        if self.viewers.focus_or_show(account_id) {
-            return;
-        }
-        let Some(mut acc) = self.store.get_account_by_id(account_id) else {
-            return;
-        };
-        let Some(server) = self.store.get_server_by_id(&acc.server_id) else {
-            return;
-        };
-        let prof = self.store.get_profile_by_id(&acc.profile_id).unwrap_or_default();
-        let cfg = self.store.get_settings();
-        let title = self.build_window_title(&acc, &server.name, cfg.privacy_mode);
-        acc.password.clear();
-        acc.password_enc.clear();
-        let cspec = ClientLaunchSpec {
-            account: acc.clone(),
-            server,
-            profile: prof,
-            proxy_str: "home".to_string(),
-            proxy_type: "direct".to_string(),
-            hub_port: 0,
-            relay_port,
-            clan_join_mode: String::new(),
-            window_title: title,
-            privacy_mode: cfg.privacy_mode,
-            eco_mode: "grid".to_string(),
-        };
-        let mgr_weak = Arc::downgrade(self);
-        let on_closed = Arc::new(move |aid: String, pid: u32, clean_exit: bool| {
-            if let Some(m) = mgr_weak.upgrade() {
-                m.handle_client_window_exit(&aid, pid, clean_exit);
-            }
-        });
-        match self.viewers.open_client(&cspec, cfg.window_width, cfg.window_height, on_closed) {
-            Ok(_) => {
-                if let Some(rt) = self.state.lock().unwrap().runtimes.get_mut(account_id) {
-                    rt.headless = false;
-                }
-                if cfg.auto_arrange_grid {
-                    let mgr = self.clone();
-                    tokio::spawn(async move {
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                        mgr.arrange_all_windows_opts(false);
-                    });
-                }
-                self.notify_ui();
-            }
-            Err(e) => {
-                self.add_log("ERROR", &acc.username, &format!("Mở Soi Tab lỗi: {}", e));
-            }
-        }
+        let _ = self.switch_account_mode(id, true).await;
     }
 
     async fn launch_parallel(self: &Arc<Self>, ids: Vec<String>, force_mode: Option<&str>, is_peek: bool) {
@@ -518,37 +471,21 @@ impl Manager {
             }
         };
 
-        // Mutual exclusion between `game\nro-client.exe` (Visible Full Client) and `game\nro-swarm.exe` (Headless SLL).
-        // Two engines MUST NEVER log into the same account simultaneously!
-        if want_visible && self.viewers.is_open(account_id) {
+        // Unified Master (`nro-swarm.exe` owns TeaMobi TCP for BOTH visible & headless):
+        // Already running in Swarm -> instant 0ms two-way `Hiện <-> Ẩn` without relog or `cmd=122`!
+        let use_unified_swarm = self.shards.is_available();
+        if self.switch_active_swarm_mode(account_id, want_visible) {
+            self.state.lock().unwrap().start_batch_pending.remove(account_id);
+            return Ok(());
+        }
+        if !use_unified_swarm && want_visible && self.viewers.is_open(account_id) {
             self.state.lock().unwrap().start_batch_pending.remove(account_id);
             let _ = self.viewers.focus_or_show(account_id);
             self.notify_ui();
             return Ok(());
         }
-        if !want_visible && self.shards.is_account_active(account_id) {
-            self.state.lock().unwrap().start_batch_pending.remove(account_id);
-            self.viewers.close_viewer(account_id);
-            self.notify_ui();
-            return Ok(());
-        }
-
-        // Zero-disconnect attachment when user opens visible view on an InWorld headless account!
-        if want_visible && self.is_swarm_in_world(account_id) && self.hub.send_to(account_id, "open_live_relay", None) {
-            self.state.lock().unwrap().start_batch_pending.remove(account_id);
-            self.notify_ui();
-            return Ok(());
-        }
-
-        // Switching engine mode: cleanly stop the previous engine first so old TCP session closes before new login.
-        let switching_from_swarm = want_visible && self.shards.is_account_active(account_id);
-        let switching_from_client = !want_visible && self.viewers.is_open(account_id);
-        if switching_from_swarm {
-            let _ = self.hub.send_to(account_id, "exit", None);
-            self.shards.stop_account(account_id);
-            self.hub.disconnect(account_id);
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        } else if switching_from_client {
+        // Fallback cleanup if a legacy standalone viewer was open before switching to Swarm.
+        if self.viewers.is_open(account_id) {
             let _ = self.hub.send_to(account_id, "exit", None);
             self.viewers.close_viewer(account_id);
             self.hub.disconnect(account_id);
@@ -583,13 +520,14 @@ impl Manager {
             rt.last_heartbeat = rt.started_at;
             rt.fsm_state = "LOGIN".into();
             rt.status_text = if want_visible {
-                "Đang khởi động Client Rust Full...".into()
+                "Đang vào game (tự mở cửa sổ 30 FPS)...".into()
             } else {
                 "Đang khởi động Rust Swarm...".into()
             };
             rt.headless = !want_visible;
             gen
         };
+        self.set_want_viewer(account_id, use_unified_swarm && want_visible);
 
         // Per-IP launch pacing (NEVER blocks accounts on different proxies!)
         let (proxy_str, proxy_type, proxy_label) = self.resolve_proxy_for_account(&acc, &cfg);
@@ -632,7 +570,7 @@ impl Manager {
         }
 
         let clan_join_mode = self.resolve_clan_join_mode(&acc);
-        let spawn_res = if want_visible {
+        let spawn_res = if want_visible && !use_unified_swarm {
             let title = self.build_window_title(&acc, &server.name, cfg.privacy_mode);
             let eco_mode = "grid".to_string();
             let cspec = ClientLaunchSpec {
@@ -699,7 +637,8 @@ impl Manager {
         };
 
         if !post_valid {
-            if want_visible {
+            self.clear_want_viewer(account_id);
+            if want_visible && !use_unified_swarm {
                 self.viewers.close_viewer(account_id);
             } else {
                 self.shards.stop_account(account_id);
@@ -723,14 +662,7 @@ impl Manager {
     pub fn handle_client_window_exit(&self, account_id: &str, pid: u32, clean_exit: bool) {
         // Zero-disconnect relay viewer closed: `nro-swarm` stays connected & farming nonstop!
         if self.shards.is_account_active(account_id) {
-            {
-                let mut st = self.state.lock().unwrap();
-                if let Some(rt) = st.runtimes.get_mut(account_id) {
-                    rt.hwnd = 0;
-                    rt.headless = true;
-                }
-            }
-            self.auto_arrange_if_enabled(true); self.notify_ui();
+            self.handle_relay_detached(account_id);
             return;
         }
         self.hub.disconnect(account_id);

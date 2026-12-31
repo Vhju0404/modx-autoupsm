@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "modx-qltk"
-version = "3.2.0"
+version = "3.2.3"
 dependencies = [
  "aes-gcm",
  "base64",
@@ -611,6 +611,14 @@ checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
 dependencies = [
  "crypto-common",
  "subtle",
+]
+
+[[package]]
+name = "upsm-updater"
+version = "3.2.3"
+dependencies = [
+ "miniz_oxide 0.7.4",
+ "serde_json",
 ]
 
 [[package]]

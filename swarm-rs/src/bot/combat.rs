@@ -238,7 +238,7 @@ impl CombatEngine {
                 return Some(format!("Chuyển sang khu {}", pz));
             }
         }
-        if group_farm_enabled {
+        if group_farm_enabled && fixed_zone >= 0 && group_zone_pinned {
             self.pending_zone = None;
             return None;
         }
@@ -323,13 +323,23 @@ impl CombatEngine {
             st.selected_skill_tpl = -1;
         }
         self.watchdog.sync_location(st.map_id, st.zone_id);
+        let in_warmup = st.map_entered_ms > 0 && now_ms - st.map_entered_ms < 2_000;
+        let prev_conf_tick = self.pacer.confirmed_hits;
+        let prev_miss_tick = self.pacer.missed_hits;
+        for oc in self.pacer.sync_confirmations(now_ms, st.hit_confirm_count, st.last_hit_confirm_ms, &st.mobs, in_warmup) {
+            st.analytics.on_shot_settled(oc, now_ms);
+        }
+        if self.pacer.confirmed_hits > prev_conf_tick {
+            self.same_mob_miss_count = 0;
+        } else if self.pacer.missed_hits > prev_miss_tick {
+            self.same_mob_miss_count = self.same_mob_miss_count.saturating_add((self.pacer.missed_hits - prev_miss_tick) as u32);
+        }
 
         let tdlt_active = SurvivalEngine::is_tdlt_active(st, now_ms);
         let tdlt_blink_avail = tdlt_active && !is_tdlt_blink_paused(st, now_ms);
         let Some(target) = self.pick_target_mob(st, quest, world, now_ms, forced_mob_tpl, tdlt_blink_avail) else {
             self.locked_mob_id = None;
             self.target_mob_name.clear();
-            self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
             if !st.mobs.is_empty() && forced_mob_tpl.is_none() && quest.preferred_mob_ids.is_empty() && quest.preferred_mob_keyword.is_empty() {
                 if self.empty_mob_since_ms == 0 { self.empty_mob_since_ms = now_ms; }
                 let empty_ms = now_ms - self.empty_mob_since_ms;
@@ -345,14 +355,12 @@ impl CombatEngine {
                     return format!("Resync khu K{} (quái kẹt không hồi sinh)...", bounce_z);
                 }
             }
-            let lres = self.loot.tick_combat_loot(
-                st, prof, world, now_ms, tdlt_active, self.has_thu_hut_active, false, out,
-            );
-            return if lres.is_busy() {
-                "Nhặt vật phẩm...".into()
-            } else {
-                "Chờ quái hồi sinh...".into()
-            };
+            let lres = self.loot.tick_combat_loot(st, prof, world, now_ms, tdlt_active, self.has_thu_hut_active, false, out);
+            if lres.is_busy() { return "Nhặt vật phẩm...".into(); }
+            if let Some(msg) = crate::bot::combat_prepos::tick_respawn_preposition(
+                st, prof, quest, world, now_ms, forced_mob_tpl, tdlt_active, tdlt_blink_avail, &mut self.last_move_ms, out,
+            ) { return msg; }
+            return "Chờ quái hồi sinh...".into();
         };
         self.empty_mob_since_ms = 0;
         self.empty_mob_resync_sent = false;
@@ -390,7 +398,6 @@ impl CombatEngine {
             }
         }
         if !any_has_mp {
-            self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
             return "Hết KI chờ hồi lực...".into();
         }
 
@@ -452,7 +459,7 @@ impl CombatEngine {
             && now_ms - st.last_hit_confirm_ms >= 4_000
         {
             self.watchdog.blacklist_mob(target.mob_id, now_ms, 12_000);
-            self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
+            if let Some(oc) = self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms) { st.analytics.on_shot_settled(oc, now_ms); }
             self.pacer.reset_miss_streak();
             self.locked_mob_id = None;
             self.last_attacked_mob_id = None;
@@ -524,7 +531,6 @@ impl CombatEngine {
             }
             self.same_mob_miss_count = 0;
             if (st.cx - anchor_x).abs() > range_x || (st.cy - anchor_y).abs() > eff_range_y {
-                self.pacer.clear_pending_preserve_confirmed(st.last_hit_confirm_ms);
                 return format!("Áp sát {}", self.target_mob_name);
             }
         }
@@ -544,15 +550,14 @@ impl CombatEngine {
             let max_w = st.map_grid.as_ref().map(|g| (g.pxw() - 2).max(20)).unwrap_or(2000);
             let mut nx = (st.cx + self.hover_dir).clamp(2, max_w);
             if nx == st.cx { nx = (st.cx - self.hover_dir).clamp(2, max_w); }
+            let ny = st.map_grid.as_ref()
+                .map(|g| crate::world::ground_guard::clamp_safe_move_y(g, &st.tile_types, st.map_id, st.cx, st.cy, nx, st.cy))
+                .unwrap_or(st.cy);
             self.hover_dir = -self.hover_dir;
             st.cdir = if nx >= st.cx { 1 } else { -1 };
-            st.cx = nx;
-            st.cx_send = nx;
-            st.cy_send = st.cy;
-            self.last_air_x = nx;
-            self.last_air_y = st.cy;
-            self.last_air_move_ms = now_ms;
-            out.push(tx::char_move(true, nx, Some(st.cy)));
+            st.cx = nx; st.cy = ny; st.cx_send = nx; st.cy_send = ny;
+            self.last_air_x = nx; self.last_air_y = ny; self.last_air_move_ms = now_ms;
+            out.push(tx::char_move(true, nx, Some(ny)));
         }
 
         let Some(sk) = ready_skill else {
@@ -561,11 +566,7 @@ impl CombatEngine {
         let sk_tpl = sk.template_id as i16;
         let will_switch = st.selected_skill_tpl != sk_tpl;
         let eff_cd = self.pacer.compute_cooldown_ms(sk.template_id, sk.skill_type, sk.cooldown_ms);
-        let min_gap = if will_switch {
-            MIN_SKILL_SWITCH_GAP_MS.max(eff_cd)
-        } else {
-            MIN_GLOBAL_ATTACK_GAP_MS.min(eff_cd).max(220)
-        };
+        let min_gap = if will_switch && st.selected_skill_tpl >= 0 { self.pacer.dynamic_floor_ms.max(MIN_SKILL_SWITCH_GAP_MS) } else { MIN_GLOBAL_ATTACK_GAP_MS.min(eff_cd).max(220) };
         if self.last_attack_ms > 0 && now_ms - self.last_attack_ms < min_gap {
             return format!("Đánh {} ({} HP)", self.target_mob_name, target.hp);
         }
@@ -576,27 +577,7 @@ impl CombatEngine {
             out.push(tx::select_skill(sk_tpl));
         }
 
-        let solo_zone = st.count_other_players() == 0;
-        let in_warmup = st.map_entered_ms > 0 && now_ms - st.map_entered_ms < 2_000;
-        let prev_conf = self.pacer.confirmed_hits;
-        let prev_miss = self.pacer.missed_hits;
-        let prev_targets_dead = crate::bot::tuner::are_all_targets_dead(&st.mobs, &st.last_attack_mob_ids);
-        self.pacer.on_attack_sent(
-            now_ms,
-            st.last_hit_confirm_ms,
-            eff_cd,
-            solo_zone,
-            in_warmup,
-            prev_targets_dead,
-        );
-        let in_attack_range = (st.cx - anchor_x).abs() <= range_x && (st.cy - anchor_y).abs() <= eff_range_y;
-        if same_mob && self.last_attack_ms > 0 {
-            if self.pacer.confirmed_hits > prev_conf {
-                self.same_mob_miss_count = 0;
-            } else if in_attack_range && self.pacer.missed_hits > prev_miss {
-                self.same_mob_miss_count = self.same_mob_miss_count.saturating_add(1);
-            }
-        } else {
+        if !same_mob {
             self.same_mob_miss_count = 0;
         }
 
@@ -616,7 +597,11 @@ impl CombatEngine {
             tdlt_stand_still,
             forced_mob_tpl,
         );
+        if let Some(oc) = self.pacer.record_attack_queued(now_ms, sk.cooldown_ms, eff_cd, mob_ids.clone(), &st.mobs, in_warmup) {
+            st.analytics.on_shot_settled(oc, now_ms);
+        }
         out.push(tx::attack_mobs(&mob_ids, st.cdir));
+        st.analytics.on_shot_sent(now_ms);
         st.last_attack_sent_ms = now_ms;
         st.last_attack_mob_ids = mob_ids;
         st.total_hits += 1;
@@ -657,7 +642,7 @@ impl CombatEngine {
             self.pending_zone = Some(-1);
         }
         let suffix = if tdlt_stand_still { " · TĐLT Đứng im" } else { "" };
-        format!("Đánh {} ({}/{} HP lv{} mg={}ms{})", self.target_mob_name, target.hp, target.max_hp, target.level_boss, self.pacer.extra_margin_ms, suffix)
+        format!("Đánh {} ({}/{} HP lv{} mg={}ms{})", self.target_mob_name, target.hp, target.max_hp, target.level_boss, self.pacer.display_margin_ms(), suffix)
     }
 
     fn collect_cluster_anchors(

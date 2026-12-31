@@ -184,7 +184,12 @@ pub fn http_request(
 
     #[cfg(windows)]
     unsafe {
-        let ua = to_wide_null("ModX-HTeam-Auto/3.0");
+        let custom_ua = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("user-agent"))
+            .map(|(_, v)| v.trim())
+            .filter(|v| !v.is_empty());
+        let ua = to_wide_null(custom_ua.unwrap_or("ModX-HTeam-Auto/3.0"));
         let h_session = WinHttpOpen(
             ua.as_ptr(),
             WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -243,6 +248,9 @@ pub fn http_request(
 
         let mut hdr_str = String::new();
         for (k, v) in headers {
+            if k.eq_ignore_ascii_case("user-agent") {
+                continue;
+            }
             hdr_str.push_str(k);
             hdr_str.push_str(": ");
             hdr_str.push_str(v);

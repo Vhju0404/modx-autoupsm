@@ -314,3 +314,366 @@ fn windt_stages_optional_sm_toggle_and_rotation_batch_selection() {
     let batch = select_next_windt_rotation_batch(&accs, &rts, &launching, 3, 6);
     assert_eq!(batch, vec!["w5".to_string()]);
 }
+
+#[test]
+fn relay_viewer_state_preserves_want_on_reconnect_and_clears_on_user_close() {
+    use std::sync::Arc;
+    use crate::hub::TelemetryPayload;
+    use crate::manager::Manager;
+
+    let base = temp_data_dir("relay_state");
+    let store = Arc::new(Store::new(base.join("data")).expect("init store"));
+    let a1 = Account { id: "acc_1".into(), username: "hero1".into(), ..Default::default() };
+    let w1 = Account { id: "wdt_1".into(), username: "win1".into(), ..Default::default() };
+    let s1 = Account { id: "skl_1".into(), username: "skl1".into(), ..Default::default() };
+    store.save_accounts(vec![a1]).unwrap();
+    store.save_windt_accounts(vec![w1]).unwrap();
+    store.save_skill_accounts(vec![s1]).unwrap();
+
+    let mgr = Manager::new(base.clone(), store, Arc::new(|| {}));
+    for id in ["acc_1", "wdt_1", "skl_1"] {
+        mgr.set_want_viewer(id, true);
+        assert!(mgr.wants_viewer(id));
+    }
+
+    // 1) Transient reconnect: mark_relay_reconnecting MUST preserve want_viewer across relay_detached!
+    mgr.mark_relay_reconnecting("acc_1");
+    mgr.handle_relay_detached("acc_1");
+    assert!(mgr.wants_viewer("acc_1"), "want_viewer MUST survive transient reconnect detach");
+
+    // 2) User clicking X (no reconnecting grace): handle_relay_detached MUST clear want_viewer and flip headless=true
+    mgr.state.lock().unwrap().runtimes.insert("acc_1".into(), crate::model::AccountRuntime { running: true, headless: false, ..Default::default() });
+    mgr.windt_state.lock().unwrap().runtimes.insert("wdt_1".into(), crate::model::AccountRuntime { running: true, headless: false, ..Default::default() });
+    mgr.skill_state.lock().unwrap().runtimes.insert("skl_1".into(), crate::model::AccountRuntime { running: true, headless: false, ..Default::default() });
+
+    mgr.handle_relay_detached("wdt_1");
+    mgr.handle_relay_detached("skl_1");
+    assert!(!mgr.wants_viewer("wdt_1"));
+    assert!(!mgr.wants_viewer("skl_1"));
+    assert!(mgr.windt_state.lock().unwrap().runtimes["wdt_1"].headless);
+    assert!(mgr.skill_state.lock().unwrap().runtimes["skl_1"].headless);
+
+    // 3) TelemetryPayload.train_stats deserializes full CombatAnalytics + mob_breakdown cleanly
+    let raw = serde_json::json!({
+        "char_name": "npa7pro",
+        "map_id": 27,
+        "zone_id": 5,
+        "train_stats": {
+            "elapsed_sec": 146,
+            "gained_power": 7399,
+            "gained_gold": 62,
+            "mobs_killed": 104,
+            "mobs_per_min": 42.7,
+            "mob_lasthits": 106,
+            "lasthits_per_min": 43.6,
+            "one_shot_kills": 14,
+            "one_shot_pct": 13.2,
+            "recent_5m_ack_pct": 85.0,
+            "effective_cd_ms": 600,
+            "mob_breakdown": [
+                { "template_id": 7, "name": "Heo rừng", "touches": 75, "lasthits": 73, "hits": 131, "hits_per_mob": 1.8 }
+            ]
+        }
+    });
+    let tp: TelemetryPayload = serde_json::from_value(raw).expect("decode telemetry with train_stats");
+    assert_eq!(tp.train_stats.mobs_killed, 104);
+    assert_eq!(tp.train_stats.mob_lasthits, 106);
+    assert_eq!(tp.train_stats.one_shot_kills, 14);
+    assert_eq!(tp.train_stats.effective_cd_ms, 600);
+    assert_eq!(tp.train_stats.mob_breakdown.len(), 1);
+    assert_eq!(tp.train_stats.mob_breakdown[0].name, "Heo rừng");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn windt_per_account_stage_overrides_and_stale_done_reconciliation() {
+    let dir = temp_data_dir("windt_assign_reconcile");
+    let store = Store::new(dir.clone()).expect("init store");
+
+    // 1. Seed accounts finished under Stage 1 (NV #20.0 @ 9.5M SM) and one >= 15M SM
+    let a_low = Account {
+        id: "wdt_low".into(),
+        username: "u_low".into(),
+        server_id: "super3".into(),
+        profile_id: "windt_profile".into(),
+        reached_task: 20,
+        reached_task_index: 0,
+        reached_power: 9_503_175,
+        done: true,
+        done_reason: "Đạt mốc windt_nv17 — SM=9503175".into(),
+        ..Default::default()
+    };
+    let a_high = Account {
+        id: "wdt_high".into(),
+        username: "u_high".into(),
+        server_id: "super3".into(),
+        profile_id: "windt_profile".into(),
+        reached_task: 20,
+        reached_task_index: 1,
+        reached_power: 16_000_000,
+        done: true,
+        done_reason: "Hoàn thành NV #20.0 (15M)".into(),
+        ..Default::default()
+    };
+    let a_pin_s1 = Account {
+        id: "wdt_s1".into(),
+        username: "u_s1".into(),
+        server_id: "super3".into(),
+        profile_id: "windt_profile".into(),
+        windt_stage_override: "nv19_done".into(),
+        reached_task: 20,
+        reached_power: 9_000_000,
+        done: true,
+        done_reason: "Xong NV#19".into(),
+        map_id: 19,
+        zone_mode: "fixed".into(),
+        zone_id: 7,
+        ..Default::default()
+    };
+    store.save_windt_accounts(vec![a_low, a_high, a_pin_s1]).unwrap();
+
+    // 2. Upgrade global Win DT stage to Stage 2 (nv20_15m) -> reconcile MUST re-open a_low (<15M),
+    //    keep a_high (>=15M) done, and keep a_pin_s1 (pinned to Stage 1) done!
+    let mut cfg = WinDtConfig::default();
+    cfg.target_stage = "nv20_15m".into();
+    cfg.target_power_enabled = true;
+    cfg.target_power = 15_000_000;
+    let saved = store.save_windt_config(cfg).unwrap();
+    let (reopened, promoted) = store.reconcile_windt_done_flags(&saved).unwrap();
+    assert_eq!((reopened, promoted), (1, 0), "only wdt_low (<15M) should reopen");
+
+    let low_after = store.get_windt_account_by_id("wdt_low").unwrap();
+    assert!(!low_after.done && low_after.done_reason.is_empty());
+    assert!(store.get_windt_account_by_id("wdt_high").unwrap().done);
+    let pin_after = store.get_windt_account_by_id("wdt_s1").unwrap();
+    assert!(pin_after.done, "account pinned to nv19_done must stay done even when global is 15M");
+
+    // 3. Per-account profile resolution: stage override, custom SM, map, fixed zone, ĐHVT role
+    let prof_pin = saved.to_farm_profile_for_account(&[], Some(&pin_after));
+    assert_eq!(prof_pin.target_task_id, 20);
+    assert_eq!(prof_pin.target_power, 0);
+    assert_eq!(prof_pin.farm_map_id, 19);
+    assert_eq!(prof_pin.zone_strategy, "fixed");
+    assert_eq!(prof_pin.fixed_zone_id, 7);
+
+    let mut dhvt_acc = low_after.clone();
+    dhvt_acc.windt_stage_override = "nv20_dhvt".into();
+    dhvt_acc.target_power_override = 20_000_000;
+    dhvt_acc.dhvt_role = "feeder".into();
+    let prof_dhvt = saved.to_farm_profile_for_account(&[], Some(&dhvt_acc));
+    assert_eq!(prof_dhvt.target_task_id, 21);
+    assert_eq!(prof_dhvt.target_power, 20_000_000);
+    assert_eq!(prof_dhvt.dhvt_role, "feeder");
+    assert!(saved.is_dhvt_stage_for_account(Some(&dhvt_acc)));
+    assert!(!saved.is_dhvt_stage_for_account(Some(&pin_after)));
+
+    // 4. Reload from disk with a stale done=true @ 8.9M under nv20_15m MUST auto-reconcile on load!
+    store.mutate_windt_accounts(|list| {
+        if let Some(a) = list.iter_mut().find(|x| x.id == "wdt_low") {
+            a.done = true;
+            a.done_reason = "stale".into();
+            return true;
+        }
+        false
+    }).unwrap();
+    drop(store);
+    let reloaded = Store::new(dir.clone()).expect("reload store");
+    let low_reloaded = reloaded.get_windt_account_by_id("wdt_low").unwrap();
+    assert!(!low_reloaded.done, "Store::load_windt_locked must auto-reopen stale done accounts");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn windt_bulk_assign_and_update_rpc_reopen_and_persist() {
+    use crate::app::App;
+
+    let base = temp_data_dir("windt_rpc_bulk");
+    let app = App::new(base.clone()).expect("init app");
+    app.store.save_windt_accounts(vec![Account {
+        id: "wdt_rpc1".into(),
+        username: "rpc_acc1".into(),
+        server_id: "super3".into(),
+        profile_id: "windt_profile".into(),
+        reached_task: 20,
+        reached_power: 12_000_000,
+        done: true,
+        done_reason: "old done".into(),
+        ..Default::default()
+    }]).unwrap();
+
+    // Assign Stage 3 ĐHVT + 25M SM + feeder role + Map 27 + fixed zone 4 via BulkAssignWinDtAccounts
+    let res = app
+        .dispatch_v320_api(
+            "BulkAssignWinDtAccounts",
+            &[serde_json::json!({
+                "ids": ["wdt_rpc1"],
+                "set_stage": true,
+                "windt_stage_override": "nv20_dhvt",
+                "set_target_power": true,
+                "target_power_override": 25000000,
+                "set_dhvt_role": true,
+                "dhvt_role": "feeder",
+                "set_map": true,
+                "map_id": 27,
+                "set_zone": true,
+                "zone_mode": "fixed",
+                "zone_id": 4,
+                "set_tag": true,
+                "tag": "Lo-DHVT"
+            })],
+        )
+        .await
+        .expect("BulkAssignWinDtAccounts ok")
+        .expect("result json");
+    assert_eq!(res["updated"], 1);
+    assert_eq!(res["reopened"], 1);
+
+    let got = app.store.get_windt_account_by_id("wdt_rpc1").unwrap();
+    assert_eq!(got.windt_stage_override, "nv20_dhvt");
+    assert_eq!(got.target_power_override, 25_000_000);
+    assert_eq!(got.dhvt_role, "feeder");
+    assert_eq!(got.map_id, 27);
+    assert_eq!(got.zone_mode, "fixed");
+    assert_eq!(got.zone_id, 4);
+    assert_eq!(got.tag, "Lo-DHVT");
+    assert!(!got.done, "upgrading stage/SM via BulkAssign must reopen stale done");
+
+    // UpdateWinDtAccount clears override back to inherit global + sets custom proxy fail-closed validation
+    let mut upd = got.clone();
+    upd.windt_stage_override = "nv19_done".into();
+    upd.target_power_override = 0;
+    upd.dhvt_role = "fighter".into();
+    app.dispatch_v320_api("UpdateWinDtAccount", &[serde_json::to_value(&upd).unwrap()])
+        .await
+        .expect("UpdateWinDtAccount ok");
+    let got2 = app.store.get_windt_account_by_id("wdt_rpc1").unwrap();
+    assert_eq!(got2.windt_stage_override, "nv19_done");
+    assert_eq!(got2.dhvt_role, "fighter");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[tokio::test]
+async fn windt_auto_advance_stage_retroactive_live_idempotent_and_cap_guard() {
+    use crate::app::App;
+    use crate::hub::{EventPayload, TelemetryPayload};
+    use crate::manager::windt_dhvt::is_account_at_nv20_dhvt;
+
+    let base = temp_data_dir("windt_auto_adv");
+    let app = App::new(base.clone()).expect("init app");
+    app.store.save_windt_accounts(vec![
+        // A: Mirrors 167 real accounts DONE at Stage 2 (nv20_15m, pow_ov=15M, task=20.0, 15.2M SM)
+        Account {
+            id: "wdt_a".into(), username: "acc_a".into(), server_id: "super3".into(),
+            profile_id: "windt_profile".into(), windt_stage_override: "nv20_15m".into(),
+            target_power_override: 15_000_000, reached_task: 20, reached_task_index: 0,
+            reached_power: 15_200_000, done: true, done_reason: "Xong 15M".into(), ..Default::default()
+        },
+        // B: Done at Stage 1 with 9M SM -> must advance 1 step to Stage 2 (NOT skip to Stage 3!)
+        Account {
+            id: "wdt_b".into(), username: "acc_b".into(), server_id: "super3".into(),
+            profile_id: "windt_profile".into(), windt_stage_override: "nv19_done".into(),
+            reached_task: 20, reached_power: 9_000_000, done: true, ..Default::default()
+        },
+        // C: Done at Stage 1 with 16.5M SM -> multi-hop straight to Stage 3 ĐHVT
+        Account {
+            id: "wdt_c".into(), username: "acc_c".into(), server_id: "super3".into(),
+            profile_id: "windt_profile".into(), windt_stage_override: "nv19_done".into(),
+            reached_task: 20, reached_power: 16_500_000, done: true, ..Default::default()
+        },
+        // D: Already finished Stage 3 ĐHVT (NV#21) -> hits cap nv20_dhvt, stays done=true!
+        Account {
+            id: "wdt_d".into(), username: "acc_d".into(), server_id: "super3".into(),
+            profile_id: "windt_profile".into(), windt_stage_override: "nv20_dhvt".into(),
+            reached_task: 21, reached_power: 19_000_000, done: true, ..Default::default()
+        },
+        // E: Still farming Stage 2 (12M SM, NV#19) -> untouched until live completion
+        Account {
+            id: "wdt_e".into(), username: "acc_e".into(), server_id: "super3".into(),
+            profile_id: "windt_profile".into(), windt_stage_override: "nv20_15m".into(),
+            target_power_override: 15_000_000, reached_task: 19, reached_power: 12_000_000,
+            done: false, ..Default::default()
+        },
+    ]).unwrap();
+
+    // 1. Toggle auto_advance_stage ON via SaveWinDtConfig (cap = nv20_dhvt) -> retroactive promotion!
+    let mut cfg = app.store.get_windt_config();
+    cfg.target_stage = "nv20_15m".into();
+    cfg.auto_advance_stage = true;
+    cfg.auto_advance_max_stage = "nv20_dhvt".into();
+    app.dispatch_v320_api("SaveWinDtConfig", &[serde_json::to_value(&cfg).unwrap()])
+        .await
+        .expect("SaveWinDtConfig ok");
+
+    let a = app.store.get_windt_account_by_id("wdt_a").unwrap();
+    assert_eq!(a.windt_stage_override, "nv20_dhvt");
+    assert_eq!(a.target_power_override, 0);
+    assert!(!a.done, "Stage 2 done acc must be promoted to Stage 3 and reopened");
+    assert!(is_account_at_nv20_dhvt(&a, None), "20.0 >= 15M must qualify for smart ĐHVT sleep immediately");
+
+    let b = app.store.get_windt_account_by_id("wdt_b").unwrap();
+    assert_eq!(b.windt_stage_override, "nv20_15m");
+    assert!(!b.done);
+
+    let c = app.store.get_windt_account_by_id("wdt_c").unwrap();
+    assert_eq!(c.windt_stage_override, "nv20_dhvt");
+    assert!(!c.done);
+
+    let d = app.store.get_windt_account_by_id("wdt_d").unwrap();
+    assert_eq!(d.windt_stage_override, "nv20_dhvt");
+    assert!(d.done, "Account at cap nv20_dhvt with NV#21 must stay DONE");
+
+    let e0 = app.store.get_windt_account_by_id("wdt_e").unwrap();
+    assert_eq!(e0.windt_stage_override, "nv20_15m");
+    assert!(!e0.done);
+
+    // 2. Live paired completion: telemetry(DONE) followed immediately by milestone_done event!
+    {
+        let mut live = app.mgr.windt_state.lock().unwrap();
+        live.desired_running.insert("wdt_e".into());
+    }
+    let mut tele = TelemetryPayload::default();
+    tele.char_name = "acc_e_char".into();
+    tele.gender = 2;
+    tele.power = 15_100_000;
+    tele.task_id = 20;
+    tele.task_index = 1;
+    tele.fsm_state = "DONE".into();
+    app.mgr.handle_windt_telemetry("wdt_e", tele);
+    app.mgr.handle_windt_event(
+        "wdt_e",
+        &EventPayload {
+            kind: "milestone_done".into(),
+            message: "Đạt mốc Win DT · NV#20 15M — SM=15100000 | NV#20.1: ĐHVT".into(),
+            item: None,
+        },
+    );
+    let e1 = app.store.get_windt_account_by_id("wdt_e").unwrap();
+    assert_eq!(e1.windt_stage_override, "nv20_dhvt", "Live completion must promote Stage 2 -> Stage 3 once");
+    assert_eq!(e1.target_power_override, 0);
+    assert!(!e1.done, "Paired milestone_done event must NOT overwrite promoted acc back to done=true");
+
+    // 3. When acc_e later finishes Stage 3 (NV#21) -> hits cap nv20_dhvt and marks done=true!
+    app.mgr.handle_windt_event(
+        "wdt_e",
+        &EventPayload {
+            kind: "milestone_done".into(),
+            message: "Đạt mốc Win DT · NV#20 ĐHVT — SM=18500000 | NV#21.0: Trung Úy Trắng".into(),
+            item: None,
+        },
+    );
+    let e2 = app.store.get_windt_account_by_id("wdt_e").unwrap();
+    assert!(e2.done, "Completing cap stage nv20_dhvt must mark done=true");
+    assert_eq!(e2.reached_task, 21);
+
+    // 4. Reload from disk confirms full persistence
+    let reloaded = Store::new(base.join("data")).expect("reload store");
+    let rcfg = reloaded.get_windt_config();
+    assert!(rcfg.auto_advance_stage);
+    assert_eq!(rcfg.auto_advance_max_stage, "nv20_dhvt");
+    assert_eq!(reloaded.get_windt_account_by_id("wdt_a").unwrap().windt_stage_override, "nv20_dhvt");
+
+    let _ = std::fs::remove_dir_all(&base);
+}

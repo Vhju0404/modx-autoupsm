@@ -3,10 +3,39 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::model::{now_unix_ms, Account, AccountRuntime};
 use super::Manager;
+
+pub fn parse_milestone_power_and_task(msg: &str) -> (i64, i32, i32) {
+    let mut pow = 0i64;
+    if let Some(pos) = msg.find("SM=") {
+        let digits: String = msg[pos + 3..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if let Ok(v) = digits.parse::<i64>() {
+            pow = v;
+        }
+    }
+    let mut tid = 0i32;
+    let mut tidx = 0i32;
+    if let Some(pos) = msg.rfind("NV#") {
+        let rest = &msg[pos + 3..];
+        let t_str: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(t) = t_str.parse::<i32>() {
+            tid = t;
+            let after = &rest[t_str.len()..];
+            if let Some(after_dot) = after.strip_prefix('.') {
+                let idx_str: String = after_dot.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if let Ok(ix) = idx_str.parse::<i32>() {
+                    tidx = ix;
+                }
+            }
+        }
+    }
+    (pow, tid, tidx)
+}
 
 /// Pure deterministic selector for the next Win DT auto-rotation batch.
 /// Skips `done`, already running/launching, and `ERROR` rows, strictly bounded by `max_tabs`.
@@ -47,33 +76,200 @@ pub fn select_next_windt_rotation_batch(
 }
 
 impl Manager {
+    /// Idempotent SSOT stage-completion handler shared by both `handle_windt_telemetry(fsm_state=="DONE")`
+    /// and `handle_windt_event("milestone_done")`.
+    /// - When `wcfg.auto_advance_stage` is ON and a next stage exists below `auto_advance_max_stage`,
+    ///   promotes the account in `store` (`done = false`, `windt_stage_override = next`, clears stale overrides),
+    ///   never double-promotes on paired telemetry+event messages, and seamlessly hands off to either
+    ///   live `profile_update` (`stand_home`/`keep_farming`), auto-rotation/ĐHVT sleep, or manual auto-restart!
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn complete_or_advance_windt_stage(
+        self: &Arc<Self>,
+        account_id: &str,
+        uname: &str,
+        pow: i64,
+        tid: i32,
+        tidx: i32,
+        reason: &str,
+        from_event: bool,
+    ) {
+        let wcfg = self.store.get_windt_config();
+        let mut promoted: Option<(&'static str, &'static str)> = None;
+        let mut marked_done = false;
+        let mut acc_after: Option<Account> = None;
+
+        let _ = self.store.mutate_windt_accounts(|list| {
+            let Some(a) = list.iter_mut().find(|x| x.id == account_id) else {
+                return false;
+            };
+            let mut dirty = false;
+            if pow > a.reached_power {
+                a.reached_power = pow;
+                dirty = true;
+            }
+            if tid > a.reached_task || (tid == a.reached_task && tidx > a.reached_task_index) {
+                a.reached_task = tid;
+                a.reached_task_index = tidx;
+                dirty = true;
+            }
+            if let Some(pair) = wcfg.try_advance_account_stage(a, false) {
+                promoted = Some(pair);
+                acc_after = Some(a.clone());
+                return true;
+            }
+            // Idempotency guard: if paired telemetry/event already promoted this account 1ms earlier
+            // onto a higher unfinished stage, NEVER overwrite it back to `done = true`!
+            if wcfg.auto_advance_stage && (a.reached_task > 0 || a.reached_power > 0) && !wcfg.is_account_goal_met(a) {
+                return dirty;
+            }
+            if !a.done || (from_event && !reason.is_empty() && a.done_reason != reason) {
+                let lbl = crate::model::WinDtConfig::stage_label_for(wcfg.effective_stage_for_account(Some(a)));
+                a.done = true;
+                a.done_reason = if !reason.is_empty() {
+                    reason.to_string()
+                } else {
+                    format!("Hoàn thành {}", lbl)
+                };
+                marked_done = true;
+                dirty = true;
+            } else if a.done {
+                marked_done = true;
+            }
+            dirty
+        });
+
+        if let Some((from_st, to_st)) = promoted {
+            let from_lbl = crate::model::WinDtConfig::stage_short_label(from_st);
+            let to_lbl = crate::model::WinDtConfig::stage_short_label(to_st);
+            self.add_log("LOOT", uname, &format!("[Win DT] ⚡ Xong {} → tự chuyển sang {}!", from_lbl, to_lbl));
+            let keep_live = matches!(wcfg.on_milestone_done.as_str(), "stand_home" | "keep_farming");
+            let (was_headless, was_manual, auto_on) = {
+                let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                let auto_on = live.auto_running;
+                let was_manual = live.manual_override.contains(account_id);
+                live.last_group_sig.remove(account_id);
+                if !keep_live {
+                    live.desired_running.remove(account_id);
+                }
+                let rt = live.runtimes.entry(account_id.to_string()).or_default();
+                let was_hl = rt.headless;
+                rt.fsm_state = if keep_live { "TRAVEL".into() } else { "IDLE".into() };
+                rt.status_text = format!("⚡ Tự chuyển sang {}...", to_lbl);
+                (was_hl, was_manual, auto_on)
+            };
+            if keep_live {
+                self.push_windt_account_update(account_id);
+            } else {
+                let (should_manual_restart, arm_dhvt_sleep) = if was_manual && !auto_on {
+                    if let Some(a) = acc_after.as_ref() {
+                        if wcfg.dhvt_wait_mode == "sleep"
+                            && wcfg.is_dhvt_stage_for_account(Some(a))
+                            && super::windt_dhvt::is_account_at_nv20_dhvt(a, None)
+                        {
+                            let dec = super::windt_dhvt::evaluate_windt_dhvt_slot(
+                                &wcfg, a, "", false, false, now_unix_ms() / 1000,
+                            );
+                            if dec.should_be_online {
+                                (true, None)
+                            } else {
+                                (false, Some(dec))
+                            }
+                        } else {
+                            (true, None)
+                        }
+                    } else {
+                        (false, None)
+                    }
+                } else {
+                    (false, None)
+                };
+                let mgr = self.clone();
+                let aid = account_id.to_string();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    if let Some(dec) = arm_dhvt_sleep {
+                        mgr.stop_windt_accounts_for_sleep(vec![(aid.clone(), dec)]).await;
+                        let mut live = mgr.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                        live.dhvt_scheduled.insert(aid, !was_headless);
+                    } else {
+                        mgr.stop_windt_accounts(&[aid.clone()]).await;
+                        if should_manual_restart {
+                            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                            mgr.start_windt_accounts_ex(&[aid], !was_headless, true).await;
+                        }
+                    }
+                });
+            }
+            self.notify_ui();
+            return;
+        }
+
+        if marked_done {
+            {
+                let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                live.desired_running.remove(account_id);
+                let rt = live.runtimes.entry(account_id.to_string()).or_default();
+                rt.fsm_state = "DONE".into();
+                if !reason.is_empty() {
+                    rt.status_text = reason.to_string();
+                }
+            }
+            if from_event {
+                self.add_log("LOOT", uname, &format!("[Win DT] Xong mốc: {}", reason));
+                let mgr = self.clone();
+                let aid = account_id.to_string();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    mgr.stop_windt_accounts(&[aid]).await;
+                });
+            }
+            self.notify_ui();
+        }
+    }
+
     pub fn set_windt_auto_running(&self, on: bool, mode: &str) {
+        self.set_windt_auto_running_station(on, mode, 0);
+    }
+
+    pub fn set_windt_auto_running_station(&self, on: bool, mode: &str, station: u8) {
         let clean = match mode.trim().to_ascii_lowercase().as_str() {
             "visible" => "visible",
             _ => "headless",
         };
+        let st_scope = if matches!(station, 2 | 3 | 4 | 5) { station } else { 0 };
         if on {
             self.clear_dynamic_maintenance();
+            if st_scope > 0 {
+                self.ensure_station_accounts_promoted(st_scope);
+            }
         }
         {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             live.auto_running = on;
             live.auto_run_mode = if on { clean.to_string() } else { String::new() };
+            live.auto_run_station = if on { st_scope } else { 0 };
             if on {
                 live.manual_override.clear();
             }
         }
+        let scope_lbl = match st_scope {
+            2 => "Trạm 2 · 15M",
+            3 => "Trạm 3 · ĐHVT",
+            4 => "Trạm 4 · Trung Úy DT",
+            5 => "Trạm 5 · Up Tự Do",
+            _ => "Xuyên Trạm 2→4",
+        };
         self.add_log(
             "INFO",
             "WinDT",
-            if on {
-                if clean == "visible" {
-                    "Bật Auto Xoay Vòng Win DT (Chạy Hiện)"
-                } else {
-                    "Bật Auto Xoay Vòng Win DT (Chạy Ẩn)"
-                }
+            &if on {
+                format!(
+                    "Bật Auto Xoay Vòng {} ({})",
+                    scope_lbl,
+                    if clean == "visible" { "Chạy Hiện" } else { "Chạy Ẩn" }
+                )
             } else {
-                "Đã tạm dừng Auto Xoay Vòng Win DT"
+                "Đã tạm dừng Auto Xoay Vòng Win DT".into()
             },
         );
         self.notify_ui();
@@ -182,88 +378,160 @@ impl Manager {
         }
 
         self.tick_windt_group_farm();
+        self.tick_windt_stage4_clans();
+        self.tick_windt_stage5_farm();
+        self.tick_windt_stage5_scan_queue().await;
+        let (s4_skip_launch, s4_sleep_dirty) = self.evaluate_and_apply_stage4_sleep(now).await;
+        ui_dirty |= s4_sleep_dirty;
 
-        // Integrated ĐHVT smart sleep/wake for Stage 3/4 accounts at NV #20.1 when `dhvt_wait_mode == "sleep"`
+        // Integrated ĐHVT smart sleep/wake for Stage 3/4 accounts at NV #20.1 when `dhvt_wait_mode == "sleep"`.
+        // Covers BOTH Auto-Rotation (`auto_running`) AND individually armed Station 3 accounts (`dhvt_scheduled`),
+        // preventing accounts from idling online at Map 52 outside tournament windows!
         let now_secs = now / 1000;
-        let sleep_mode = wcfg.is_dhvt_stage() && wcfg.dhvt_wait_mode == "sleep";
+        let all_accs = self.store.get_windt_accounts();
+        let sleep_mode = wcfg.dhvt_wait_mode == "sleep"
+            && (wcfg.is_dhvt_stage() || all_accs.iter().any(|a| wcfg.is_dhvt_stage_for_account(Some(a))));
         let mut to_sleep: Vec<(String, super::windt_dhvt::DhvtSlotDecision)> = Vec::new();
-        let mut skip_launch: HashSet<String> = HashSet::new();
+        let mut wake_scheduled: Vec<(String, bool)> = Vec::new();
+        let mut skip_launch: HashSet<String> = s4_skip_launch;
         if sleep_mode {
-            let accs = self.store.get_windt_accounts();
+            let max_tabs_cap = wcfg.max_tabs.clamp(1, 500) as usize;
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-            for acc in &accs {
-                if acc.done { continue; }
+            let mut active_slots = live.runtimes.values().filter(|r| r.running).count()
+                + live.launching.iter().filter(|id| !live.runtimes.get(*id).map(|r| r.running).unwrap_or(false)).count();
+            for acc in &all_accs {
+                if acc.done || !wcfg.is_dhvt_stage_for_account(Some(acc)) { continue; }
                 let rt_snap = live.runtimes.get(&acc.id).cloned();
                 if !super::windt_dhvt::is_account_at_nv20_dhvt(acc, rt_snap.as_ref()) {
                     continue;
                 }
                 let is_manual = live.manual_override.contains(&acc.id);
+                let sched_vis = live.dhvt_scheduled.get(&acc.id).copied();
+                let is_managed = live.auto_running || sched_vis.is_some();
                 let live_reg = rt_snap.as_ref().map(|r| r.dhvt_registered_slot.as_str()).unwrap_or("");
                 let in_ring = rt_snap.as_ref().map(|r| r.dhvt_in_ring || r.map_id == 51).unwrap_or(false);
                 let is_running = rt_snap.as_ref().map(|r| r.running).unwrap_or(false);
+                let is_err = rt_snap.as_ref().map(|r| r.fsm_state == "ERROR").unwrap_or(false);
                 let dec = super::windt_dhvt::evaluate_windt_dhvt_slot(
                     &wcfg, acc, live_reg, in_ring, is_running, now_secs,
                 );
                 if !dec.should_be_online {
                     skip_launch.insert(acc.id.clone());
                     let grace_due = live.sleep_grace_until.get(&acc.id).map(|&t| now >= t).unwrap_or(false);
-                    if is_running && !is_manual && (live.auto_running || grace_due) {
+                    if is_running && !is_manual && (is_managed || grace_due) {
                         live.sleep_grace_until.remove(&acc.id);
                         to_sleep.push((acc.id.clone(), dec));
-                    } else if !is_running && live.auto_running {
+                    } else if !is_running && is_managed && !is_err {
                         let rt = live.runtimes.entry(acc.id.clone()).or_default();
                         rt.account_id = acc.id.clone();
-                        rt.sleeping = true;
-                        rt.next_wake_at = dec.next_wake_at_ms;
-                        rt.next_wake_slot = dec.next_wake_label.clone();
-                        if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
-                            rt.fsm_state = "SLEEP".into();
-                            rt.status_text = dec.reason.clone();
+                        let changed = !rt.sleeping
+                            || rt.fsm_state != "SLEEP"
+                            || rt.next_wake_at != dec.next_wake_at_ms
+                            || rt.status_text != dec.reason;
+                        if changed {
+                            rt.sleeping = true;
+                            rt.next_wake_at = dec.next_wake_at_ms;
+                            rt.next_wake_slot = dec.next_wake_label.clone();
+                            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                                rt.fsm_state = "SLEEP".into();
+                                rt.status_text = dec.reason.clone();
+                            }
+                            ui_dirty = true;
                         }
-                        ui_dirty = true;
                     }
-                } else if let Some(rt) = live.runtimes.get_mut(&acc.id) {
-                    if rt.sleeping {
-                        rt.sleeping = false;
-                        rt.next_wake_at = 0;
-                        rt.next_wake_slot.clear();
-                        ui_dirty = true;
+                } else {
+                    if let Some(rt) = live.runtimes.get_mut(&acc.id) {
+                        if rt.sleeping {
+                            rt.sleeping = false;
+                            rt.next_wake_at = 0;
+                            rt.next_wake_slot.clear();
+                            ui_dirty = true;
+                        }
                     }
+                    if !live.auto_running
+                        && !is_running
+                        && !is_err
+                        && !live.launching.contains(&acc.id)
+                        && wake_scheduled.len() < 6
+                        && active_slots < max_tabs_cap
+                    {
+                        if let Some(vis) = sched_vis {
+                            live.launching.insert(acc.id.clone());
+                            wake_scheduled.push((acc.id.clone(), vis));
+                            active_slots += 1;
+                        }
+                    }
+                }
+            }
+        } else {
+            // User switched away from `sleep` mode (e.g. `map52`/`farm`): clear stale SLEEP states and wake scheduled accs.
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            let drained: Vec<(String, bool)> = live.dhvt_scheduled.drain().collect();
+            for (id, vis) in drained {
+                let running = live.runtimes.get(&id).map(|r| r.running).unwrap_or(false);
+                if !running && !live.launching.contains(&id) {
+                    live.launching.insert(id.clone());
+                    wake_scheduled.push((id, vis));
+                }
+            }
+            for rt in live.runtimes.values_mut() {
+                if rt.sleeping {
+                    rt.sleeping = false;
+                    rt.next_wake_at = 0;
+                    rt.next_wake_slot.clear();
+                    if rt.fsm_state == "SLEEP" {
+                        rt.fsm_state = "IDLE".into();
+                        rt.status_text = "Đã thoát chế độ ngủ hẹn giờ".into();
+                    }
+                    ui_dirty = true;
                 }
             }
         }
         if !to_sleep.is_empty() {
-            let stop_ids: Vec<String> = to_sleep.iter().map(|(id, _)| id.clone()).collect();
-            self.stop_windt_accounts(&stop_ids).await;
-            {
-                let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-                for (id, dec) in to_sleep {
-                    if let Some(rt) = live.runtimes.get_mut(&id) {
-                        rt.sleeping = true;
-                        rt.next_wake_at = dec.next_wake_at_ms;
-                        rt.next_wake_slot = dec.next_wake_label;
-                        rt.fsm_state = "SLEEP".into();
-                        rt.status_text = dec.reason;
-                    }
+            self.stop_windt_accounts_for_sleep(to_sleep).await;
+            ui_dirty = true;
+        }
+        if !wake_scheduled.is_empty() {
+            let mgr = self.clone();
+            tokio::spawn(async move {
+                let mut any_vis = false;
+                for (id, vis) in &wake_scheduled {
+                    any_vis |= *vis;
+                    mgr.start_windt_accounts_ex(&[id.clone()], *vis, false).await;
+                    let mut live = mgr.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                    live.launching.remove(id);
                 }
-            }
+                if any_vis {
+                    mgr.request_debounced_arrange(true, false, 600);
+                }
+            });
             ui_dirty = true;
         }
 
-        // Auto-rotation: fill up to `wcfg.max_tabs` while `auto_running` is ON (skip sleeping NV#20.1 accs).
+        // Auto-rotation: fill up to `wcfg.max_tabs` while `auto_running` is ON (skip sleeping NV#20.1 accs,
+        // respect optional `auto_run_station` scope 2/3/4 or 0=all, and keep same-clan Stage 4 squads grouped!).
+        let (st_scope, rt_snap_for_scope) = {
+            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            (live.auto_run_station, live.runtimes.clone())
+        };
+        let eligible_raw: Vec<Account> = self
+            .store
+            .get_windt_accounts()
+            .into_iter()
+            .filter(|a| {
+                let st = super::windt_stage4::windt_station_of(&wcfg, a, rt_snap_for_scope.get(&a.id));
+                !skip_launch.contains(&a.id)
+                    && if st_scope == 0 { st != 5 } else { st == st_scope }
+            })
+            .collect();
+        let eligible_accs = super::windt_stage4::sort_accounts_for_stage4_clans(&wcfg, &eligible_raw);
         let (batch, visible) = {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             if !live.auto_running {
                 (Vec::new(), false)
             } else {
-                let accs: Vec<Account> = self
-                    .store
-                    .get_windt_accounts()
-                    .into_iter()
-                    .filter(|a| !skip_launch.contains(&a.id))
-                    .collect();
                 let picks = select_next_windt_rotation_batch(
-                    &accs,
+                    &eligible_accs,
                     &live.runtimes,
                     &live.launching,
                     wcfg.max_tabs.clamp(1, 500) as usize,
@@ -287,8 +555,7 @@ impl Manager {
                     }
                 }
                 if visible {
-                    tokio::time::sleep(Duration::from_millis(800)).await;
-                    mgr.auto_arrange_if_enabled(true);
+                    mgr.request_debounced_arrange(true, false, 600);
                 }
             });
             ui_dirty = true;

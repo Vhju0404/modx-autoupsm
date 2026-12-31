@@ -10,6 +10,103 @@ use crate::world::graph::MapGraph;
 use crate::world::shared::SharedWorld;
 
 impl BotFsm {
+    /// Home-first recovery & support dispatch:
+    /// - On Home Map (21/22/23): runs `handle_zero_gem_home_recovery` FIRST so free Home Chicken Leg is eaten
+    ///   BEFORE spending a Magic Bean or casting TTNL!
+    /// - Outside Home: runs `skill3.tick_support` -> `try_eat_bean` -> `handle_zero_gem_home_recovery` (also clears visit state).
+    pub(crate) fn tick_home_and_survival(
+        &mut self,
+        st: &mut SessionState,
+        graph: &MapGraph,
+        world: &SharedWorld,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+    ) -> bool {
+        let has_bat_tu = self.charm.is_charm_active(217, crate::bot::charm::now_unix_ms());
+        if let Some(glabel) = crate::world::ground_guard::try_recover_underground(
+            st,
+            now_ms,
+            &mut self.survival.last_ground_recover_ms,
+            out,
+        ) {
+            self.set_state("TRAVEL", &glabel);
+            return true;
+        }
+        let on_home_map = st.map_id == st.gender as u16 + 21;
+        if on_home_map && !self.challenge.no_home_bean_active() {
+            if let Some(label) = self.survival.handle_zero_gem_home_recovery(
+                st, &self.profile, world, &mut self.nav, has_bat_tu, now_ms, out,
+            ) {
+                self.clan_bean.notify_home_bean_activity();
+                if self.nav.is_busy() {
+                    out.extend(self.nav.tick(st, graph, world, now_ms));
+                }
+                self.set_state("BUFF", label);
+                return true;
+            }
+        }
+        if let Some(s3_label) = self.skill3.tick_support(
+            st, &self.profile, world, self.nav.is_busy(), has_bat_tu, now_ms, out,
+        ) {
+            if self.skill3.charging_ttnl && self.nav.is_busy() {
+                self.nav.cancel();
+            }
+            self.set_state("BUFF", &s3_label);
+            return true;
+        }
+        if !on_home_map && !self.challenge.no_home_bean_active() {
+            if !self.skill3.should_defer_bean(st, &self.profile, world, now_ms) {
+                self.survival.try_eat_bean(st, &self.profile, world, has_bat_tu, now_ms, out);
+            }
+            if let Some(label) = self.survival.handle_zero_gem_home_recovery(
+                st, &self.profile, world, &mut self.nav, has_bat_tu, now_ms, out,
+            ) {
+                self.clan_bean.notify_home_bean_activity();
+                if self.nav.is_busy() {
+                    out.extend(self.nav.tick(st, graph, world, now_ms));
+                }
+                self.set_state("BUFF", label);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn try_tick_windt_stage4(
+        &mut self,
+        st: &mut SessionState,
+        graph: &MapGraph,
+        world: &SharedWorld,
+        now_ms: i64,
+        out: &mut Vec<Packet>,
+        events: &mut Vec<BotEvent>,
+    ) -> bool {
+        if !self.windt_s4.is_engaged(st, &self.profile) {
+            return false;
+        }
+        if let Some(glabel) = crate::world::ground_guard::try_recover_underground(
+            st,
+            now_ms,
+            &mut self.survival.last_ground_recover_ms,
+            out,
+        ) {
+            self.set_state("TRAVEL", &glabel);
+            return true;
+        }
+        let in_camp = crate::bot::windt_s4_combat::is_camp_map(st.map_id);
+        if !in_camp && self.nav.is_busy() && self.nav.target_map != Some(crate::bot::windt_s4::GATE_MAP) {
+            self.nav.cancel();
+        }
+        if let Some((fstate, label)) = self.windt_s4.tick(
+            st, &self.profile, &mut self.combat, world, graph, &mut self.nav, now_ms, out, events,
+        ) {
+            self.combat.last_exp_ms = now_ms;
+            self.set_state(fstate, &label);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn try_tick_skill_standalone(
         &mut self,
         st: &mut SessionState,
@@ -44,6 +141,23 @@ impl BotFsm {
         false
     }
 
+    pub(crate) fn effective_farm_spot_for_zone(&self, st: &SessionState) -> (i32, i32) {
+        if self.profile.is_windt_stage4_up25_phase(st.task.task_id as i32, st.task.index as i32, st.power) {
+            let m = if self.profile.stage4_up25_map_id >= 0 {
+                self.profile.stage4_up25_map_id
+            } else {
+                self.profile.farm_map_id
+            };
+            let z = if self.profile.stage4_up25_map_id >= 0 || self.profile.stage4_up25_zone_id >= 0 {
+                self.profile.stage4_up25_zone_id
+            } else {
+                self.profile.farm_zone_id
+            };
+            return (m, z);
+        }
+        (self.profile.farm_map_id, self.profile.farm_zone_id)
+    }
+
     pub(crate) fn can_use_grind_map(&mut self, map_id: u16, cur_task: i32) -> bool {
         crate::bot::daily_db::is_map_accessible_for_task(map_id, cur_task)
             && !self.survival.is_map_locked(map_id, cur_task)
@@ -67,6 +181,21 @@ impl BotFsm {
             let pm = self.profile.effective_post_quest_map_id();
             if self.can_use_grind_map(pm, cur_task) {
                 return pm;
+            }
+        }
+        if self.profile.is_windt_pipeline() {
+            if let Some(om) = self.override_map_id {
+                if self.can_use_grind_map(om, cur_task) {
+                    return om;
+                }
+            }
+            if self.profile.is_windt_stage4_up25_phase(cur_task, st.task.index as i32, st.power)
+                && self.profile.stage4_up25_map_id >= 0
+            {
+                let u25 = self.profile.stage4_up25_map_id as u16;
+                if self.can_use_grind_map(u25, cur_task) {
+                    return u25;
+                }
             }
         }
         if self.profile.is_windt_pipeline() && cur_task >= 20 && !self.profile.stage2_use_stage1 && self.profile.stage2_farm_map_id >= 0 {
@@ -133,16 +262,23 @@ impl BotFsm {
         let (sub, main) = (st.task.current_sub_name().to_lowercase(), st.task.name.to_lowercase());
         let effective_has_clan =
             st.has_clan() || (self.clan.is_clone_pipeline_active() && self.clan.is_clone_pipeline_done(st));
-        if !evaluate_milestone_with_overrides(
-            &self.profile,
-            self.target_task_override,
-            self.target_power_override,
-            st.power,
-            st.task.task_id as i32,
-            effective_has_clan,
-            &sub,
-            &main,
-        ) {
+        let eff_pow_goal = self.effective_target_power();
+        let s4_trung_uy_done = self.profile.is_windt_stage4_enabled()
+            && self.target_task_override <= 0
+            && crate::bot::profile::is_stage4_trung_uy_done(st.task.task_id as i32, st.task.index as i32)
+            && (eff_pow_goal <= 0 || st.power >= eff_pow_goal);
+        if !s4_trung_uy_done
+            && !evaluate_milestone_with_overrides(
+                &self.profile,
+                self.target_task_override,
+                self.target_power_override,
+                st.power,
+                st.task.task_id as i32,
+                effective_has_clan,
+                &sub,
+                &main,
+            )
+        {
             return false;
         }
         let immediate_tab1_handoff = self.profile.is_map12k_pipeline()
@@ -160,9 +296,21 @@ impl BotFsm {
         }
         if !self.milestone_sent {
             self.milestone_sent = true;
+            let label = if self.profile.is_windt_pipeline() {
+                let tt = self.profile.effective_target_task_id();
+                let tp = self.profile.effective_target_power();
+                if tt >= 22 { "Win DT · NV#21 Trung Úy" }
+                else if tt >= 21 { "Win DT · NV#20 ĐHVT" }
+                else if tp >= 15_000_000 { "Win DT · NV#20 15M" }
+                else { "Win DT · NV#19" }
+            } else if self.profile.milestone_mode == "free_farm" {
+                "Trạm 5 · Up Tự Do"
+            } else {
+                self.profile.milestone_mode.as_str()
+            };
             events.push(BotEvent::MilestoneDone(format!(
                 "Đạt mốc {} — SM={} | {}",
-                self.profile.milestone_mode,
+                label,
                 st.power,
                 task_title(st)
             )));
@@ -198,5 +346,118 @@ impl BotFsm {
         if elapsed >= 10_000 && power > self.session_start_power {
             self.power_per_min = (power - self.session_start_power) * 60_000 / elapsed;
         }
+    }
+
+    pub(crate) fn sync_train_stats(&mut self, st: &mut SessionState, now_ms: i64) {
+        if self.pending_stats_reset {
+            self.pending_stats_reset = false;
+            st.analytics.reset();
+            st.total_hits = 0;
+            st.mobs_killed = 0;
+            st.deaths = 0;
+            st.gained_power_accum = 0;
+            st.gained_potential_accum = 0;
+            st.gained_gold_accum = 0;
+            self.stats.reset(now_ms, st.power, st.potential, st.xu);
+            self.session_start_ms = now_ms;
+            self.session_start_power = st.power;
+            self.power_per_min = 0;
+            return;
+        }
+        self.stats.ensure_baseline(now_ms, st.power, st.potential, st.xu);
+        self.stats.gained_power_accum = st.gained_power_accum;
+        self.stats.gained_potential_accum = st.gained_potential_accum;
+        self.stats.gained_gold_accum = st.gained_gold_accum;
+        self.stats.total_hits = st.total_hits as i64;
+        self.stats.mobs_killed = st.mobs_killed as i64;
+        self.stats.deaths = st.deaths as i32;
+        self.stats.hit_accuracy_pct = self.combat.pacer.accuracy_pct() as f64;
+        self.stats.effective_cd_ms = self.combat.pacer.last_effective_cd_ms;
+        self.stats.extra_margin_ms = self.combat.pacer.display_margin_ms();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::potential::resolve_effective_potential_config_for_task;
+    use crate::bot::profile::FarmProfile;
+
+    #[test]
+    fn stage4_up25_map_zone_and_stats_apply_only_on_nv21_sub0_below_25m() {
+        let mut prof = FarmProfile::default();
+        prof.id = "windt_profile".into();
+        prof.milestone_mode = "windt_nv17".into();
+        prof.target_task_id = 22;
+        prof.farm_map_id = 37;
+        prof.farm_zone_id = 2;
+        prof.target_hp = 10_000;
+        prof.target_ki = 1_000;
+        prof.target_sd = 300;
+        prof.stage4_up25_map_id = 19;
+        prof.stage4_up25_zone_id = 5;
+        prof.stage4_up25_hp = 25_000;
+        prof.stage4_up25_ki = 3_000;
+        prof.stage4_up25_sd = 700;
+
+        let mut fsm = BotFsm::new(prof.clone());
+        let mut st = SessionState::default();
+        st.task.task_id = 21;
+        st.task.index = 0;
+        st.power = 18_500_000;
+
+        assert_eq!(fsm.resolve_grind_map(&st), 19);
+        assert_eq!(fsm.effective_farm_spot_for_zone(&st), (19, 5));
+        let (_, hp, ki, sd) = resolve_effective_potential_config_for_task(&prof, 21);
+        assert_eq!((hp, ki, sd), (25_000, 3_000, 700));
+
+        // Once on NV #20, stage4_up25_map_id does NOT hijack Stage 2 map (37)
+        st.task.task_id = 20;
+        st.power = 12_000_000;
+        assert_eq!(fsm.resolve_grind_map(&st), 37);
+        assert_eq!(fsm.effective_farm_spot_for_zone(&st), (37, 2));
+
+        // If stage4_up25_map_id == -1, falls back cleanly to Stage 2 farm_map_id (37)
+        fsm.profile.stage4_up25_map_id = -1;
+        fsm.profile.stage4_up25_zone_id = -1;
+        st.task.task_id = 21;
+        st.task.index = 0;
+        st.power = 19_000_000;
+        assert_eq!(fsm.resolve_grind_map(&st), 37);
+        assert_eq!(fsm.effective_farm_spot_for_zone(&st), (37, 2));
+    }
+
+    #[test]
+    fn stage4_trung_uy_completes_on_nv21_sub3_after_reporting_and_never_loops_npc15() {
+        let mut prof = FarmProfile::default();
+        prof.id = "windt_profile".into();
+        prof.milestone_mode = "windt_nv17".into();
+        prof.target_task_id = 22;
+        prof.on_milestone_done = "stop_rotate".into();
+
+        let mut fsm = BotFsm::new(prof);
+        let graph = MapGraph::nro_default();
+        let world = SharedWorld::empty();
+        let mut st = SessionState::default();
+        st.gender = 2;
+        st.map_id = 20;
+        st.power = 25_075_143;
+        st.task.task_id = 21;
+        st.task.index = 3;
+        st.task.sub_names = vec![
+            "Đạt 25 triệu sức mạnh".into(),
+            "Diệt Trung Úy Trắng (Trại Độc Nhãn)".into(),
+            "Báo cáo với Vua Vegeta".into(),
+            "Đạt 30 Tr sức mạnh".into(),
+        ];
+
+        let mut out = Vec::new();
+        let mut events = Vec::new();
+        assert!(fsm.handle_milestone(&mut st, &graph, &world, 5000, &mut out, &mut events));
+        assert_eq!(fsm.fsm_state, "DONE");
+        assert!(events.iter().any(|e| matches!(e, BotEvent::MilestoneDone(_))));
+        assert!(events.iter().any(|e| matches!(e, BotEvent::RequestExit)));
+        // And NV #21.5 ("Đến đại hội võ thuật") must NOT trigger DhvtEngine!
+        assert!(!crate::bot::dhvt_rules::is_on_task20_dhvt(21, 5, "Đến đại hội võ thuật"));
     }
 }

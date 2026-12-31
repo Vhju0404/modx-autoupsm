@@ -2,12 +2,14 @@
 //! Stored ONLY in `data/windt_accounts.json` & `data/windt_config.json`. ZERO sharing with Tab 1!
 
 use serde::{Deserialize, Serialize};
-use super::{null_default, Account, AccountRow, ClanFarmSpot, FarmProfile, SkillLearnRule};
+use super::{null_default, pick_shared_drop_source, Account, ClanFarmSpot, FarmProfile, SkillLearnRule};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WinDtConfig {
     pub auto_start_fed: bool,
+    pub auto_advance_stage: bool,
+    pub auto_advance_max_stage: String, // "nv20_15m" | "nv20_dhvt" (default) | "nv21_trung_uy"
     pub max_tabs: i32,
     pub farm_mode: String, // "sp_tdlt" | "sp_normal"
     pub target_stage: String, // "nv19_done" | "nv20_15m" | "nv20_dhvt" | "nv21_trung_uy"
@@ -99,12 +101,41 @@ pub struct WinDtConfig {
     pub stage2_target_hp: i32,
     pub stage2_target_ki: i32,
     pub stage2_target_sd: i32,
+
+    // Dedicated Stage 4 (NV #21 Trung Úy Trắng · Doanh Trại -> NV #22)
+    // Pha 1 (NV #21.0 < 25M SM): optional dedicated map/zone/stats (`-1` / `0` = share Stage 2)
+    pub stage4_up25_map_id: i32,
+    pub stage4_up25_zone_id: i32,
+    pub stage4_up25_hp: i32,
+    pub stage4_up25_ki: i32,
+    pub stage4_up25_sd: i32,
+    // Pha 2 (NV #21.1 >= 25M SM): M27 clan gather & Doanh Trại settings
+    pub stage4_zone27: i32,
+    pub stage4_min_party: i32,
+    pub stage4_wait_party_sec: i32,
+    pub stage4_allow_gems: bool,
+
+    // Dedicated Stage 5 ("Up Tự Do" — 0% NV/ĐHVT/DT interference):
+    // mode: "clan" (per-clan Map+Zone cards) | "solo_split" (1 acc / 1 non-colliding zone)
+    pub stage5_mode: String,
+    pub stage5_map_id: i32,
+    pub stage5_zone_id: i32,
+    pub stage5_solo_min_zone: i32,
+    pub stage5_solo_max_zone: i32,
+    pub stage5_target_power: i64,
+    pub stage5_target_hp: i32,
+    pub stage5_target_ki: i32,
+    pub stage5_target_sd: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage5_clan_spots: Vec<ClanFarmSpot>,
 }
 
 impl Default for WinDtConfig {
     fn default() -> Self {
         Self {
             auto_start_fed: false,
+            auto_advance_stage: false,
+            auto_advance_max_stage: "nv20_dhvt".into(),
             max_tabs: 10,
             farm_mode: "sp_tdlt".into(),
             target_stage: "nv19_done".into(),
@@ -174,7 +205,44 @@ impl Default for WinDtConfig {
             stage2_target_hp: 20_000,
             stage2_target_ki: 2_000,
             stage2_target_sd: 500,
+            stage4_up25_map_id: -1,
+            stage4_up25_zone_id: -1,
+            stage4_up25_hp: 0,
+            stage4_up25_ki: 0,
+            stage4_up25_sd: 0,
+            stage4_zone27: -1,
+            stage4_min_party: 2,
+            stage4_wait_party_sec: 25,
+            stage4_allow_gems: false,
+            stage5_mode: "clan".into(),
+            stage5_map_id: 19,
+            stage5_zone_id: -1,
+            stage5_solo_min_zone: 0,
+            stage5_solo_max_zone: 25,
+            stage5_target_power: 0,
+            stage5_target_hp: 0,
+            stage5_target_ki: 0,
+            stage5_target_sd: 0,
+            stage5_clan_spots: Vec::new(),
         }
+    }
+}
+
+/// TeaMobi NRO v250 ground truth (verified live on Super 3):
+/// NV #21.0 = 25M SM, NV #21.1 = Diệt Trung Úy Trắng, NV #21.2 = Báo cáo Sư Phụ,
+/// NV #21.3 = "Đạt 30 Tr sức mạnh" -> Trung Úy Trắng & Báo cáo COMPLETE!
+pub fn is_stage4_trung_uy_done(task_id: i32, task_index: i32) -> bool {
+    task_id >= 22 || (task_id == 21 && task_index >= 3)
+}
+
+pub fn normalize_windt_stage_override(raw: &str) -> String {
+    match raw.trim() {
+        "nv19_done" => "nv19_done".into(),
+        "nv20_15m" => "nv20_15m".into(),
+        "nv20_dhvt" => "nv20_dhvt".into(),
+        "nv21_trung_uy" | "nv20_trung_uy" => "nv21_trung_uy".into(),
+        "free_farm" | "st5" => "free_farm".into(),
+        _ => String::new(),
     }
 }
 
@@ -189,9 +257,18 @@ impl WinDtConfig {
         }
         if !matches!(
             self.target_stage.as_str(),
-            "nv19_done" | "nv20_15m" | "nv20_dhvt" | "nv21_trung_uy"
+            "nv19_done" | "nv20_15m" | "nv20_dhvt" | "nv21_trung_uy" | "free_farm"
         ) {
             self.target_stage = "nv19_done".into();
+        }
+        if self.auto_advance_max_stage == "nv20_trung_uy" {
+            self.auto_advance_max_stage = "nv21_trung_uy".into();
+        }
+        if !matches!(
+            self.auto_advance_max_stage.as_str(),
+            "nv20_15m" | "nv20_dhvt" | "nv21_trung_uy" | "free_farm"
+        ) {
+            self.auto_advance_max_stage = "nv20_dhvt".into();
         }
         self.target_power = self.target_power.max(0);
         if !matches!(self.on_milestone_done.as_str(), "stop_rotate" | "stand_home" | "keep_farming") {
@@ -244,11 +321,60 @@ impl WinDtConfig {
             self.stage2_target_ki = 2_000;
             self.stage2_target_sd = 500;
         }
+        self.stage4_up25_map_id = self.stage4_up25_map_id.clamp(-1, 300);
+        self.stage4_up25_zone_id = self.stage4_up25_zone_id.clamp(-1, 99);
+        self.stage4_up25_hp = self.stage4_up25_hp.max(0);
+        self.stage4_up25_ki = self.stage4_up25_ki.max(0);
+        self.stage4_up25_sd = self.stage4_up25_sd.max(0);
+        if self.stage4_zone27 < -1 || self.stage4_zone27 > 99 {
+            self.stage4_zone27 = -1;
+        }
+        self.stage4_min_party = if self.stage4_min_party <= 0 { 2 } else { self.stage4_min_party.clamp(2, 10) };
+        self.stage4_wait_party_sec = if self.stage4_wait_party_sec <= 0 { 25 } else { self.stage4_wait_party_sec.clamp(5, 120) };
+        if self.stage5_mode != "solo_split" {
+            self.stage5_mode = "clan".into();
+        }
+        self.stage5_map_id = if self.stage5_map_id < 0 { 19 } else { self.stage5_map_id.clamp(0, 300) };
+        self.stage5_zone_id = self.stage5_zone_id.clamp(-1, 99);
+        self.stage5_solo_min_zone = self.stage5_solo_min_zone.clamp(0, 99);
+        self.stage5_solo_max_zone = self.stage5_solo_max_zone.clamp(self.stage5_solo_min_zone, 99);
+        self.stage5_target_power = self.stage5_target_power.max(0);
+        self.stage5_target_hp = self.stage5_target_hp.max(0);
+        self.stage5_target_ki = self.stage5_target_ki.max(0);
+        self.stage5_target_sd = self.stage5_target_sd.max(0);
+        for sp in &mut self.stage5_clan_spots {
+            sp.clan_name = sp.clan_name.trim().to_string();
+            sp.map_id = sp.map_id.clamp(-1, 300);
+            sp.zone_id = sp.zone_id.clamp(-1, 99);
+        }
+        self.stage5_clan_spots.retain(|s| !s.clan_name.is_empty());
         self
     }
 
     pub fn is_dhvt_stage(&self) -> bool {
-        matches!(self.target_stage.as_str(), "nv20_dhvt" | "nv21_trung_uy" | "nv20_trung_uy")
+        Self::is_dhvt_stage_code(&self.target_stage)
+    }
+
+    pub fn is_dhvt_stage_code(stage: &str) -> bool {
+        matches!(stage, "nv20_dhvt" | "nv21_trung_uy" | "nv20_trung_uy")
+    }
+
+    pub fn effective_stage_for_account<'a>(&'a self, acc: Option<&'a Account>) -> &'a str {
+        if let Some(a) = acc {
+            match a.windt_stage_override.trim() {
+                "nv19_done" => return "nv19_done",
+                "nv20_15m" => return "nv20_15m",
+                "nv20_dhvt" => return "nv20_dhvt",
+                "nv21_trung_uy" | "nv20_trung_uy" => return "nv21_trung_uy",
+                "free_farm" | "st5" => return "free_farm",
+                _ => {}
+            }
+        }
+        &self.target_stage
+    }
+
+    pub fn is_dhvt_stage_for_account(&self, acc: Option<&Account>) -> bool {
+        Self::is_dhvt_stage_code(self.effective_stage_for_account(acc))
     }
 
     /// SSOT goal resolver: returns `(target_task_id, effective_target_power)`.
@@ -258,25 +384,150 @@ impl WinDtConfig {
     /// - NV #21: Tiêu diệt Trung Úy Trắng trong Doanh Trại Độc Nhãn -> NV #22 (Nappa)
     /// Optional SM gate (`target_power_enabled`) defaults to OFF so it only applies when ticked.
     pub fn effective_goal(&self) -> (i32, i64) {
-        let custom_pow = if self.target_power_enabled {
+        self.effective_goal_for_account(None)
+    }
+
+    pub fn effective_goal_for_account(&self, acc: Option<&Account>) -> (i32, i64) {
+        let stage = self.effective_stage_for_account(acc);
+        if stage == "free_farm" {
+            let pow_ov = acc.map(|a| a.target_power_override).unwrap_or(0);
+            let goal_pow = if pow_ov > 0 { pow_ov } else { self.stage5_target_power.max(0) };
+            return (0, goal_pow);
+        }
+        let (base_task, base_pow) = match stage {
+            "nv20_15m" => (20, 15_000_000i64),
+            "nv20_dhvt" => (21, 0i64),
+            "nv21_trung_uy" | "nv20_trung_uy" => (22, 0i64),
+            _ => (20, 0i64),
+        };
+        let has_stage_ov = acc
+            .map(|a| !normalize_windt_stage_override(&a.windt_stage_override).is_empty())
+            .unwrap_or(false);
+        let task_ov = acc.map(|a| a.target_task_override).unwrap_or(0);
+        let pow_ov = acc.map(|a| a.target_power_override).unwrap_or(0);
+        let goal_task = if task_ov > 0 { task_ov.max(20) } else { base_task };
+        let extra_pow = if pow_ov > 0 {
+            pow_ov
+        } else if !has_stage_ov && self.target_power_enabled {
             self.target_power.max(0)
         } else {
             0
         };
-        match self.target_stage.as_str() {
-            "nv20_15m" => (20, custom_pow.max(15_000_000)),
-            "nv20_dhvt" => (21, custom_pow),
-            "nv21_trung_uy" | "nv20_trung_uy" => (22, custom_pow),
-            _ => (20, custom_pow),
+        (goal_task, base_pow.max(extra_pow))
+    }
+
+    pub fn is_account_goal_met(&self, acc: &Account) -> bool {
+        let eff = self.effective_stage_for_account(Some(acc));
+        let (goal_task, goal_pow) = self.effective_goal_for_account(Some(acc));
+        if eff == "free_farm" {
+            return goal_pow > 0 && acc.reached_power >= goal_pow;
+        }
+        let task_ok = if goal_task == 22 && eff == "nv21_trung_uy" {
+            is_stage4_trung_uy_done(acc.reached_task, acc.reached_task_index)
+        } else {
+            acc.reached_task >= goal_task
+        };
+        task_ok && (goal_pow <= 0 || acc.reached_power >= goal_pow)
+    }
+
+    pub fn stage_order(stage: &str) -> u8 {
+        match stage.trim() {
+            "nv19_done" => 1,
+            "nv20_15m" => 2,
+            "nv20_dhvt" => 3,
+            "nv21_trung_uy" | "nv20_trung_uy" => 4,
+            "free_farm" | "st5" => 5,
+            _ => 1,
         }
     }
 
+    pub fn next_stage_capped(current_stage: &str, max_stage: &str) -> Option<&'static str> {
+        let cur = Self::stage_order(current_stage);
+        let cap = Self::stage_order(max_stage);
+        if cur >= cap {
+            return None;
+        }
+        match cur {
+            1 => Some("nv20_15m"),
+            2 => Some("nv20_dhvt"),
+            3 => Some("nv21_trung_uy"),
+            4 => Some("free_farm"),
+            _ => None,
+        }
+    }
+
+    /// Idempotent SSOT stage promoter for one Win DT account:
+    /// Advances `acc` to the next unfinished stage (up to `self.auto_advance_max_stage`)
+    /// ONLY when `self.auto_advance_stage` is enabled and `acc` has completed its current stage
+    /// (`is_account_goal_met(acc)` or `allow_done_flag && acc.done`).
+    /// Returns `Some((from_stage, to_stage))` if promoted (mutating `acc` in place).
+    pub fn try_advance_account_stage(
+        &self,
+        acc: &mut Account,
+        allow_done_flag: bool,
+    ) -> Option<(&'static str, &'static str)> {
+        if !self.auto_advance_stage {
+            return None;
+        }
+        let start_stage = match self.effective_stage_for_account(Some(acc)) {
+            "nv20_15m" => "nv20_15m",
+            "nv20_dhvt" => "nv20_dhvt",
+            "nv21_trung_uy" | "nv20_trung_uy" => "nv21_trung_uy",
+            "free_farm" | "st5" => "free_farm",
+            _ => "nv19_done",
+        };
+        if start_stage == "free_farm" {
+            return None;
+        }
+        let has_progress = acc.reached_task > 0 || acc.reached_power > 0;
+        let current_met = self.is_account_goal_met(acc) || (allow_done_flag && acc.done);
+        if !current_met {
+            return None;
+        }
+        let mut cur = start_stage;
+        let mut promoted_to: Option<&'static str> = None;
+        for _ in 0..5 {
+            let Some(next) = Self::next_stage_capped(cur, &self.auto_advance_max_stage) else {
+                break;
+            };
+            acc.windt_stage_override = next.to_string();
+            acc.target_task_override = 0;
+            acc.target_power_override = 0;
+            acc.done = false;
+            acc.done_reason.clear();
+            acc.dhvt_registered_slot.clear();
+            acc.dhvt_last_finished_slot.clear();
+            promoted_to = Some(next);
+            cur = next;
+            // Only skip intermediate stages if recorded progress proves this account already passed them!
+            if !has_progress || !self.is_account_goal_met(acc) {
+                break;
+            }
+        }
+        promoted_to.map(|to| (start_stage, to))
+    }
+
     pub fn stage_label(&self) -> &'static str {
-        match self.target_stage.as_str() {
-            "nv20_15m" => "NV #20.0 (Đạt 15M SM · tới ĐHVT)",
-            "nv20_dhvt" => "NV #20 (Thắng Vòng 2 ĐHVT → NV #21)",
-            "nv21_trung_uy" | "nv20_trung_uy" => "NV #21 (Trung Úy Trắng · Doanh Trại → NV #22)",
-            _ => "NV #17–19 (Akkuman/Tambourine/Drum → NV #20)",
+        Self::stage_label_for(&self.target_stage)
+    }
+
+    pub fn stage_label_for(stage: &str) -> &'static str {
+        match stage {
+            "nv20_15m" => "Trạm 2 · Tiền ĐHVT (NV #17–19 → 15M SM)",
+            "nv20_dhvt" => "Trạm 3 · Auto ĐHVT (Thắng V2 → NV #21)",
+            "nv21_trung_uy" | "nv20_trung_uy" => "Trạm 4 · Trung Úy Trắng (Doanh Trại → NV #22)",
+            "free_farm" | "st5" => "Trạm 5 · Up Tự Do (Theo Bang / Tách Khu)",
+            _ => "Trạm 2 · NV #17–19 (→ NV #20)",
+        }
+    }
+
+    pub fn stage_short_label(stage: &str) -> &'static str {
+        match stage {
+            "nv20_15m" => "Trạm 2 · 15M",
+            "nv20_dhvt" => "Trạm 3 · ĐHVT",
+            "nv21_trung_uy" | "nv20_trung_uy" => "Trạm 4 · Tr.Úy",
+            "free_farm" | "st5" => "Trạm 5 · Up Tự Do",
+            _ => "Trạm 2 · NV#19",
         }
     }
 
@@ -316,7 +567,8 @@ impl WinDtConfig {
         tab1_profiles: &[FarmProfile],
         acc: Option<&Account>,
     ) -> FarmProfile {
-        let (goal_task, goal_pow) = self.effective_goal();
+        let eff_stage = self.effective_stage_for_account(acc);
+        let (goal_task, goal_pow) = self.effective_goal_for_account(acc);
         let (eff_auto_drop, eff_drop_speed, eff_drop_ids) = self.resolve_drop_settings(tab1_profiles);
         let eff_tours = crate::manager::windt_dhvt::normalize_dhvt_tournaments(&self.dhvt_tournament_types);
         let eff_sup = crate::manager::windt_dhvt::normalize_dhvt_support_skills(&self.dhvt_support_skills);
@@ -333,16 +585,70 @@ impl WinDtConfig {
             ),
             None => ("fighter".into(), String::new(), std::collections::HashMap::new()),
         };
+        let is_free_farm = eff_stage == "free_farm";
+        let default_map = if is_free_farm {
+            if self.stage5_map_id >= 0 { self.stage5_map_id } else { 19 }
+        } else {
+            self.farm_map_id
+        };
+        let eff_map_id = acc
+            .and_then(|a| {
+                let has_ov = if is_free_farm { a.map_id > 0 } else { a.map_id >= 0 };
+                has_ov.then_some(a.map_id)
+            })
+            .unwrap_or(default_map);
+        let (eff_zone_strategy, eff_fixed_zone, eff_farm_zone) = match acc.map(|a| a.zone_mode.as_str()) {
+            Some("fixed") => {
+                let z = acc.map(|a| a.zone_id.max(0)).unwrap_or(0);
+                ("fixed".to_string(), z, z)
+            }
+            Some("empty") => ("empty".to_string(), 0, -1),
+            _ if is_free_farm => {
+                if self.stage5_mode == "solo_split" {
+                    ("empty".to_string(), 0, -1)
+                } else if self.stage5_zone_id >= 0 {
+                    ("fixed".to_string(), self.stage5_zone_id, self.stage5_zone_id)
+                } else {
+                    ("empty".to_string(), 0, -1)
+                }
+            }
+            _ => (self.zone_strategy.clone(), self.fixed_zone_id, self.farm_zone_id),
+        };
+        let eff_hp = if is_free_farm && self.stage5_target_hp > 0 {
+            self.stage5_target_hp
+        } else if self.target_hp > 0 {
+            self.target_hp
+        } else {
+            10_000
+        };
+        let eff_ki = if is_free_farm && self.stage5_target_ki > 0 {
+            self.stage5_target_ki
+        } else if self.target_ki > 0 {
+            self.target_ki
+        } else {
+            1_000
+        };
+        let eff_sd = if is_free_farm && self.stage5_target_sd > 0 {
+            self.stage5_target_sd
+        } else if self.target_sd > 0 {
+            self.target_sd
+        } else {
+            300
+        };
         FarmProfile {
             id: "windt_profile".into(),
-            name: format!("Setup Tới Win DT ({})", self.stage_label()),
-            description: "Áp dụng cho acc đã xong NV #16 (Thách Đấu 10 người)".into(),
+            name: format!("Setup Tới Win DT ({})", Self::stage_label_for(eff_stage)),
+            description: if is_free_farm {
+                "Trạm 5 · Up Tự Do (chỉ cày SM, tắt cứng NV/ĐHVT/DT)".into()
+            } else {
+                "Áp dụng cho acc đã xong NV #16 (Thách Đấu 10 người)".into()
+            },
             farm_mode: self.farm_mode.clone(),
-            milestone_mode: "windt_nv17".into(),
+            milestone_mode: if is_free_farm { "free_farm".into() } else { "windt_nv17".into() },
             target_power: goal_pow,
-            target_task_id: goal_task,
-            do_main_quest: true,
-            dynamic_power_map: true,
+            target_task_id: if is_free_farm { 0 } else { goal_task },
+            do_main_quest: !is_free_farm,
+            dynamic_power_map: !is_free_farm,
             on_milestone_done: self.on_milestone_done.clone(),
             preferred_gender: -1,
             auto_equip_gear: self.auto_equip_gear,
@@ -351,22 +657,22 @@ impl WinDtConfig {
             auto_upgrade_pea_lv2: false,
             pea_upgrade_target_level: 0,
             auto_join_clan: false,
-            farm_map_id: self.farm_map_id,
-            farm_zone_id: self.farm_zone_id,
-            group_farm_enabled: self.group_farm_enabled,
-            group_by_clan: self.group_by_clan,
-            clan_farm_spots: self.clan_farm_spots.clone(),
+            farm_map_id: eff_map_id,
+            farm_zone_id: eff_farm_zone,
+            group_farm_enabled: if is_free_farm { true } else { self.group_farm_enabled },
+            group_by_clan: if is_free_farm { false } else { self.group_by_clan },
+            clan_farm_spots: if is_free_farm { self.stage5_clan_spots.clone() } else { self.clan_farm_spots.clone() },
             group_quest_mode: self.group_quest_mode.clone(),
             group_farm_target_power_enabled: self.group_farm_target_power_enabled,
             group_farm_target_power: self.group_farm_target_power,
             auto_satellite: self.auto_satellite,
             satellite_item_id: self.satellite_item_id,
             satellite_target_count: self.satellite_target_count,
-            default_map_td: 6,
-            default_map_nm: 10,
-            default_map_xd: 19,
-            zone_strategy: self.zone_strategy.clone(),
-            fixed_zone_id: self.fixed_zone_id,
+            default_map_td: if is_free_farm { eff_map_id } else { 6 },
+            default_map_nm: if is_free_farm { eff_map_id } else { 10 },
+            default_map_xd: if is_free_farm { eff_map_id } else { 19 },
+            zone_strategy: eff_zone_strategy,
+            fixed_zone_id: eff_fixed_zone,
             max_players_zone: self.max_players_zone.max(1),
             no_exp_switch_sec: 35,
             no_exp_restart_sec: 120,
@@ -384,9 +690,9 @@ impl WinDtConfig {
             auto_flag_type: self.auto_flag_type.clamp(0, 8),
             auto_up_potential: self.auto_up_potential,
             potential_mode: self.potential_mode.clone(),
-            target_hp: if self.target_hp > 0 { self.target_hp } else { 10_000 },
-            target_ki: if self.target_ki > 0 { self.target_ki } else { 1_000 },
-            target_sd: if self.target_sd > 0 { self.target_sd } else { 300 },
+            target_hp: eff_hp,
+            target_ki: eff_ki,
+            target_sd: eff_sd,
             keep_all_skh: true,
             min_keep_stars: 3,
             auto_store_house: self.auto_store_house,
@@ -430,173 +736,16 @@ impl WinDtConfig {
             stage2_target_hp: if self.stage2_target_hp > 0 { self.stage2_target_hp } else { 20_000 },
             stage2_target_ki: if self.stage2_target_ki > 0 { self.stage2_target_ki } else { 2_000 },
             stage2_target_sd: if self.stage2_target_sd > 0 { self.stage2_target_sd } else { 500 },
+            stage4_up25_map_id: self.stage4_up25_map_id.clamp(-1, 300),
+            stage4_up25_zone_id: self.stage4_up25_zone_id.clamp(-1, 99),
+            stage4_up25_hp: self.stage4_up25_hp.max(0),
+            stage4_up25_ki: self.stage4_up25_ki.max(0),
+            stage4_up25_sd: self.stage4_up25_sd.max(0),
+            stage4_zone27: self.stage4_zone27,
+            stage4_min_party: self.stage4_min_party.clamp(2, 10),
+            stage4_wait_party_sec: self.stage4_wait_party_sec.clamp(5, 120),
+            stage4_allow_gems: self.stage4_allow_gems,
             ..Default::default()
         }
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WinDtSummary {
-    pub total: usize,
-    pub running: usize,
-    pub connected: usize,
-    pub sleeping: usize,
-    pub in_ring: usize,
-    pub done: usize,
-    pub error: usize,
-    pub auto_fed: usize,
-    pub auto_running: bool,
-    pub auto_run_mode: String,
-    pub max_tabs: i32,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WinDtDhvtScheduleInfo {
-    pub tournament_names: String,
-    pub hours_text: String,
-    pub server_clock: String,
-    pub phase: String,
-    pub phase_label: String,
-    pub next_event_label: String,
-    pub countdown_sec: i64,
-    pub wait_mode: String,
-    pub wake_before_min: u8,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SharedDropSource {
-    pub profile_name: String,
-    pub auto_drop_items: bool,
-    pub drop_speed_ms: i32,
-    #[serde(default, deserialize_with = "null_default")]
-    pub drop_item_ids: Vec<i32>,
-}
-
-/// SSOT selector: picks the canonical Tab 1 profile supplying shared auto-drop settings.
-/// Priority: active drop with non-empty IDs -> any profile with non-empty IDs -> first profile.
-pub fn pick_shared_drop_source<'a>(profiles: &'a [FarmProfile]) -> Option<&'a FarmProfile> {
-    profiles
-        .iter()
-        .find(|p| p.auto_drop_items && !p.drop_item_ids.is_empty())
-        .or_else(|| profiles.iter().find(|p| !p.drop_item_ids.is_empty()))
-        .or_else(|| profiles.first())
-}
-
-pub fn resolve_shared_drop_source(profiles: &[FarmProfile]) -> SharedDropSource {
-    match pick_shared_drop_source(profiles) {
-        Some(src) => SharedDropSource {
-            profile_name: src.name.clone(),
-            auto_drop_items: src.auto_drop_items,
-            drop_speed_ms: src.drop_speed_ms.clamp(300, 60_000),
-            drop_item_ids: src.drop_item_ids.clone(),
-        },
-        None => SharedDropSource {
-            profile_name: String::new(),
-            auto_drop_items: false,
-            drop_speed_ms: 1000,
-            drop_item_ids: Vec::new(),
-        },
-    }
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct WinDtSnapshot {
-    pub config: WinDtConfig,
-    pub rows: Vec<AccountRow>,
-    pub summary: WinDtSummary,
-    pub shared_drop_source: SharedDropSource,
-    pub dhvt_schedule: WinDtDhvtScheduleInfo,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mk_prof(name: &str, auto_drop: bool, ids: Vec<i32>, speed: i32) -> FarmProfile {
-        FarmProfile {
-            name: name.into(),
-            auto_drop_items: auto_drop,
-            drop_item_ids: ids,
-            drop_speed_ms: speed,
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn legacy_windt_json_defaults_share_drop_true_and_inherits_tab1() {
-        let raw = r#"{"auto_drop_items":false,"drop_item_ids":[],"drop_speed_ms":1000}"#;
-        let cfg: WinDtConfig = serde_json::from_str(raw).expect("parse legacy windt_config");
-        assert!(cfg.share_drop_with_tab1, "legacy config must default share_drop_with_tab1=true");
-
-        let tab1 = vec![
-            mk_prof("empty", false, vec![], 1000),
-            mk_prof("cut", true, vec![18, 19, 20, 225], 800),
-        ];
-        let prof = cfg.to_farm_profile_with_profiles(&tab1);
-        assert!(prof.auto_drop_items);
-        assert_eq!(prof.drop_item_ids, vec![18, 19, 20, 225]);
-        assert_eq!(prof.drop_speed_ms, 800);
-
-        let src = resolve_shared_drop_source(&tab1);
-        assert_eq!(src.profile_name, "cut");
-        assert!(src.auto_drop_items);
-        assert_eq!(src.drop_item_ids, vec![18, 19, 20, 225]);
-    }
-
-    #[test]
-    fn share_drop_off_uses_windt_custom_values_and_clamps_speed() {
-        let mut cfg = WinDtConfig::default();
-        cfg.share_drop_with_tab1 = false;
-        cfg.auto_drop_items = true;
-        cfg.drop_item_ids = vec![441, 442];
-        cfg.drop_speed_ms = 100; // below min 300
-
-        let tab1 = vec![mk_prof("cut", true, vec![18, 19], 1200)];
-        let prof = cfg.to_farm_profile_with_profiles(&tab1);
-        assert!(prof.auto_drop_items);
-        assert_eq!(prof.drop_item_ids, vec![441, 442]);
-        assert_eq!(prof.drop_speed_ms, 300);
-    }
-
-    #[test]
-    fn share_drop_reflects_tab1_toggle_off_without_losing_ids() {
-        let cfg = WinDtConfig::default(); // share_drop_with_tab1 = true
-        let tab1 = vec![mk_prof("cut", false, vec![18, 225], 1500)];
-        let prof = cfg.to_farm_profile_with_profiles(&tab1);
-        assert!(!prof.auto_drop_items);
-        assert_eq!(prof.drop_item_ids, vec![18, 225]);
-        assert_eq!(prof.drop_speed_ms, 1500);
-    }
-
-    #[test]
-    fn legacy_windt_json_defaults_stage2_shared_and_disables_inline_skill_learn() {
-        let raw = r#"{"target_stage":"nv20_15m","auto_learn_skills":true,"learn_skill_plan":[{"skill_id":5,"target_level":3}]}"#;
-        let cfg: WinDtConfig = serde_json::from_str::<WinDtConfig>(raw).expect("parse legacy").normalized();
-        assert!(cfg.stage2_use_stage1, "legacy windt_config must default stage2_use_stage1=true");
-        assert_eq!(cfg.stage2_target_hp, 20_000);
-        assert_eq!(cfg.stage2_target_ki, 2_000);
-        assert_eq!(cfg.stage2_target_sd, 500);
-        let prof = cfg.to_farm_profile();
-        assert!(!prof.auto_learn_skills, "Win DT profile must keep inline auto_learn_skills disabled");
-        assert!(prof.learn_skill_plan.is_empty());
-        assert!(prof.stage2_use_stage1);
-    }
-
-    #[test]
-    fn stage2_custom_fields_propagate_into_farm_profile() {
-        let mut cfg = WinDtConfig::default();
-        cfg.stage2_use_stage1 = false;
-        cfg.stage2_farm_map_id = 19;
-        cfg.stage2_farm_zone_id = 4;
-        cfg.stage2_target_hp = 25_000;
-        cfg.stage2_target_ki = 2_500;
-        cfg.stage2_target_sd = 600;
-        let prof = cfg.normalized().to_farm_profile();
-        assert!(!prof.stage2_use_stage1);
-        assert_eq!(prof.stage2_farm_map_id, 19);
-        assert_eq!(prof.stage2_farm_zone_id, 4);
-        assert_eq!(prof.stage2_target_hp, 25_000);
-        assert_eq!(prof.stage2_target_ki, 2_500);
-        assert_eq!(prof.stage2_target_sd, 600);
     }
 }

@@ -376,7 +376,11 @@ impl ClientApp {
         let target_server_name =
             resolve_server_display_name(&ep.id, &opts.launch.server_name, &ep.host, ep.port);
 
-        let world = SharedWorld::load(&res_dir);
+        let world = if is_relay {
+            SharedWorld::empty()
+        } else {
+            SharedWorld::load(&res_dir)
+        };
         let bridge_cfg = UpSmBridgeConfig {
             account_id: opts.launch.account_id.clone(),
             username: opts.launch.username.clone(),

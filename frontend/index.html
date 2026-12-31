@@ -3,13 +3,16 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MOD X · H TEAM — Auto Up Sức Mạnh Theo Mốc</title>
+  <title>MOD X · H TEAM — Auto Up Zin · 1 Click Tạo Acc → Qua Nappa</title>
   <link rel="icon" href="/favicon.ico" />
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="css_stats.css" />
+  <link rel="stylesheet" href="css_windt_s4.css" />
+  <link rel="stylesheet" href="css_layout.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Sidebar Trái: Thương Hiệu + Điều Hướng 5 Tab -->
+    <!-- Sidebar Trái: 3 Nhóm Khoa Học (Dây Chuyền 4 Trạm · Công Cụ Phụ · Hệ Thống) -->
     <aside class="sidebar">
       <div class="brand" id="app-hdr-slot">
         <div class="brand-logo-wrap" id="hdr-glyph"></div>
@@ -20,45 +23,60 @@
       </div>
 
       <nav class="nav-list">
-        <button class="nav-item active" data-tab="accounts">
-          <span class="nav-icon">📋</span>
-          <span>Dàn Clone</span>
+        <div class="nav-group-label">Dây Chuyền Up Acc</div>
+        <button class="nav-item active" data-tab="accounts" title="Trạm 1: Reg acc User, làm NV #0–16 (Thách Đấu 10 người) — xong tự đẩy sang Trạm 2">
+          <span class="nav-step s1">1</span>
+          <span>Reg &amp; Up NV#16</span>
           <span class="nav-badge" id="badge-accounts">0</span>
         </button>
+        <button class="nav-item" data-tab="st2" title="Trạm 2: NV #17–19 &amp; cày lên 15.000.000 SM — xong tự đẩy sang Trạm 3">
+          <span class="nav-step s2">2</span>
+          <span>Tiền ĐHVT · 15M</span>
+          <span class="nav-badge" id="badge-st2">0</span>
+        </button>
+        <button class="nav-item" data-tab="st3" title="Trạm 3: Canh giờ VN tự đi ĐHVT thắng Vòng 2 &amp; báo cáo NV #20.2 — xong tự đẩy sang Trạm 4">
+          <span class="nav-step s3">3</span>
+          <span>Auto ĐHVT</span>
+          <span class="nav-badge" id="badge-st3">0</span>
+        </button>
+        <button class="nav-item" data-tab="st4" title="Trạm 4: Up 25M SM → gom khung màu Bang ra Rừng Bamboo M27 đi Doanh Trại Trung Úy Trắng → NV #22">
+          <span class="nav-step s4">4</span>
+          <span>Trung Úy · DT</span>
+          <span class="nav-badge" id="badge-st4">0</span>
+        </button>
+        <button class="nav-item" data-tab="st5" title="Trạm 5: Up Tự Do (0% NV/ĐHVT/DT) — quét Bang setup Map+Khu từng Bang hoặc tách 1 acc / 1 khu">
+          <span class="nav-step s5">5</span>
+          <span>Up Tự Do</span>
+          <span class="nav-badge" id="badge-st5">0</span>
+        </button>
+
+        <div class="nav-group-label">Công Cụ Phụ</div>
         <button class="nav-item" data-tab="clan">
-          <span class="nav-icon">🏰</span>
+          <span class="nav-dot-icon">🏰</span>
           <span>Tự Tham Gia Bang</span>
           <span class="nav-badge" id="badge-clan">0</span>
         </button>
-        <button class="nav-item" data-tab="profiles">
-          <span class="nav-icon">🎯</span>
-          <span>Profile Theo Mốc</span>
-          <span class="nav-badge" id="badge-profiles">0</span>
+        <button class="nav-item" data-tab="skill">
+          <span class="nav-dot-icon">📚</span>
+          <span>Auto Học Skill</span>
+          <span class="nav-badge" id="badge-skill">0</span>
         </button>
         <button class="nav-item" data-tab="loot">
-          <span class="nav-icon">📊</span>
-          <span>Tiến Độ Dàn Clone</span>
-          <span class="nav-badge badge-gold" id="badge-skh">0</span>
+          <span class="nav-dot-icon">📊</span>
+          <span>Thống Kê &amp; Đồ</span>
+          <span class="nav-badge" id="badge-skh">0</span>
         </button>
-        <button class="nav-item" data-tab="proxy">
-          <span class="nav-icon">🌐</span>
-          <span>Proxy Manager</span>
+
+        <div class="nav-group-label">Hệ Thống</div>
+        <button class="nav-item" data-tab="cfg-hub">
+          <span class="nav-dot-icon">⚙</span>
+          <span>Cài Đặt &amp; Profile</span>
+          <span class="nav-badge" id="badge-profiles">0</span>
+        </button>
+        <button class="nav-item" data-tab="infra">
+          <span class="nav-dot-icon">🌐</span>
+          <span>Proxy · VPS · Tele</span>
           <span class="nav-badge" id="badge-proxy">0</span>
-        </button>
-        <button class="nav-item" data-tab="settings">
-          <span class="nav-icon">🛠️</span>
-          <span>VPS · SV · Telegram</span>
-        </button>
-        <div class="nav-sep"></div>
-        <button class="nav-item nav-item-windt" data-tab="windt" title="Chỉ áp dụng cho acc đã xong NV #16 (Thách Đấu 10 người) — data tách biệt hoàn toàn">
-          <span class="nav-icon">🏆</span>
-          <span>Setup Tới Win DT</span>
-          <span class="nav-badge badge-gold" id="badge-windt">0</span>
-        </button>
-        <button class="nav-item nav-item-skill" data-tab="skill" title="Tool độc lập tự chạy Sư Phụ học kỹ năng tuần tự (mặc định tắt · 0 tốn ngọc)">
-          <span class="nav-icon">📚</span>
-          <span>Auto Học Skill</span>
-          <span class="nav-badge badge-violet" id="badge-skill">0</span>
         </button>
       </nav>
 
@@ -67,11 +85,9 @@
           <span class="dot dot-idle" id="engine-dot"></span>
           <span id="engine-label">Đang nghỉ</span>
         </div>
-        <div class="side-actions">
-          <button class="btn btn-primary btn-full" id="btn-toggle-autorun">▶ Bật Auto Xoay Vòng</button>
-          <button class="btn btn-danger-ghost btn-full" id="btn-stop-all">⏹ Dừng Toàn Bộ Tab</button>
-          <button class="btn btn-sky btn-xs btn-full" id="btn-hide-ui-tray" title="Đóng cửa sổ giao diện Edge (~330MB RAM) — toàn bộ tool &amp; dàn acc vẫn chạy ngầm 24/7 dưới khay hệ thống, bấm icon MOD X ở góc phải thanh Taskbar để mở lại bất cứ lúc nào">🪫 Thu Về Khay (Xả RAM Edge)</button>
-          <button class="btn btn-secondary btn-xs btn-full" id="btn-quit-app" title="Tắt hẳn tool khỏi khay hệ thống (đóng cửa sổ trình duyệt bình thường thì tool vẫn chạy ngầm 24/7)">⏻ Thoát Hoàn Toàn</button>
+        <div class="side-foot-row">
+          <button class="btn btn-secondary btn-xs" id="btn-hide-ui-tray" title="Đóng giao diện trình duyệt (~330MB RAM) — dàn acc vẫn chạy ngầm 24/7 dưới khay hệ thống">Thu khay</button>
+          <button class="btn btn-danger-ghost btn-xs" id="btn-quit-app" title="Tắt hẳn tool và đóng toàn bộ tab game">Thoát</button>
         </div>
         <div class="ver-note" id="hdr-foot">Win 2012R2–11 · Tray 24/7</div>
       </div>
@@ -80,63 +96,68 @@
     <!-- Vùng Nội Dung Chính -->
     <main class="main-area">
       <div class="lock-banner hidden" id="sync-lock-bar"></div>
-      <!-- Thanh KPI Tổng Quan -->
-      <header class="topbar">
-        <div class="kpi-strip">
-          <div class="kpi-card">
-            <div class="kpi-label">Tab Đang Chạy</div>
-            <div class="kpi-val" id="kpi-running">0 / 5</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Đạt Mốc (Xong)</div>
-            <div class="kpi-val text-green" id="kpi-done">0</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Tốc Độ Toàn Dàn</div>
-            <div class="kpi-val text-sky" id="kpi-rate">+0/p</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-label">Proxy · Cảnh Báo</div>
-            <div class="kpi-val" id="kpi-proxy-warn"><span class="text-sky" id="kpi-proxy">0/0</span> · <span class="text-red" id="kpi-warn">0</span></div>
-          </div>
+      <div class="update-banner hidden" id="update-notify-bar"></div>
+
+      <!-- Topbar 1 Dòng Mỏng Thích Ứng Đúng Theo Tab Đang Mở -->
+      <header class="topbar-slim">
+        <div class="topbar-left">
+          <span class="top-page-title" id="top-title">Trạm 1 · Reg &amp; Up NV#16</span>
+          <div class="top-chips" id="top-chips"></div>
         </div>
         <div class="topbar-actions">
-          <div style="display:inline-flex;align-items:center;gap:4px;background:var(--bg-elev);border:1px solid var(--border);border-radius:6px;padding:0 7px;height:31px;" title="Số luồng (số tab game tối đa chạy song song khi bấm Chạy nhiều acc hoặc Auto Xoay Vòng)">
-            <span style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;">🚀 Luồng:</span>
-            <input type="number" id="topbar-max-tabs" value="5" min="1" max="2000" style="width:52px;background:transparent;border:none;color:var(--text);font-weight:700;font-size:12.5px;text-align:center;outline:none;padding:0;" />
-          </div>
-          <select id="topbar-win-size" class="btn btn-secondary" style="padding:5px 8px;height:31px;font-size:12px;cursor:pointer;" title="Chọn kích thước cửa sổ tab game (áp dụng ngay cho tab đang mở &amp; tab mở mới)">
-            <option value="180x120">📐 180×120 (Cực nhỏ)</option>
-            <option value="220x150">📐 220×150 (Rất nhỏ)</option>
-            <option value="260x175">📐 260×175 (Siêu nhỏ)</option>
-            <option value="300x200">📐 300×200 (Nhỏ)</option>
-            <option value="380x240" selected>📐 380×240 (Vừa)</option>
-            <option value="480x300">📐 480×300 (Trung)</option>
-            <option value="640x400">📐 640×400 (Lớn)</option>
-            <option value="800x480">📐 800×480 (To HD)</option>
+          <select id="topbar-win-size" class="btn btn-secondary" title="Kích thước cửa sổ tab game">
+            <option value="180x120">180×120</option>
+            <option value="220x150">220×150</option>
+            <option value="260x175">260×175</option>
+            <option value="300x200">300×200</option>
+            <option value="380x240" selected>380×240</option>
+            <option value="480x300">480×300</option>
+            <option value="640x400">640×400</option>
+            <option value="800x480">800×480</option>
           </select>
-          <button class="btn btn-secondary" id="btn-toggle-privacy" title="Che sạch tài khoản, nhân vật, proxy, token &amp; tiêu đề cửa sổ game khi quay demo / chụp màn hình">👁 Che TK</button>
-          <button class="btn btn-secondary" id="btn-arrange-grid" title="Sắp xếp lưới tất cả cửa sổ game">⊞ Xếp Cửa Sổ</button>
-          <button class="btn btn-secondary" id="btn-toggle-logs" title="Bật/tắt bảng Log sự kiện">📜 Log</button>
+          <button class="btn btn-secondary" id="btn-arrange-grid" title="Sắp xếp lưới cửa sổ game">⊞ Xếp lưới</button>
+          <button class="btn btn-secondary" id="btn-check-update" title="Kiểm tra & cập nhật bản mới qua update.exe (giữ nguyên 100% data)">⬆ Cập nhật</button>
+          <button class="btn btn-secondary" id="btn-toggle-privacy" title="Che tài khoản, nhân vật, proxy, token">👁 Che TK</button>
+          <button class="btn btn-secondary" id="btn-toggle-logs" title="Bật/tắt nhật ký sự kiện">Log</button>
         </div>
       </header>
 
       <!-- Tab Content -->
       <section class="tab-container">
         <div class="tab-pane active" id="tab-accounts"></div>
+        <div class="tab-pane" id="tab-st2"></div>
+        <div class="tab-pane" id="tab-st3"></div>
+        <div class="tab-pane" id="tab-st4"></div>
+        <div class="tab-pane" id="tab-st5"></div>
         <div class="tab-pane" id="tab-clan"></div>
-        <div class="tab-pane" id="tab-profiles"></div>
-        <div class="tab-pane" id="tab-loot"></div>
-        <div class="tab-pane" id="tab-proxy"></div>
-        <div class="tab-pane" id="tab-settings"></div>
-        <div class="tab-pane" id="tab-windt"></div>
         <div class="tab-pane" id="tab-skill"></div>
+        <div class="tab-pane" id="tab-loot"></div>
+
+        <!-- Hub: Cài Đặt & Profile (Gom Profile Trạm 1 + Cài Đặt Trạm 2–4) -->
+        <div class="tab-pane" id="tab-cfg-hub">
+          <div class="hub-subtabs" id="cfg-hub-tabs">
+            <button type="button" class="hub-subbtn active" data-sub="windt">Cài Đặt Trạm 2–5 (15M · ĐHVT · DT · Tự Do)</button>
+            <button type="button" class="hub-subbtn" data-sub="profiles">Profile Trạm 1 (Reg &amp; NV #0–16)</button>
+          </div>
+          <div class="hub-inner-pane active" id="wdt-cfg-host"></div>
+          <div class="hub-inner-pane" id="tab-profiles"></div>
+        </div>
+
+        <!-- Hub: Hạ Tầng (Gom Proxy Manager + VPS · SV · Telegram) -->
+        <div class="tab-pane" id="tab-infra">
+          <div class="hub-subtabs" id="infra-hub-tabs">
+            <button type="button" class="hub-subbtn active" data-sub="proxy">Proxy Manager</button>
+            <button type="button" class="hub-subbtn" data-sub="settings">VPS · Server · Telegram</button>
+          </div>
+          <div class="hub-inner-pane active" id="tab-proxy"></div>
+          <div class="hub-inner-pane" id="tab-settings"></div>
+        </div>
       </section>
 
       <!-- Khay Log Sự Kiện Thu Gọn -->
       <div class="log-drawer collapsed" id="log-drawer">
         <div class="log-drawer-head">
-          <span>📜 Nhật Ký Sự Kiện (Nhiệm Vụ · Mốc SM · Chống Kẹt)</span>
+          <span>Nhật Ký Sự Kiện</span>
           <div class="log-drawer-btns">
             <button class="btn btn-xs btn-secondary" id="btn-clear-logs">Xóa Log</button>
             <button class="btn btn-xs btn-secondary" id="btn-close-logs">Thu Gọn ▾</button>
@@ -147,7 +168,7 @@
     </main>
   </div>
 
-  <!-- Context Menu Chuột Phải cho Bảng Tài Khoản -->
+  <!-- Context Menu Chuột Phải -->
   <div class="ctx-menu hidden" id="ctx-menu"></div>
 
   <!-- Modal Dùng Chung -->
@@ -173,14 +194,22 @@
   <script src="js/profile_challenge_ui.js"></script>
   <script src="js/modal_guest_user.js"></script>
   <script src="js/tab_clan.js"></script>
+  <script src="js/tab_accounts_modals.js"></script>
+  <script src="js/tab_accounts_actions.js"></script>
   <script src="js/tab_accounts.js"></script>
   <script src="js/tab_profiles.js"></script>
   <script src="js/tab_windt_cfg.js"></script>
-  <script src="js/tab_windt.js"></script>
+  <script src="js/tab_windt_modals.js"></script>
+  <script src="js/tab_windt_s4.js"></script>
+  <script src="js/tab_windt_s5_cards.js"></script>
+  <script src="js/tab_windt_s5.js"></script>
+  <script src="js/tab_windt_station.js"></script>
   <script src="js/tab_skill.js"></script>
+  <script src="js/tab_stats_live.js"></script>
   <script src="js/tab_loot.js"></script>
   <script src="js/tab_proxy.js"></script>
   <script src="js/tab_settings.js"></script>
+  <script src="js/updater.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

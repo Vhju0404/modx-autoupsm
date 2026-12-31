@@ -57,6 +57,7 @@ window.MX.WinDtCfgUI = (function () {
   }
 
   function stageLevel(st) {
+    if (st === 'free_farm' || st === 'st5') return 5;
     if (st === 'nv21_trung_uy' || st === 'nv20_trung_uy') return 4;
     if (st === 'nv20_dhvt') return 3;
     if (st === 'nv20_15m') return 2;
@@ -102,8 +103,15 @@ window.MX.WinDtCfgUI = (function () {
     }
   }
 
+  function setStep(step) {
+    if (step === 's1' || step === 's3' || step === 's4' || step === 's5' || step === 'common') {
+      activeStep = step;
+    }
+  }
+
   function render(box, snap) {
     if (!box) return;
+    if (activeStep === 's2') activeStep = 's1';
     const cfg = (snap && snap.config) || {};
     const sharedSrc = (snap && snap.shared_drop_source) || {
       profile_name: '', auto_drop_items: false, drop_speed_ms: 1000, drop_item_ids: [],
@@ -112,19 +120,17 @@ window.MX.WinDtCfgUI = (function () {
     const charmSet = new Set(cfg.charm_ids || []);
     const pMode = cfg.potential_mode || 'custom';
     const mapId = typeof cfg.farm_map_id === 'number' ? cfg.farm_map_id : 37;
-    const stage = cfg.target_stage || 'nv19_done';
+    const s4Up25MapId = typeof cfg.stage4_up25_map_id === 'number' ? cfg.stage4_up25_map_id : -1;
+    const s4Up25ZoneId = typeof cfg.stage4_up25_zone_id === 'number' ? cfg.stage4_up25_zone_id : -1;
+    const stage = cfg.target_stage === 'nv19_done' ? 'nv20_15m' : (cfg.target_stage || 'nv20_15m');
     const sLvl = stageLevel(stage);
     const powOn = Boolean(cfg.target_power_enabled);
+    const autoAdv = Boolean(cfg.auto_advance_stage);
+    const autoAdvMax = cfg.auto_advance_max_stage || 'nv21_trung_uy';
     const shareDrop = cfg.share_drop_with_tab1 !== false;
     const dispDropOn = shareDrop ? Boolean(sharedSrc.auto_drop_items) : Boolean(cfg.auto_drop_items);
     const dispDropIds = shareDrop ? (sharedSrc.drop_item_ids || []) : (cfg.drop_item_ids || []);
     const dispDropSpd = shareDrop ? (sharedSrc.drop_speed_ms || 1000) : (cfg.drop_speed_ms || 1000);
-    const s2Same = cfg.stage2_use_stage1 !== false;
-    const s2MapId = typeof cfg.stage2_farm_map_id === 'number' ? cfg.stage2_farm_map_id : 19;
-    const s2ZoneId = typeof cfg.stage2_farm_zone_id === 'number' ? cfg.stage2_farm_zone_id : -1;
-    const s2Hp = cfg.stage2_target_hp || 20000;
-    const s2Ki = cfg.stage2_target_ki || 2000;
-    const s2Sd = cfg.stage2_target_sd || 500;
     const dhvtTourSet = new Set((cfg.dhvt_tournament_types && cfg.dhvt_tournament_types.length) ? cfg.dhvt_tournament_types : [2, 3, 4]);
     const dhvtSupSet = new Set((cfg.dhvt_support_skills && cfg.dhvt_support_skills.length) ? cfg.dhvt_support_skills : [6, 8, 12, 13, 19, 20, 21, 22, 23]);
     const dhvtWait = cfg.dhvt_wait_mode || 'sleep';
@@ -134,68 +140,87 @@ window.MX.WinDtCfgUI = (function () {
     box.innerHTML = `
       <div class="card">
         <div class="card-title">
-          <span>🏆 Mục Tiêu Chạy Win DT (Cài Gọn Theo Từng Chặng Nhiệm Vụ)</span>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-wdt-save-cfg">💾 Lưu &amp; Đồng Bộ Live Win DT</button>
+          <span>Cài Đặt Dây Chuyền Trạm 2 → 3 → 4 (Sau NV #16 → Mở Nappa NV #22)</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-wdt-save-cfg">💾 Lưu &amp; Đồng Bộ</button>
         </div>
         <div class="form-grid">
           <div class="field" style="grid-column:span 2;">
-            <label>🎯 Chạy tới Chặng nào thì dừng?</label>
+            <label>Mục tiêu mặc định khi acc mới vào dây chuyền</label>
             <select id="wdt-stage">
-              <option value="nv19_done" ${stage === 'nv19_done' ? 'selected' : ''}>Chặng 1 — Xong NV #17–19 (Akkuman · Tambourine · Drum → lên NV #20)</option>
-              <option value="nv20_15m" ${stage === 'nv20_15m' ? 'selected' : ''}>Chặng 2 — Qua NV #20.0 (Đạt 15.000.000 SM → mở khóa ĐHVT)</option>
-              <option value="nv20_dhvt" ${stage === 'nv20_dhvt' ? 'selected' : ''}>Chặng 3 — Xong NV #20 (Thắng Vòng 2 ĐHVT → lên NV #21)</option>
-              <option value="nv21_trung_uy" ${(stage === 'nv21_trung_uy' || stage === 'nv20_trung_uy') ? 'selected' : ''}>Chặng 4 — Xong NV #21 (Trung Úy Trắng · Doanh Trại · khung chờ)</option>
+              <option value="nv20_15m" ${(stage === 'nv20_15m' || stage === 'nv19_done') ? 'selected' : ''}>Trạm 2 — Xong NV #17–19 &amp; đạt 15.000.000 SM (tới cửa ĐHVT)</option>
+              <option value="nv20_dhvt" ${stage === 'nv20_dhvt' ? 'selected' : ''}>Trạm 3 — Xong ĐHVT Vòng 2 &amp; báo cáo NV #20.2 (lên NV #21)</option>
+              <option value="nv21_trung_uy" ${(stage === 'nv21_trung_uy' || stage === 'nv20_trung_uy') ? 'selected' : ''}>Trạm 4 — Up 25M SM &amp; diệt Trung Úy Trắng Doanh Trại (lên NV #22)</option>
+              <option value="free_farm" ${(stage === 'free_farm' || stage === 'st5') ? 'selected' : ''}>Trạm 5 — Up Tự Do (Theo Bang / Tách 1 acc 1 khu · 0% NV/ĐHVT/DT)</option>
             </select>
           </div>
           <div class="field">
-            <label>Khi hoàn thành mục tiêu</label>
+            <label>Khi xong mục tiêu</label>
             <select id="wdt-miledone">
-              <option value="stop_rotate" ${(!cfg.on_milestone_done || cfg.on_milestone_done === 'stop_rotate') ? 'selected' : ''}>✓ Đánh dấu Xong → Đóng tab &amp; xoay acc kế</option>
-              <option value="stand_home" ${cfg.on_milestone_done === 'stand_home' ? 'selected' : ''}>🏠 Về nhà đứng chờ</option>
-              <option value="keep_farming" ${cfg.on_milestone_done === 'keep_farming' ? 'selected' : ''}>⚔ Giữ nguyên cày tiếp</option>
+              <option value="stop_rotate" ${(!cfg.on_milestone_done || cfg.on_milestone_done === 'stop_rotate') ? 'selected' : ''}>Đánh dấu Xong → Đóng tab &amp; xoay acc kế</option>
+              <option value="stand_home" ${cfg.on_milestone_done === 'stand_home' ? 'selected' : ''}>Về nhà đứng chờ</option>
+              <option value="keep_farming" ${cfg.on_milestone_done === 'keep_farming' ? 'selected' : ''}>Giữ nguyên cày tiếp</option>
             </select>
           </div>
           <div class="field">
-            <label>🚀 Số luồng Win DT (1–500)</label>
+            <label>Số luồng tối đa Trạm 2–4 (1–500)</label>
             <input type="number" id="wdt-cfg-maxtabs" value="${cfg.max_tabs || 10}" min="1" max="500" />
           </div>
         </div>
-        <div style="margin-top:8px;padding:8px 12px;border-radius:8px;border:1px solid rgba(245,158,11,0.26);background:rgba(245,158,11,0.05);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="margin-top:8px;padding:8px 12px;border-radius:8px;border:1px solid rgba(56,189,248,0.3);background:rgba(14,165,233,0.06);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:center;">
+            <label class="check-row" style="margin:0;">
+              <input type="checkbox" id="wdt-cfg-auto-advance" ${autoAdv ? 'checked' : ''} />
+              <b>Tự đẩy sang trạm kế tiếp khi xong</b>
+            </label>
+            <label class="check-row" style="margin:0;">
+              <input type="checkbox" id="wdt-autostart-fed" ${cfg.auto_start_fed ? 'checked' : ''} />
+              Tự chạy khi Trạm 1 đẩy acc sang
+            </label>
+          </div>
+          <div id="wdt-cfg-adv-wrap" style="display:flex;align-items:center;gap:6px;${autoAdv ? '' : 'opacity:0.5;'}">
+            <span class="small-sub">Tự đẩy tới:</span>
+            <select id="wdt-cfg-auto-advance-max" ${autoAdv ? '' : 'disabled'} style="min-width:170px;">
+              <option value="nv20_dhvt" ${autoAdvMax === 'nv20_dhvt' ? 'selected' : ''}>Trạm 3 · Auto ĐHVT</option>
+              <option value="nv21_trung_uy" ${(autoAdvMax === 'nv21_trung_uy' || autoAdvMax === 'nv20_trung_uy') ? 'selected' : ''}>Trạm 4 · Trung Úy Trắng (Xuyên suốt)</option>
+              <option value="free_farm" ${autoAdvMax === 'free_farm' ? 'selected' : ''}>Trạm 5 · Up Tự Do (Xong Tr.Úy tự sang cày SM)</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:8px;padding:8px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(15,23,42,0.35);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
           <label class="check-row" style="margin:0;">
             <input type="checkbox" id="wdt-tpow-en" ${powOn ? 'checked' : ''} />
-            ⚡ <b>Bật mốc Up Sức Mạnh thêm</b> <span class="small-sub">(mặc định tắt)</span>
+            <b>Cài thêm mốc SM phụ</b> <span class="small-sub">(mặc định tắt)</span>
           </label>
           <div id="wdt-tpow-wrap" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;${powOn ? '' : 'opacity:0.45;'}">
-            <input type="number" id="wdt-tpow" value="${cfg.target_power || 0}" min="0" step="500000" style="width:155px;" ${powOn ? '' : 'disabled'} placeholder="Vd: 20000000" />
+            <input type="number" id="wdt-tpow" value="${cfg.target_power || 0}" min="0" step="500000" style="width:145px;" ${powOn ? '' : 'disabled'} placeholder="Vd: 20000000" />
             <button type="button" class="btn btn-xs btn-secondary wdt-pow-preset" data-v="15000000" ${powOn ? '' : 'disabled'}>15M</button>
             <button type="button" class="btn btn-xs btn-secondary wdt-pow-preset" data-v="20000000" ${powOn ? '' : 'disabled'}>20M</button>
             <button type="button" class="btn btn-xs btn-secondary wdt-pow-preset" data-v="50000000" ${powOn ? '' : 'disabled'}>50M</button>
-            <button type="button" class="btn btn-xs btn-secondary wdt-pow-preset" data-v="100000000" ${powOn ? '' : 'disabled'}>100M</button>
           </div>
         </div>
       </div>
 
       <div class="wdt-stepper" id="wdt-stepper">
         <button type="button" class="wdt-step-pill ${activeStep === 's1' ? 'active' : ''}" data-step="s1">
-          <span class="step-dot on" data-req="1"></span>1️⃣ Chặng 1 · NV #17–19
-        </button>
-        <button type="button" class="wdt-step-pill ${activeStep === 's2' ? 'active' : ''}" data-step="s2">
-          <span class="step-dot ${sLvl >= 2 ? 'on' : ''}" data-req="2"></span>2️⃣ Chặng 2 · Lên 15M SM
+          <span class="step-dot on" data-req="1"></span>Trạm 2 · Tiền ĐHVT (15M)
         </button>
         <button type="button" class="wdt-step-pill ${activeStep === 's3' ? 'active' : ''}" data-step="s3">
-          <span class="step-dot ${sLvl >= 3 ? 'on' : ''}" data-req="3"></span>3️⃣ Chặng 3 · Auto ĐHVT
+          <span class="step-dot ${sLvl >= 3 ? 'on' : ''}" data-req="3"></span>Trạm 3 · Auto ĐHVT
         </button>
         <button type="button" class="wdt-step-pill ${activeStep === 's4' ? 'active' : ''}" data-step="s4">
-          <span class="step-dot ${sLvl >= 4 ? 'on' : ''}" data-req="4"></span>4️⃣ Chặng 4 · Trung Úy Trắng
+          <span class="step-dot ${sLvl >= 4 ? 'on' : ''}" data-req="4"></span>Trạm 4 · Trung Úy DT
+        </button>
+        <button type="button" class="wdt-step-pill ${activeStep === 's5' ? 'active' : ''}" data-step="s5">
+          <span class="step-dot ${sLvl >= 5 ? 'on' : ''}" data-req="5"></span>Trạm 5 · Up Tự Do
         </button>
         <button type="button" class="wdt-step-pill wdt-step-common ${activeStep === 'common' ? 'active' : ''}" data-step="common">
-          🔧 Chung · TĐLT · Bùa · Đồ · Skill
+          Chung · TĐLT · Bùa · Đồ · Skill
         </button>
       </div>
 
       <div id="wdt-pane-s1" class="wdt-step-pane" style="display:${activeStep === 's1' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
         <div class="card">
-          <div class="card-title">💪 Chặng 1 — Chỉ Số Gốc Trước Khi Đánh Akkuman · Tambourine · Drum (Mặc định: HP 10K · KI 1K · SĐ 300)</div>
+          <div class="card-title">Trạm 2 — Chỉ Số Gốc (NV #17–19 → 15M SM · dùng chung khi Trạm 4 up nốt 25M)</div>
           <div class="form-grid">
             <div class="field" style="grid-column:span 2;">
               <label class="check-row"><input type="checkbox" id="wdt-uppot" ${cfg.auto_up_potential !== false ? 'checked' : ''} /> <b>Bật Tự Động Cộng Tiềm Năng (x100 · x10 · x1)</b></label>
@@ -256,47 +281,6 @@ window.MX.WinDtCfgUI = (function () {
         </div>
       </div>
 
-      <div id="wdt-pane-s2" class="wdt-step-pane" style="display:${activeStep === 's2' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
-        <div class="card">
-          <div class="card-title">
-            <span>⚡ Chặng 2 — Qua NV #20.0 (Cày từ 6M lên 15.000.000 SM mở khóa ĐHVT)</span>
-            <span class="small-sub" id="wdt-s2-active-note">${sLvl >= 2 ? '✅ Đang nằm trong phạm vi chạy' : 'ℹ️ Chọn Mốc từ Chặng 2 trở lên ở trên để kích hoạt'}</span>
-          </div>
-          <label class="check-row" style="margin:0 0 10px 0;padding:8px 10px;border-radius:8px;border:1px solid rgba(56,189,248,0.3);background:rgba(56,189,248,0.06);">
-            <input type="checkbox" id="wdt-s2-same" ${s2Same ? 'checked' : ''} />
-            🔗 <b>Dùng chung bãi up &amp; mốc chỉ số với Chặng 1</b> <span class="small-sub">(mặc định bật — bỏ tích nếu muốn sang NV #20 tự đổi bãi mạnh hơn &amp; nâng mốc HP/KI/SĐ riêng)</span>
-          </label>
-          <div id="wdt-s2-custom-wrap" style="${s2Same ? 'opacity:0.48;' : ''}">
-            <div class="form-grid">
-              <div class="field" style="grid-column:span 2;">
-                <label>📍 Map Up riêng Chặng 2 (NV #20.0 · 6M → 15M SM)</label>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <input type="text" id="wdt-s2-map-search" placeholder="🔎 Tìm tên / ID map..." style="width:165px;" ${s2Same ? 'disabled' : ''} />
-                  <select id="wdt-s2-map-sel" style="flex:1;min-width:220px;" ${s2Same ? 'disabled' : ''}>${mapOpts(s2MapId)}</select>
-                  <input type="number" id="wdt-s2-map-id" value="${s2MapId}" min="-1" max="300" style="width:74px;" ${s2Same ? 'disabled' : ''} />
-                </div>
-              </div>
-              <div class="field">
-                <label>🚪 Khu Up riêng Chặng 2 (-1 = tự chọn)</label>
-                <input type="number" id="wdt-s2-zone" value="${s2ZoneId}" min="-1" max="99" ${s2Same ? 'disabled' : ''} />
-              </div>
-              <div class="field">
-                <label>Mốc HP Gốc (Chặng 2)</label>
-                <input type="number" id="wdt-s2-hp" value="${s2Hp}" min="0" ${s2Same ? 'disabled' : ''} />
-              </div>
-              <div class="field">
-                <label>Mốc KI Gốc (Chặng 2)</label>
-                <input type="number" id="wdt-s2-ki" value="${s2Ki}" min="0" ${s2Same ? 'disabled' : ''} />
-              </div>
-              <div class="field">
-                <label>Giới hạn SĐ Gốc (Chặng 2)</label>
-                <input type="number" id="wdt-s2-sd" value="${s2Sd}" min="0" ${s2Same ? 'disabled' : ''} />
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
       <div id="wdt-pane-s3" class="wdt-step-pane" style="display:${activeStep === 's3' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
         <div class="card" id="wdt-dhvt-card" style="${sLvl >= 3 ? 'border-color:rgba(56,189,248,0.45);' : ''}">
           <div class="card-title">
@@ -337,12 +321,109 @@ window.MX.WinDtCfgUI = (function () {
       </div>
 
       <div id="wdt-pane-s4" class="wdt-step-pane" style="display:${activeStep === 's4' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
-        <div class="card" style="border-style:dashed;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.04);padding:28px 20px;text-align:center;">
-          <div style="font-size:28px;margin-bottom:8px;">🚧</div>
-          <div style="font-size:14.5px;font-weight:700;color:#fde68a;margin-bottom:6px;">Chặng 4 — Tiêu Diệt Trung Úy Trắng · Doanh Trại Độc Nhãn (NV #21 → NV #22)</div>
-          <div class="small-sub" style="max-width:620px;margin:0 auto;line-height:1.55;">
-            Khung chờ tích hợp — đang đợi bản tool <b>Win Doanh Trại</b> hoàn thiện ổn định sẽ bốc thẳng logic qua chặng này.<br/>
-            Hiện tại acc đã thắng vòng 2 ĐHVT (lên <b>NV #21</b>) sẽ tự dừng an toàn, không chạy sai hay kẹt map.
+        <div class="card" style="border-color:rgba(245,158,11,0.42);">
+          <div class="card-title">
+            <span>⚡ Pha 1 · Up Đủ 25.000.000 SM (NV #21.0 — Acc xong ĐHVT nhưng chưa đủ 25M)</span>
+            <span class="small-sub text-gold">Đủ 25M SM tự dừng up → sang Pha 2 hội quân M27</span>
+          </div>
+          <div class="small-sub" style="margin-bottom:8px;line-height:1.45;">
+            Chọn bãi up riêng cho acc <b>15M → 25M SM</b> (vd: <i>Thành phố Vegeta [19]</i>, <i>Bờ vực đen [38]</i>, <i>Thung lũng đen [37]</i>). Để <code>-1</code> sẽ dùng chung bãi Trạm 2.
+          </div>
+          <div class="form-grid">
+            <div class="field" style="grid-column:span 2;">
+              <label>📍 Map Up 25M SM (-1 = dùng chung bãi Trạm 2)</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input type="text" id="wdt-s4-up25-search" placeholder="🔎 Tìm tên / ID map..." style="width:165px;" />
+                <select id="wdt-s4-up25-sel" style="flex:1;min-width:220px;">${mapOpts(s4Up25MapId)}</select>
+                <input type="number" id="wdt-s4-up25-map" value="${s4Up25MapId}" min="-1" max="300" style="width:74px;" />
+              </div>
+            </div>
+            <div class="field">
+              <label>🚪 Khu Up 25M (-1 = tự tìm khu trống)</label>
+              <input type="number" id="wdt-s4-up25-zone" value="${s4Up25ZoneId}" min="-1" max="99" />
+            </div>
+            <div class="field">
+              <label>Mốc HP Gốc Up 25M (0 = giữ theo Trạm 2)</label>
+              <input type="number" id="wdt-s4-up25-hp" value="${cfg.stage4_up25_hp || 0}" min="0" step="1000" />
+            </div>
+            <div class="field">
+              <label>Mốc KI Gốc Up 25M (0 = giữ theo Trạm 2)</label>
+              <input type="number" id="wdt-s4-up25-ki" value="${cfg.stage4_up25_ki || 0}" min="0" step="500" />
+            </div>
+            <div class="field">
+              <label>Giới hạn SĐ Gốc Up 25M (0 = giữ theo Trạm 2)</label>
+              <input type="number" id="wdt-s4-up25-sd" value="${cfg.stage4_up25_sd || 0}" min="0" step="50" />
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="wdt-s4-card" style="${sLvl >= 4 ? 'border-color:rgba(52,211,153,0.5);' : ''}">
+          <div class="card-title">
+            <span>🏰 Pha 2 · Hội Quân Rừng Bamboo M27 &amp; Doanh Trại (NV #21.1 → #22)</span>
+            <span class="small-sub" id="wdt-s4-active-note">${sLvl >= 4 ? '✅ Đang kích hoạt cho acc ≥25M SM (NV #21.1)' : 'ℹ️ Acc đạt 25M SM sẽ tự tụ họp theo Bang tại đây'}</span>
+          </div>
+          <div class="small-sub" style="margin-bottom:10px;line-height:1.5;padding:8px 10px;border-radius:8px;background:rgba(16,185,129,0.08);border:1px solid rgba(52,211,153,0.3);">
+            <b>⚔️ Luồng tự động Pha 2 (0 ngọc):</b><br/>
+            1) Gom acc cùng Bang đã đủ 25M SM (<b>NV #21.1</b>) ra <b>Rừng Bamboo M27</b> cùng 1 khu cạnh Lính Canh (NPC 25) → 1 acc mở trại miễn phí, cả Bang bấm <b>Tham gia</b>.<br/>
+            2) Dọn sạch <b>M53 → M58</b> → sang <b>M59</b> bỏ qua quái thường, tập trung diệt <b>2 Bulon</b> rồi hội đồng <b>Trung Úy Trắng</b>.<br/>
+            3) Trung Úy Trắng chết (<b>NV #21.2</b>) → thoát trại ngay (không đi M60) về báo cáo hoàn thành <b>NV #22</b>!
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>🚪 Khu hội quân Rừng Bamboo M27 (-1 = tự gom khu theo Bang)</label>
+              <input type="number" id="wdt-s4-zone27" value="${typeof cfg.stage4_zone27 === 'number' ? cfg.stage4_zone27 : -1}" min="-1" max="99" />
+            </div>
+            <div class="field">
+              <label>🤝 Số acc cùng Bang đứng cạnh Lính Canh trước khi mở (2–10)</label>
+              <input type="number" id="wdt-s4-minparty" value="${cfg.stage4_min_party || 2}" min="2" max="10" />
+            </div>
+            <div class="field">
+              <label>⏱ Chờ đồng đội cùng Bang gom đủ ở M27 tối đa (giây · 5–120)</label>
+              <input type="number" id="wdt-s4-waitsec" value="${cfg.stage4_wait_party_sec || 25}" min="5" max="120" />
+            </div>
+            <div class="field" style="display:flex;align-items:flex-end;">
+              <label class="check-row" style="margin:0;">
+                <input type="checkbox" id="wdt-s4-gems" ${cfg.stage4_allow_gems ? 'checked' : ''} />
+                💎 Cho phép mở lượt tốn ngọc xanh (mặc định TẮT — 0 ngọc)
+              </label>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="wdt-pane-s5" class="wdt-step-pane" style="display:${activeStep === 's5' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
+        <div class="card">
+          <div class="card-title">
+            <span>⚡ Trạm 5 · Up Tự Do — Bãi Mặc Định · Tách Khu · Chỉ Số Gốc Riêng</span>
+            <span class="small-sub">Tắt cứng NV / ĐHVT / Doanh Trại · dùng chung TĐLT · Bùa · Cờ · Đồ · Skill</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Chế độ chia khu Trạm 5</label>
+              <select id="wdt-s5-mode">
+                <option value="clan" ${cfg.stage5_mode !== 'solo_split' ? 'selected' : ''}>🏰 Up Theo Bang (chỉnh Map + Khu riêng từng Bang)</option>
+                <option value="solo_split" ${cfg.stage5_mode === 'solo_split' ? 'selected' : ''}>👤 Tách Lẻ 1 Acc / 1 Khu (tự chia khu không trùng)</option>
+              </select>
+            </div>
+            <div class="field"><label>⚡ Mốc SM dừng (0 = treo 24/7 vô hạn)</label><input type="number" id="wdt-s5-tpow" value="${cfg.stage5_target_power || 0}" min="0" step="1000000" /></div>
+            <div class="field" style="grid-column:span 2;">
+              <label>📍 Map mặc định Trạm 5</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <input type="text" id="wdt-s5-msearch" placeholder="🔎 Tìm tên / ID map..." style="width:155px;" />
+                <select id="wdt-s5-msel" style="flex:1;min-width:210px;">${mapOpts(typeof cfg.stage5_map_id === 'number' ? cfg.stage5_map_id : 19)}</select>
+                <input type="number" id="wdt-s5-mid" value="${typeof cfg.stage5_map_id === 'number' ? cfg.stage5_map_id : 19}" min="0" max="300" style="width:74px;" />
+              </div>
+            </div>
+            <div class="field"><label>🚪 Khu mặc định chế độ Bang (-1 = tự gom trống)</label><input type="number" id="wdt-s5-zid" value="${typeof cfg.stage5_zone_id === 'number' ? cfg.stage5_zone_id : -1}" min="-1" max="99" /></div>
+            <div class="field"><label>🔀 Dải khu Tách Lẻ (Từ K → Đến K)</label>
+              <div style="display:flex;gap:6px;">
+                <input type="number" id="wdt-s5-smin" value="${typeof cfg.stage5_solo_min_zone === 'number' ? cfg.stage5_solo_min_zone : 0}" min="0" max="99" style="width:50%;" />
+                <input type="number" id="wdt-s5-smax" value="${typeof cfg.stage5_solo_max_zone === 'number' ? cfg.stage5_solo_max_zone : 25}" min="0" max="99" style="width:50%;" />
+              </div>
+            </div>
+            <div class="field"><label>Mốc HP Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-hp" value="${cfg.stage5_target_hp || 0}" min="0" /></div>
+            <div class="field"><label>Mốc KI Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-ki" value="${cfg.stage5_target_ki || 0}" min="0" /></div>
+            <div class="field"><label>Giới hạn SĐ Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-sd" value="${cfg.stage5_target_sd || 0}" min="0" /></div>
           </div>
         </div>
       </div>
@@ -443,10 +524,10 @@ window.MX.WinDtCfgUI = (function () {
       </div>
     `;
 
-    bindEvents(cfg, sharedSrc);
+    bindEvents(box, cfg, sharedSrc);
   }
 
-  function bindEvents(cfg, sharedSrc) {
+  function bindEvents(box, cfg, sharedSrc) {
     const stepper = document.getElementById('wdt-stepper');
     if (stepper) {
       stepper.addEventListener('click', (e) => {
@@ -454,7 +535,7 @@ window.MX.WinDtCfgUI = (function () {
         if (!pill) return;
         activeStep = pill.dataset.step;
         stepper.querySelectorAll('.wdt-step-pill').forEach((p) => p.classList.toggle('active', p === pill));
-        ['s1', 's2', 's3', 's4', 'common'].forEach((k) => {
+        ['s1', 's3', 's4', 's5', 'common'].forEach((k) => {
           const pane = document.getElementById(`wdt-pane-${k}`);
           if (pane) pane.style.display = k === activeStep ? 'flex' : 'none';
         });
@@ -473,17 +554,8 @@ window.MX.WinDtCfgUI = (function () {
     });
 
     bindMapPicker('wdt-farmmap-search', 'wdt-farmmap-sel', 'wdt-farmmap-id');
-    bindMapPicker('wdt-s2-map-search', 'wdt-s2-map-sel', 'wdt-s2-map-id');
-
-    const s2SameEl = document.getElementById('wdt-s2-same');
-    const s2Wrap = document.getElementById('wdt-s2-custom-wrap');
-    if (s2SameEl && s2Wrap) {
-      s2SameEl.onchange = () => {
-        const same = s2SameEl.checked;
-        s2Wrap.style.opacity = same ? '0.48' : '1';
-        s2Wrap.querySelectorAll('input, select').forEach((el) => { el.disabled = same; });
-      };
-    }
+    bindMapPicker('wdt-s4-up25-search', 'wdt-s4-up25-sel', 'wdt-s4-up25-map');
+    bindMapPicker('wdt-s5-msearch', 'wdt-s5-msel', 'wdt-s5-mid');
 
     const stageEl = document.getElementById('wdt-stage');
     if (stageEl) {
@@ -492,12 +564,25 @@ window.MX.WinDtCfgUI = (function () {
         document.querySelectorAll('#wdt-stepper .step-dot[data-req]').forEach((d) => {
           d.classList.toggle('on', lvl >= parseInt(d.dataset.req, 10));
         });
-        const s2Note = document.getElementById('wdt-s2-active-note');
-        if (s2Note) s2Note.textContent = lvl >= 2 ? '✅ Đang nằm trong phạm vi chạy' : 'ℹ️ Chọn Mốc từ Chặng 2 trở lên ở trên để kích hoạt';
         const dhvtCard = document.getElementById('wdt-dhvt-card');
         const dhvtNote = document.getElementById('wdt-dhvt-active-note');
         if (dhvtCard) dhvtCard.style.borderColor = lvl >= 3 ? 'rgba(56,189,248,0.45)' : '';
-        if (dhvtNote) dhvtNote.textContent = lvl >= 3 ? '✅ Đang kích hoạt khi acc đạt 15M SM (NV #20.1)' : 'ℹ️ Chọn Mốc Chặng 3 hoặc 4 ở trên để bật tự đi ĐHVT';
+        if (dhvtNote) dhvtNote.textContent = lvl >= 3 ? '✅ Đang kích hoạt khi acc đạt 15M SM (NV #20.1)' : 'ℹ️ Hoặc bấm chạy thẳng từ Trạm 3 · Auto ĐHVT';
+        const s4Card = document.getElementById('wdt-s4-card');
+        const s4Note = document.getElementById('wdt-s4-active-note');
+        if (s4Card) s4Card.style.borderColor = lvl >= 4 ? 'rgba(52,211,153,0.5)' : '';
+        if (s4Note) s4Note.textContent = lvl >= 4 ? '✅ Đang kích hoạt cho acc đã xong ĐHVT (NV #21)' : 'ℹ️ Hoặc bấm Đi DT thẳng từ Trạm 4 · Trung Úy DT';
+      };
+    }
+
+    const advEnEl = document.getElementById('wdt-cfg-auto-advance');
+    const advSelEl = document.getElementById('wdt-cfg-auto-advance-max');
+    const advWrap = document.getElementById('wdt-cfg-adv-wrap');
+    if (advEnEl && advSelEl && advWrap) {
+      advEnEl.onchange = () => {
+        const on = advEnEl.checked;
+        advWrap.style.opacity = on ? '1' : '0.5';
+        advSelEl.disabled = !on;
       };
     }
 
@@ -562,17 +647,19 @@ window.MX.WinDtCfgUI = (function () {
       const iVal = (id, def) => { const n = parseInt(document.getElementById(id)?.value, 10); return Number.isNaN(n) ? def : n; };
       const chk = (id) => Boolean(document.getElementById(id)?.checked);
       const val = (id, def = '') => document.getElementById(id)?.value || def;
-      const charmIds = Array.from(document.querySelectorAll('#wdt-view-config .wdt-charm:checked')).map((el) => parseInt(el.value, 10));
-      const dhvtTours = Array.from(document.querySelectorAll('#wdt-view-config .wdt-dhvt-tour:checked')).map((el) => parseInt(el.value, 10));
-      const dhvtSup = Array.from(document.querySelectorAll('#wdt-view-config .wdt-dhvt-sup:checked')).map((el) => parseInt(el.value, 10));
+      const charmIds = Array.from(box.querySelectorAll('.wdt-charm:checked')).map((el) => parseInt(el.value, 10));
+      const dhvtTours = Array.from(box.querySelectorAll('.wdt-dhvt-tour:checked')).map((el) => parseInt(el.value, 10));
+      const dhvtSup = Array.from(box.querySelectorAll('.wdt-dhvt-sup:checked')).map((el) => parseInt(el.value, 10));
       const skillIds = window.MX.SkillCatalog.readSelectedIds(document.getElementById('wdt-skill-combo-box'));
       const shareDropOn = chk('wdt-sharedrop');
       const effCustomSpd = Math.max(300, Math.min(60000, parseInt(shareDropOn ? customDrop.spd : val('wdt-dropspd', '1000'), 10) || 1000));
       const payload = {
         ...cfg,
         auto_start_fed: chk('wdt-autostart-fed'),
+        auto_advance_stage: chk('wdt-cfg-auto-advance'),
+        auto_advance_max_stage: val('wdt-cfg-auto-advance-max', 'nv21_trung_uy'),
         max_tabs: Math.max(1, Math.min(500, iVal('wdt-cfg-maxtabs', cfg.max_tabs || 10))),
-        target_stage: val('wdt-stage', 'nv19_done'),
+        target_stage: val('wdt-stage', 'nv20_15m'),
         target_power_enabled: chk('wdt-tpow-en'),
         farm_mode: val('wdt-farmmode', 'sp_tdlt'),
         target_power: Math.max(0, iVal('wdt-tpow', 0)),
@@ -588,12 +675,7 @@ window.MX.WinDtCfgUI = (function () {
         target_hp: Math.max(0, iVal('wdt-thp', 10000)), target_ki: Math.max(0, iVal('wdt-tki', 1000)), target_sd: Math.max(0, iVal('wdt-tsd', 300)),
         auto_learn_skills: false,
         learn_skill_plan: [],
-        stage2_use_stage1: chk('wdt-s2-same'),
-        stage2_farm_map_id: iVal('wdt-s2-map-id', 19),
-        stage2_farm_zone_id: iVal('wdt-s2-zone', -1),
-        stage2_target_hp: Math.max(0, iVal('wdt-s2-hp', 20000)),
-        stage2_target_ki: Math.max(0, iVal('wdt-s2-ki', 2000)),
-        stage2_target_sd: Math.max(0, iVal('wdt-s2-sd', 500)),
+        stage2_use_stage1: true,
         auto_buy_tdlt: chk('wdt-buytdlt'), tdlt_item_id: iVal('wdt-tdltid', 521),
         tdlt_min_minutes: Math.max(0, iVal('wdt-tdltmin', 60)), min_gem_keep: Math.max(0, iVal('wdt-mingem', 0)),
         auto_bean_hp: Math.max(0, iVal('wdt-beanhp', 30)), auto_bean_mp: Math.max(0, iVal('wdt-beanmp', 20)),
@@ -611,6 +693,24 @@ window.MX.WinDtCfgUI = (function () {
         dhvt_wait_mode: val('wdt-dhvt-wait', 'sleep'),
         dhvt_wake_before_min: Math.max(0, Math.min(15, iVal('wdt-dhvt-wake', 2))),
         dhvt_support_skills: dhvtSup,
+        stage4_up25_map_id: iVal('wdt-s4-up25-map', -1),
+        stage4_up25_zone_id: iVal('wdt-s4-up25-zone', -1),
+        stage4_up25_hp: Math.max(0, iVal('wdt-s4-up25-hp', 0)),
+        stage4_up25_ki: Math.max(0, iVal('wdt-s4-up25-ki', 0)),
+        stage4_up25_sd: Math.max(0, iVal('wdt-s4-up25-sd', 0)),
+        stage4_zone27: iVal('wdt-s4-zone27', -1),
+        stage4_min_party: Math.max(2, Math.min(10, iVal('wdt-s4-minparty', 2))),
+        stage4_wait_party_sec: Math.max(5, Math.min(120, iVal('wdt-s4-waitsec', 25))),
+        stage4_allow_gems: chk('wdt-s4-gems'),
+        stage5_mode: val('wdt-s5-mode', cfg.stage5_mode || 'clan'),
+        stage5_map_id: Math.max(0, Math.min(300, iVal('wdt-s5-mid', cfg.stage5_map_id ?? 19))),
+        stage5_zone_id: Math.max(-1, Math.min(99, iVal('wdt-s5-zid', cfg.stage5_zone_id ?? -1))),
+        stage5_solo_min_zone: Math.max(0, Math.min(99, iVal('wdt-s5-smin', cfg.stage5_solo_min_zone ?? 0))),
+        stage5_solo_max_zone: Math.max(0, Math.min(99, iVal('wdt-s5-smax', cfg.stage5_solo_max_zone ?? 25))),
+        stage5_target_power: Math.max(0, iVal('wdt-s5-tpow', cfg.stage5_target_power || 0)),
+        stage5_target_hp: Math.max(0, iVal('wdt-s5-hp', cfg.stage5_target_hp || 0)),
+        stage5_target_ki: Math.max(0, iVal('wdt-s5-ki', cfg.stage5_target_ki || 0)),
+        stage5_target_sd: Math.max(0, iVal('wdt-s5-sd', cfg.stage5_target_sd || 0)),
       };
       try {
         await window.MX.api.SaveWinDtConfig(payload);
@@ -620,5 +720,5 @@ window.MX.WinDtCfgUI = (function () {
     };
   }
 
-  return { render };
+  return { render, setStep };
 })();

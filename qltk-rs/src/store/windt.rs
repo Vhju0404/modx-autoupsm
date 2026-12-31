@@ -6,6 +6,43 @@ use std::collections::HashSet;
 use crate::model::{now_unix_ms, Account, WinDtConfig};
 use super::{read_json, write_json_atomic, Store};
 
+/// SSOT reconciler:
+/// 1) When `cfg.auto_advance_stage` is ON, automatically promotes completed accounts (`done = true`
+///    or already meeting their current stage goal) to the next unfinished stage up to `auto_advance_max_stage`.
+/// 2) Re-opens accounts marked `done = true` from a lower milestone when recorded progress is below goal.
+/// Returns `(reopened_count, promoted_count)`.
+pub fn reconcile_windt_accounts_with_config(accs: &mut [Account], cfg: &WinDtConfig) -> (usize, usize) {
+    let mut reopened = 0usize;
+    let mut promoted = 0usize;
+    for a in accs.iter_mut() {
+        if cfg.auto_advance_stage && cfg.try_advance_account_stage(a, true).is_some() {
+            promoted += 1;
+            continue;
+        }
+        if a.done
+            && (a.reached_task > 0 || a.reached_power > 0)
+            && !cfg.is_account_goal_met(a)
+        {
+            a.done = false;
+            a.done_reason.clear();
+            a.dhvt_last_finished_slot.clear();
+            a.dhvt_registered_slot.clear();
+            reopened += 1;
+        } else if !a.done
+            && cfg.effective_stage_for_account(Some(a)) == "nv21_trung_uy"
+            && cfg.is_account_goal_met(a)
+        {
+            a.done = true;
+            a.done_reason = format!(
+                "Đạt mốc Win DT · Trung Úy Trắng (NV #{}.{})",
+                a.reached_task, a.reached_task_index
+            );
+            reopened += 1;
+        }
+    }
+    (reopened, promoted)
+}
+
 impl Store {
     pub(crate) fn load_windt_locked(&self, g: &mut super::StoreData) {
         let mut accs =
@@ -16,12 +53,28 @@ impl Store {
                     a.password = pt;
                 }
             }
+            if !a.is_guest_user && a.password.is_empty() && crate::account_parser::looks_like_guest_username(&a.username) {
+                a.is_guest_user = true;
+            }
         }
         let cfg = read_json::<WinDtConfig>(&self.data_dir.join("windt_config.json"))
             .unwrap_or_default()
             .normalized();
+        let (reopened, promoted) = reconcile_windt_accounts_with_config(&mut accs, &cfg);
         g.windt_accounts = accs;
         g.windt_config = cfg;
+        if reopened > 0 || promoted > 0 {
+            let _ = self.persist_windt_accounts_locked(&g.windt_accounts);
+        }
+    }
+
+    pub fn reconcile_windt_done_flags(&self, cfg: &WinDtConfig) -> Result<(usize, usize), String> {
+        let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let (reopened, promoted) = reconcile_windt_accounts_with_config(&mut g.windt_accounts, cfg);
+        if reopened > 0 || promoted > 0 {
+            self.persist_windt_accounts_locked(&g.windt_accounts)?;
+        }
+        Ok((reopened, promoted))
     }
 
     fn persist_windt_accounts_locked(&self, accounts: &[Account]) -> Result<(), String> {
@@ -165,6 +218,8 @@ impl Store {
             is_guest_user: src.is_guest_user,
             last_char_name: src.last_char_name.clone(),
             last_planet: src.last_planet.clone(),
+            last_clan_id: src.last_clan_id,
+            last_clan_name: src.last_clan_name.clone(),
             done: false,
             done_reason: String::new(),
             note: "Tự nạp từ Tab 1 (Xong NV#16)".into(),

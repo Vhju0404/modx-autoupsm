@@ -355,9 +355,20 @@ impl DhvtEngine {
         let lost_this_slot = in_slot_hour && self.lost_slot == slot;
 
         // If user selected `farm` wait mode and we do NOT need Map 52 right now -> yield to normal Win DT Farm!
+        // If user selected `sleep` wait mode and we do NOT need Map 52 right now -> stay idle & let QLTK put acc OFF!
         let need_map52_now = self.needs_map52_now(&selected, clock, prof.dhvt_wake_before_min, &champ_mask);
         if prof.dhvt_wait_mode == "farm" && !need_map52_now {
             return None;
+        }
+        if prof.dhvt_wait_mode == "sleep" && !need_map52_now {
+            nav.cancel();
+            return Some((
+                "SLEEP",
+                format!(
+                    "ĐHVT: ngoài giờ giải — chờ QLTK tắt ngủ ({})",
+                    next_slot_label_for_types(&selected, clock, in_slot_hour, &champ_mask)
+                ),
+            ));
         }
 
         // Self-care on Map 52 (bean + Namek heal)

@@ -445,3 +445,17 @@ pub fn transport_now() -> Packet {
 pub fn leave_clan() -> Packet {
     Packet { cmd: -55, data: Vec::new() }
 }
+
+/// `Service.requestMapSelect(index)` -> `cmd=-91` (chọn điểm đến Capsule bay).
+pub fn capsule_select(index: i8) -> Packet {
+    let mut w = Writer::with_capacity(1);
+    w.write_i8(index);
+    pkt(-91, w)
+}
+
+/// `Service.petStatus(status)` -> `cmd=-108` (`3` = Về nhà).
+pub fn pet_status(status: i8) -> Packet {
+    let mut w = Writer::with_capacity(1);
+    w.write_i8(status);
+    pkt(-108, w)
+}

@@ -2,7 +2,7 @@
 //! directly to `nro_swarm::bot::fsm::BotFsm` + `ClientHubBridge`.
 //! Zero duplicated bot logic: visible full client runs the exact same 104-test-verified FSM as `nro-swarm`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,13 +29,14 @@ pub use crate::bridge_cfg::{
 use crate::hub_bridge::{dispatch_bot_event, ClientHubBridge};
 use crate::hud::{
     apply_profile_visuals, apply_relay_sync_to_bridge, dismiss_obstructing_popups,
-    paint_upsm_hud_overlay, render_upsm_hud_snapshot, reset_hud_overlay, sync_game_visual_for_tx,
-    tick_profile_world_effects,
+    paint_upsm_hud_overlay, pin_bot_visual_position, render_upsm_hud_snapshot, reset_hud_overlay,
+    sync_game_visual_for_tx, tick_profile_world_effects,
 };
 
 thread_local! {
     static RX_TAP_QUEUE: RefCell<VecDeque<(bool, i8, Vec<u8>)>> = const { RefCell::new(VecDeque::new()) };
     static DISCONNECT_TAP_QUEUE: RefCell<VecDeque<bool>> = const { RefCell::new(VecDeque::new()) };
+    static BOT_DRIVING_ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 const MAX_TAP_QUEUE: usize = 2048;
@@ -135,8 +136,17 @@ impl UpSmBridge {
 
         set_hud_painter(Some(Box::new(paint_upsm_hud_overlay)));
         set_suppress_zone_panel(true);
-        // Suppress empty `androidPack("")` (cmd=126) so PC handshake matches `nro-swarm` 1-to-1 on Super 3.
-        set_service_tx_filter(Some(Box::new(|cmd| cmd != 126)));
+        // Suppress empty `androidPack("")` (cmd=126) always, AND suppress `nro-game`'s stray local-gravity
+        // `Service::charMove` (`cmd=-7`) whenever BotFsm or Relay owns movement (restored immediately on Pause!).
+        set_service_tx_filter(Some(Box::new(|cmd| {
+            if cmd == 126 {
+                return false;
+            }
+            if cmd == -7 && BOT_DRIVING_ACTIVE.with(|c| c.get()) {
+                return false;
+            }
+            true
+        })));
 
         let live_auto_reg = cfg.auto_reg;
         let live_is_guest = cfg.is_guest_user;
@@ -206,6 +216,7 @@ impl UpSmBridge {
         set_suppress_zone_panel(!self.fsm.paused);
         let now_ms = self.now_ms();
         let is_relay = self.cfg.relay_port > 0;
+        BOT_DRIVING_ACTIVE.with(|c| c.set(self.st.in_world() && (is_relay || !self.fsm.paused)));
         if is_relay && connected {
             self.ever_connected_relay = true;
         }
@@ -234,7 +245,7 @@ impl UpSmBridge {
             if is_main {
                 main_disconnected = true;
                 if is_relay {
-                    if self.ever_connected_relay || self.started_at.elapsed() >= Duration::from_secs(6) {
+                    if self.ever_connected_relay || self.started_at.elapsed() >= Duration::from_secs(12) {
                         self.quit_requested = true;
                     }
                     self.reset_session_state();
@@ -389,6 +400,9 @@ impl UpSmBridge {
             tick_profile_world_effects(&self.fsm.profile, self.fsm.paused);
             if !self.fsm.paused {
                 dismiss_obstructing_popups();
+                if !self.st.is_loading_map {
+                    pin_bot_visual_position(self.st.cx, self.st.cy, self.st.cdir);
+                }
             }
         } else {
             self.disconnect_streak = 0;
@@ -461,12 +475,17 @@ impl UpSmBridge {
                         now_ms,
                     );
                     if close_sess {
+                        self.next_connect_at =
+                            Some(Instant::now() + Duration::from_millis(1500));
                         self.close_main_session();
                     }
                     if req_exit {
                         self.quit_requested = true;
                     }
                 }
+            }
+            if !self.fsm.paused && !self.st.is_loading_map {
+                pin_bot_visual_position(self.st.cx, self.st.cy, self.st.cdir);
             }
 
             if self.last_tele_at.elapsed() >= Duration::from_millis(1500) {
@@ -508,6 +527,7 @@ impl UpSmBridge {
     }
 
     pub fn shutdown(&mut self) {
+        BOT_DRIVING_ACTIVE.with(|c| c.set(false));
         set_packet_tap(None);
         set_disconnect_tap(None);
         set_service_tx_filter(None);

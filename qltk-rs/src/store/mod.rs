@@ -203,6 +203,9 @@ impl Store {
                     a.password = pt;
                 }
             }
+            if !a.is_guest_user && a.password.is_empty() && crate::account_parser::looks_like_guest_username(&a.username) {
+                a.is_guest_user = true;
+            }
         }
         g.accounts = accs;
 
