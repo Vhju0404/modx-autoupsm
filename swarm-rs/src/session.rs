@@ -69,18 +69,7 @@ async fn run_session_inner(
     };
 
     let mut fsm = BotFsm::new(profile);
-    fsm.override_map_id = cfg.override_map_id;
-    fsm.override_zone_mode = cfg.override_zone_mode.clone();
-    fsm.override_zone_id = cfg.override_zone_id;
-    fsm.target_task_override = cfg.target_task_override;
-    fsm.target_power_override = cfg.target_power_override;
-    fsm.configure_clan_roles(
-        &cfg.account_role,
-        cfg.assigned_clan_id,
-        &cfg.assigned_clan_name,
-        &cfg.clan_join_mode,
-    );
-    fsm.challenge.configure_pvp_dummy(cfg.account_role == "pvp_dummy", cfg.preferred_gender);
+    fsm.apply_session_config(cfg);
 
     let mut live_auto_reg = cfg.auto_reg;
     let mut live_is_guest = cfg.is_guest_user;

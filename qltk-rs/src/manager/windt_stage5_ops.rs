@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use crate::model::{now_unix_ms, ClanFarmSpot, WinDtConfig};
 
 use super::windt_stage4::windt_station_of;
@@ -12,6 +14,220 @@ use super::Manager;
 
 const S5_BOSS_BAN_MS: i64 = 600_000;
 const S5_SCAN_NO_CLAN_GRACE_MS: i64 = 4_000;
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StartWinDtReport {
+    pub requested: usize,
+    pub launched: usize,
+    pub switched_mode: usize,
+    pub slept: usize,
+    pub maint_queued: usize,
+    pub already_running: usize,
+    pub skipped_done: usize,
+    pub capped_by_max_tabs: usize,
+    pub missing_server: usize,
+    pub failed: usize,
+    pub max_tabs: usize,
+    pub total_running: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StopWinDtStationReport {
+    pub stopped: usize,
+    pub cleared_scan_queue: usize,
+    pub stopped_auto: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SetWinDtAutoResult {
+    pub ok: bool,
+    pub eligible: usize,
+    pub total_running: usize,
+    pub max_tabs: usize,
+    pub capped: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BulkWinDtAddResult {
+    pub added: usize,
+    pub moved: usize,
+    pub skipped: usize,
+    pub invalid: usize,
+}
+
+impl Manager {
+    pub fn log_start_windt_report(&self, rep: &StartWinDtReport, visible: bool, first_user: &str) {
+        let mode_lbl = if visible { "Hiện" } else { "Ẩn" };
+        if rep.launched > 0 {
+            let who = if rep.launched == 1 && !first_user.is_empty() {
+                first_user.to_string()
+            } else {
+                "WinDT".to_string()
+            };
+            self.add_log("INFO", &who, &format!("▶ Đang mở {} acc ({})", rep.launched, mode_lbl));
+        }
+        if rep.capped_by_max_tabs > 0 {
+            self.add_log(
+                "WARN",
+                "WinDT",
+                &format!(
+                    "⚠ Đầy trần Luồng ({}/{}) — chưa thể mở thêm {} acc. Tăng ô Luồng hoặc dừng bớt tab đang chạy!",
+                    rep.total_running, rep.max_tabs, rep.capped_by_max_tabs
+                ),
+            );
+        }
+    }
+
+    /// SSOT bulk importer for Win DT / Stage 5:
+    /// - Parses all formats (`|`, `\t`, `:`, `,`, and space-separated `tk mk [sv]`).
+    /// - When targeting an explicit station (`stage_override`, e.g. `"free_farm"` for Trạm 5) and
+    ///   `(username, server_id)` already exists on another station, MOVES it into the target station
+    ///   instead of silently dropping it as duplicate!
+    pub fn add_or_move_windt_accounts_bulk(
+        &self,
+        raw_text: &str,
+        tag: &str,
+        server_id: &str,
+        def_pid: &str,
+        def_cprx: &str,
+        stage_override: &str,
+    ) -> Result<BulkWinDtAddResult, String> {
+        use std::collections::HashMap;
+        use crate::account_parser::parse_account_line;
+        use crate::model::{normalize_windt_stage_override, Account};
+
+        let servers = self.store.get_servers();
+        let def_sv = self
+            .store
+            .get_server_by_id(server_id)
+            .map(|s| s.id)
+            .unwrap_or_else(|| "sv1".into());
+        let norm_stage_ov = normalize_windt_stage_override(stage_override);
+        let target_station = match norm_stage_ov.as_str() {
+            "nv20_15m" => Some(2u8),
+            "nv20_dhvt" => Some(3u8),
+            "nv21_trung_uy" => Some(4u8),
+            "free_farm" => Some(5u8),
+            _ => None,
+        };
+        let wcfg = self.store.get_windt_config();
+        let mut list = self.store.get_windt_accounts();
+        let mut idx_by_key: HashMap<String, usize> = list
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (format!("{}@{}", a.username.to_lowercase(), a.server_id), i))
+            .collect();
+
+        let mut res = BulkWinDtAddResult::default();
+        let mut moved_ids: Vec<String> = Vec::new();
+        for line in raw_text.replace("\r\n", "\n").lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some(p) = parse_account_line(trimmed, &def_sv, &servers) else {
+                res.invalid += 1;
+                res.skipped += 1;
+                continue;
+            };
+            let key = format!("{}@{}", p.username.to_lowercase(), p.server_id);
+            if let Some(&existing_idx) = idx_by_key.get(&key) {
+                let existing = &mut list[existing_idx];
+                let cur_station = windt_station_of(&wcfg, existing, None);
+                let should_move = !norm_stage_ov.is_empty()
+                    && (existing.windt_stage_override != norm_stage_ov
+                        || target_station.map(|ts| cur_station != ts).unwrap_or(false));
+                if should_move {
+                    existing.windt_stage_override = norm_stage_ov.clone();
+                    existing.done = false;
+                    existing.done_reason.clear();
+                    existing.target_task_override = 0;
+                    existing.target_power_override = 0;
+                    if !p.password.is_empty() {
+                        existing.password = p.password;
+                        existing.is_guest_user = p.is_guest_user;
+                    } else if p.is_guest_user {
+                        existing.is_guest_user = true;
+                        existing.password.clear();
+                    }
+                    if let Some(t) = p.tag {
+                        existing.tag = t;
+                    } else if !tag.trim().is_empty() {
+                        existing.tag = tag.trim().to_string();
+                    }
+                    if let Some(m) = p.map_id {
+                        existing.map_id = m;
+                    }
+                    if let Some(z) = p.zone_id {
+                        existing.zone_mode = if z >= 0 { "fixed".into() } else { "profile".into() };
+                        existing.zone_id = z;
+                    }
+                    if let Some(cp) = p.custom_proxy {
+                        existing.proxy_id = "custom".into();
+                        existing.custom_proxy = cp;
+                    } else if !def_cprx.is_empty() {
+                        existing.proxy_id = "custom".into();
+                        existing.custom_proxy = def_cprx.to_string();
+                    } else if !def_pid.is_empty() && def_pid != "auto" {
+                        existing.proxy_id = def_pid.to_string();
+                        existing.custom_proxy.clear();
+                    }
+                    moved_ids.push(existing.id.clone());
+                    res.moved += 1;
+                } else {
+                    res.skipped += 1;
+                }
+                continue;
+            }
+            let (pid, cprx) = if let Some(cp) = p.custom_proxy {
+                ("custom".into(), cp)
+            } else {
+                (def_pid.to_string(), def_cprx.to_string())
+            };
+            let new_idx = list.len();
+            list.push(Account {
+                id: crate::app::new_id("wdt"),
+                tag: p.tag.unwrap_or_else(|| tag.trim().to_string()),
+                username: p.username,
+                password: p.password,
+                server_id: p.server_id,
+                profile_id: "windt_profile".into(),
+                windt_stage_override: norm_stage_ov.clone(),
+                map_id: p.map_id.unwrap_or(-1),
+                zone_mode: if p.zone_id.map(|z| z >= 0).unwrap_or(false) { "fixed".into() } else { "profile".into() },
+                zone_id: p.zone_id.unwrap_or(-1),
+                preferred_gender: -1,
+                proxy_id: pid,
+                custom_proxy: cprx,
+                is_guest_user: p.is_guest_user,
+                created_at: now_unix_ms() + (res.added as i64),
+                ..Default::default()
+            });
+            idx_by_key.insert(key, new_idx);
+            res.added += 1;
+        }
+        if res.added > 0 || res.moved > 0 {
+            self.store.save_windt_accounts(list)?;
+            if !moved_ids.is_empty() {
+                self.clear_stale_done_runtimes();
+                for id in &moved_ids {
+                    self.push_windt_account_update(id);
+                }
+            }
+            let who = if norm_stage_ov == "free_farm" { "Trạm 5" } else { "WinDT" };
+            self.add_log(
+                "INFO",
+                who,
+                &format!(
+                    "＋ Nhập acc: thêm mới {}, chuyển từ trạm khác {}, bỏ qua {} (sai định dạng {})",
+                    res.added, res.moved, res.skipped, res.invalid
+                ),
+            );
+            self.notify_ui();
+        }
+        Ok(res)
+    }
+}
 
 impl Manager {
     /// Wild boss evacuation handler for Stage 5 accounts (`zone_id == -1` auto clans or `solo_split`).
@@ -151,13 +367,114 @@ impl Manager {
         self.add_log(
             "INFO",
             "Trạm 5",
-            &format!("🔍 Bắt đầu quét Bang tự động cho {} acc (tự đóng sau khi đọc xong tên Bang)", targets.len()),
+            &if first_batch.is_empty() {
+                format!(
+                    "🔍 Đã xếp hàng quét Bang cho {} acc (đang đầy trần Luồng {}/{} — sẽ tự chạy khi có slot trống)",
+                    targets.len(),
+                    self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.values().filter(|r| r.running).count(),
+                    max_tabs
+                )
+            } else {
+                format!(
+                    "🔍 Bắt đầu quét Bang tự động cho {} acc (mở ngay {}, xếp hàng {})",
+                    targets.len(),
+                    first_batch.len(),
+                    targets.len().saturating_sub(first_batch.len())
+                )
+            },
         );
         if !first_batch.is_empty() {
-            self.start_windt_accounts_ex(&first_batch, false, false).await;
+            let _ = self.start_windt_accounts_ex(&first_batch, false, false).await;
         }
         self.notify_ui();
         Ok(targets.len())
+    }
+
+    /// Unified 1-click Stop for a Win DT station (`station = 2 | 3 | 4 | 5`):
+    /// stops running accounts, cancels Stage 5 clan-scan queue (`scan_queue` + `scan_only`),
+    /// and turns off `auto_running` if that station owns auto-rotation so 1 click stops everything!
+    pub async fn stop_windt_station_accounts(
+        self: &Arc<Self>,
+        station: u8,
+        ids: &[String],
+    ) -> StopWinDtStationReport {
+        let wcfg = self.store.get_windt_config();
+        let all_accs = self.store.get_windt_accounts();
+        let req_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
+        let mut stop_ids: Vec<String> = Vec::new();
+        let mut cleared_scan_queue = 0usize;
+        let mut stopped_auto = false;
+
+        {
+            let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            if req_set.is_empty() && live.auto_running && (station == 0 || live.auto_run_station == station) {
+                live.auto_running = false;
+                live.auto_run_mode.clear();
+                live.auto_run_station = 0;
+                stopped_auto = true;
+            }
+            if station == 5 || station == 0 {
+                if req_set.is_empty() {
+                    cleared_scan_queue = live.s5.scan_queue.len() + live.s5.scan_only.len();
+                    live.s5.scan_queue.clear();
+                    live.s5.scan_only.clear();
+                } else {
+                    let before_q = live.s5.scan_queue.len();
+                    live.s5.scan_queue.retain(|x| !req_set.contains(x.as_str()));
+                    cleared_scan_queue += before_q.saturating_sub(live.s5.scan_queue.len());
+                    for id in ids {
+                        if live.s5.scan_only.remove(id).is_some() {
+                            cleared_scan_queue += 1;
+                        }
+                    }
+                }
+            }
+            for a in &all_accs {
+                let in_scope = if !req_set.is_empty() {
+                    req_set.contains(a.id.as_str())
+                } else if station > 0 {
+                    windt_station_of(&wcfg, a, live.runtimes.get(&a.id)) == station
+                } else {
+                    true
+                };
+                if !in_scope {
+                    continue;
+                }
+                let is_active = live.runtimes.get(&a.id).map(|r| r.running || r.sleeping).unwrap_or(false)
+                    || live.desired_running.contains(&a.id)
+                    || live.launching.contains(&a.id)
+                    || live.dhvt_scheduled.contains_key(&a.id)
+                    || live.s4_scheduled.contains_key(&a.id);
+                if is_active || !req_set.is_empty() {
+                    live.launching.remove(&a.id);
+                    stop_ids.push(a.id.clone());
+                }
+            }
+        }
+
+        let stopped = stop_ids.len();
+        if !stop_ids.is_empty() {
+            self.stop_windt_accounts(&stop_ids).await;
+        }
+        if stopped > 0 || cleared_scan_queue > 0 || stopped_auto {
+            let st_lbl = if station > 0 { format!("Trạm {}", station) } else { "WinDT".into() };
+            self.add_log(
+                "INFO",
+                &st_lbl,
+                &format!(
+                    "⏹ Đã dừng {} acc{}{}",
+                    stopped,
+                    if cleared_scan_queue > 0 { format!(" · hủy {} hàng đợi quét Bang", cleared_scan_queue) } else { String::new() },
+                    if stopped_auto { " · tắt Auto Xoay Vòng" } else { "" }
+                ),
+            );
+            self.notify_ui();
+        }
+        StopWinDtStationReport {
+            stopped,
+            cleared_scan_queue,
+            stopped_auto,
+        }
     }
 
     /// Upsert or clear a per-clan Map+Zone assignment in `windt_config.stage5_clan_spots`.
@@ -204,6 +521,9 @@ impl Manager {
         if let Some(lo) = req.stage5_solo_min_zone { cfg.stage5_solo_min_zone = lo.clamp(0, 99); }
         if let Some(hi) = req.stage5_solo_max_zone { cfg.stage5_solo_max_zone = hi.clamp(0, 99); }
         if let Some(tp) = req.stage5_target_power { cfg.stage5_target_power = tp.max(0); }
+        if let Some(v) = req.stage5_auto_accept_from_s4 { cfg.stage5_auto_accept_from_s4 = v; }
+        if let Some(v) = req.stage5_auto_start_fed { cfg.stage5_auto_start_fed = v; }
+        if let Some(v) = req.stage5_stop_on_zero_stamina { cfg.stage5_stop_on_zero_stamina = v; }
         let saved = self.store.save_windt_config(cfg)?;
         let _ = self.store.reconcile_windt_done_flags(&saved);
         {
@@ -323,6 +643,9 @@ mod tests {
 
         let prof = cfg.to_farm_profile_for_account(&[], Some(&acc));
         assert_eq!(prof.milestone_mode, "free_farm");
+        assert_eq!(prof.challenge_quest_mode, "off");
+        assert!(!prof.auto_daily_quest);
+        assert!(!prof.auto_claim_bo_mong_gems);
         assert!(!prof.do_main_quest);
         assert!(!prof.dynamic_power_map);
         assert_eq!(prof.target_task_id, 0);

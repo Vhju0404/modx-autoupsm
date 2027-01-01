@@ -1,10 +1,10 @@
-﻿HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN · 1 CLICK TẠO ACC → QUA NAPPA (v3.2.3 Full Rust)
+﻿HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN · 1 CLICK TẠO ACC → QUA NAPPA (v3.2.4 Full Rust)
 
 1. Mở phần mềm & Tự Cập Nhật Nhanh Không Mất Data (Windows Server 2012 R2 → Windows 11):
    - Giải nén ZIP ra thư mục riêng (ví dụ C:\ModX_AutoUpSM\) → chạy thẳng ModX_HTeam_AutoUpSM.exe.
    - 100% Pure Rust (qltk-rs + client-rs + swarm-rs + updater-rs, msvcrt.dll sạch) — không cần .NET, không cần Go, không cần Edge WebView2.
    - Mở bảng QLTK Web tại http://127.0.0.1:20279 (có thể thu về khay hệ thống để xả RAM trình duyệt, tool vẫn chạy ngầm 24/7).
-   - Cập nhật bản mới siêu nhanh: Khi có bản mới, bấm nút "⬆ Cập nhật" trên QLTK hoặc bấm đúp chạy thẳng update.exe — tự tải và giải nén đè bản mới trong vài giây, BẢO TOÀN 100% thư mục data/ (tài khoản, profile, proxy, cài đặt) và reg_backup/.
+   - Cập nhật bản mới siêu nhanh: Khi có bản mới, bấm nút "⬆ Cập nhật" trên QLTK hoặc bấm đúp chạy thẳng update.exe — tự tải và cập nhật cả QLTK + Client + Swarm trong vài giây, BẢO TOÀN 100% thư mục data/ và reg_backup/.
 
 2. Nhập tài khoản & Proxy:
    - Hỗ trợ đầy đủ acc thường & acc User ở tất cả các Trạm: tk|mk, tk|mk|sv7, User16325...||sv7, User16325...|sv7, User16325...
@@ -14,10 +14,10 @@
    - Trạm 1 — Reg & Up NV #16: Tự tạo acc User (-101), cộng tiềm năng 3 giai đoạn (NV#0..12 HP 200→SĐ · NV#13..14 1K/400/300 · NV#15+ 10K/1K/300), qua Thách Đấu 10 người rồi tự đẩy sang Trạm 2.
    - Trạm 2 — Tiền ĐHVT · 15M SM: Làm NV #17–19 (Tambourine · Drum · Akkuman) và cày 15.000.000 SM, xong tự đẩy sang Trạm 3.
    - Trạm 3 — Auto ĐHVT: Canh giờ VN tự ngủ ngoài giờ giải (0 tốn RAM), tự bật trước 2 phút đi ĐHVT thắng Vòng 2 & báo cáo NV #20.2, xong tự đẩy sang Trạm 4.
-   - Trạm 4 — Trung Úy Trắng · Doanh Trại: Up 25M SM → gom đội theo khung màu Bang ra Rừng Bamboo M27 đi Doanh Trại hạ Trung Úy Trắng → xong NV #22 (Qua Nappa).
-   - Trạm 5 — Up Tự Do: Quét Bang 1 bấm, setup Map + Khu theo từng Bang hoặc tách cứng 1 acc / 1 khu né Broly.
+   - Trạm 4 — Trung Úy Trắng · Doanh Trại: Up 25M SM → gom đội theo khung màu Bang ra Rừng Bamboo M27 đi Doanh Trại hạ Trung Úy Trắng → xong NV #22 (Qua Nappa) → tự đẩy sang Trạm 5.
+   - Trạm 5 — Up Tự Do (Nâng cấp lớn v3.2.4): Tự nhận acc từ Trạm 4 hoặc nhập danh sách riêng; Quét Bang 1 chạm, chia Map + Khu theo từng Bang hoặc tách 1 acc/1 khu; cấu hình riêng Mua Bùa (nhớ hạn bền vững xuống đĩa 0ms — bật lại tool không chạy ra Bà Hạt Mít kiểm tra lại), Cộng Chỉ Số riêng & Vứt Rác theo ID riêng.
 
-4. Nâng Cấp Lõi v3.2.3 (Fresh DNS Super 3 + Combat AIMD Chuẩn Mod PC + update.exe):
-   - Kết nối siêu ổn định trên Super 3 & Proxy: Tra trực tiếp DNS tươi 1.1.1.1 / 8.8.8.8 (cache <=15s, xóa tức thì khi lỗi) và đẩy thẳng IPv4 tươi qua SOCKS5/HTTP Proxy, kèm TCP KeepAlive 15s/5s chuẩn Win 2012 R2.
-   - Combat AIMD sàn động 415–560ms + khóa tường 60s + hàng đợi FIFO 16 slot: Bắt nhịp sát trần hồi chiêu kể cả khi qua Proxy RTT cao, kết hợp nhảy đón quái hồi sinh 0ms giảm tối đa thời gian chờ.
-   - Trình cập nhật update.exe thuần Rust Win32: Tự kiểm tra bản mới v3+, tải HTTPS + xác thực CRC32 + chống ZipSlip + bảo vệ cứng 100% data/ & reg_backup/.
+4. Nâng Cấp Lõi v3.2.4 (Nhớ Bùa 0ms · Bảo Trì Chuẩn Mod PC · Hết Thể Lực Tự Off · Fresh DNS · AIMD):
+   - Bảo trì thông minh chuẩn Mod PC: Tự nhận thông báo đếm ngược bảo trì của máy chủ, tạm dừng an toàn và tự đăng nhập lại khi mở cửa (hỗ trợ tích chọn cho phép đăng nhập khi bảo trì).
+   - Hết thể lực tự Offline: Khi bật tùy chọn, acc hết sạch thể lực (0/10000) sẽ tự ngắt gọn không treo tốn RAM/Proxy.
+   - Kết nối Fresh DNS Super 3 (1.1.1.1 / 8.8.8.8, cache <=15s) đẩy IPv4 tươi qua Proxy + Combat AIMD sàn động 415–560ms FIFO 16-slot + nhảy đón quái hồi sinh 0ms.

@@ -159,6 +159,9 @@ impl QuestEngine {
         prof: &FarmProfile,
         task_ov: i32,
     ) -> bool {
+        if prof.milestone_mode == "free_farm" {
+            return st.is_training_map() || st.task.task_id == 0;
+        }
         if task_ov <= 0 {
             return self.should_run_quest_now(st, prof);
         }
@@ -184,6 +187,9 @@ impl QuestEngine {
     }
 
     pub fn should_run_quest_now(&self, st: &SessionState, prof: &FarmProfile) -> bool {
+        if prof.milestone_mode == "free_farm" {
+            return st.is_training_map() || st.task.task_id == 0;
+        }
         if st.is_training_map() || st.task.task_id <= 2 {
             return true;
         }
@@ -223,12 +229,17 @@ impl QuestEngine {
         if hold_quest_for_group {
             return false;
         }
+        if prof.milestone_mode == "free_farm" {
+            return st.is_training_map() || st.task.task_id == 0;
+        }
         if st.is_training_map() || st.task.task_id <= 2 || self.was_fighting_quest_boss {
             return true;
         }
         let sub_low = st.task.current_sub_name().to_lowercase();
         let sub_fold = fold_vi(&sub_low);
-        if crate::bot::challenge::is_challenge_quest_step(st.task.task_id, st.task.index, &sub_fold) {
+        if prof.do_main_quest
+            && crate::bot::challenge::is_challenge_quest_step(st.task.task_id, st.task.index, &sub_fold)
+        {
             return true;
         }
         if prof.is_windt_dhvt_enabled()

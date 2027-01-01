@@ -336,7 +336,7 @@ mod tests {
             lines
         });
 
-        let hub = ClientHubBridge::connect(port, "wdt_flush_test".into(), "0202013005".into());
+        let hub = ClientHubBridge::connect(port, "wdt_flush_test".into(), "0900000005".into());
         // Give connect a brief beat, then emit milestone_done and immediately call stop() (exact RequestExit race!)
         std::thread::sleep(Duration::from_millis(60));
         hub.send_event("milestone_done", "Hoàn thành NV #19");

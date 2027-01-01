@@ -335,7 +335,7 @@ impl ChallengeEngine {
             return None;
         }
         let mode = normalize_challenge_mode(&prof.challenge_quest_mode);
-        if mode == "off" {
+        if mode == "off" || !prof.do_main_quest || prof.milestone_mode == "free_farm" {
             if self.role == "hunter" {
                 events.push(BotEvent::Custom("challenge_done".into(), "mode_off".into()));
                 self.clear();

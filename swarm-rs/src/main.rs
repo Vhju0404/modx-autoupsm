@@ -196,6 +196,7 @@ async fn main() {
             assigned_clan_id: 0,
             assigned_clan_name: String::new(),
             clan_join_mode: String::new(),
+            initial_charm_expiries: Default::default(),
         };
         if idx == 1 {
             let warm_deadline = Instant::now() + Duration::from_secs(10);

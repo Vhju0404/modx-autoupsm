@@ -4,6 +4,7 @@ pub mod skill_types;
 pub mod stats_types;
 pub mod types;
 pub mod windt_dto;
+pub mod windt_stage5_cfg;
 pub mod windt_types;
 
 pub use clan_join_types::*;

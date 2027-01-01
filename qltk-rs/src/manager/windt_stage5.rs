@@ -54,6 +54,12 @@ pub struct Stage5QuickConfigReq {
     pub stage5_solo_max_zone: Option<i32>,
     #[serde(default)]
     pub stage5_target_power: Option<i64>,
+    #[serde(default)]
+    pub stage5_auto_accept_from_s4: Option<bool>,
+    #[serde(default)]
+    pub stage5_auto_start_fed: Option<bool>,
+    #[serde(default)]
+    pub stage5_stop_on_zero_stamina: Option<bool>,
 }
 
 /// SSOT station summary tally helper shared by `get_windt_snapshot`.
@@ -387,5 +393,141 @@ impl Manager {
         for (aid, payload) in to_send {
             let _ = self.hub.send_to(&aid, "group_farm_sync", Some(payload));
         }
+    }
+}
+
+#[cfg(test)]
+mod stage5_manager_tests {
+    use std::sync::Arc;
+    use crate::manager::Manager;
+    use crate::model::{Account, WinDtConfig};
+    use crate::store::Store;
+
+    fn make_test_mgr(tag: &str) -> (Arc<Manager>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "upsm_s5_ut_{}_{}",
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Arc::new(Store::new(dir.clone()).expect("init test store"));
+        let mgr = Manager::new(dir.clone(), store, Arc::new(|| {}));
+        (mgr, dir)
+    }
+
+    #[test]
+    fn stage5_bulk_add_moves_existing_station4_account_and_supports_space_lines() {
+        let (mgr, dir) = make_test_mgr("bulk_move");
+        let existing = Account {
+            id: "wdt_existing_s4".into(),
+            username: "0900000001".into(),
+            password: "oldpw".into(),
+            server_id: "super3".into(),
+            profile_id: "windt_profile".into(),
+            windt_stage_override: "nv21_trung_uy".into(),
+            reached_task: 21,
+            reached_task_index: 0,
+            reached_power: 20_000_000,
+            done: true,
+            done_reason: "old".into(),
+            ..Default::default()
+        };
+        mgr.store.save_windt_accounts(vec![existing]).unwrap();
+
+        let raw = "0900000001|newpw|super3\n0900000999 pass123 Super 3\nUser999888777 super3\nbadline\n";
+        let res = mgr
+            .add_or_move_windt_accounts_bulk(raw, "Lo5", "super3", "auto", "", "free_farm")
+            .unwrap();
+        assert_eq!((res.added, res.moved, res.skipped, res.invalid), (2, 1, 1, 1));
+
+        let accs = mgr.store.get_windt_accounts();
+        assert_eq!(accs.len(), 3);
+        let moved = accs.iter().find(|a| a.id == "wdt_existing_s4").unwrap();
+        assert_eq!(moved.windt_stage_override, "free_farm");
+        assert!(!moved.done);
+        assert_eq!(moved.password, "newpw");
+        assert_eq!(moved.tag, "Lo5");
+
+        // Re-importing same account already in Stage 5 must skip (not duplicate or re-move)
+        let res2 = mgr
+            .add_or_move_windt_accounts_bulk("0900000001|newpw|super3", "", "super3", "auto", "", "free_farm")
+            .unwrap();
+        assert_eq!((res2.added, res2.moved, res2.skipped, res2.invalid), (0, 0, 1, 0));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn stop_windt_station5_clears_scan_queue_and_auto_running_and_start_reports_cap() {
+        let (mgr, dir) = make_test_mgr("stop_and_cap");
+        let mut wcfg = WinDtConfig::default();
+        wcfg.max_tabs = 1;
+        mgr.store.save_windt_config(wcfg).unwrap();
+        mgr.store
+            .save_windt_accounts(vec![
+                Account {
+                    id: "wdt_s5_a".into(),
+                    username: "acc_s5_a".into(),
+                    password: "pw".into(),
+                    server_id: "super3".into(),
+                    windt_stage_override: "free_farm".into(),
+                    ..Default::default()
+                },
+                Account {
+                    id: "wdt_s5_b".into(),
+                    username: "acc_s5_b".into(),
+                    password: "pw".into(),
+                    server_id: "super3".into(),
+                    windt_stage_override: "free_farm".into(),
+                    ..Default::default()
+                },
+            ])
+            .unwrap();
+
+        // Simulate 1 running tab occupying max_tabs=1 + queued scan + auto_running on station 5
+        {
+            let mut live = mgr.windt_state.lock().unwrap();
+            live.auto_running = true;
+            live.auto_run_mode = "headless".into();
+            live.auto_run_station = 5;
+            live.s5.scan_only.insert("wdt_s5_a".into(), 0);
+            live.s5.scan_queue.push_back("wdt_s5_b".into());
+            let rt = live.runtimes.entry("wdt_s5_a".into()).or_default();
+            rt.account_id = "wdt_s5_a".into();
+            rt.running = true;
+        }
+
+        // Launching wdt_s5_b while max_tabs=1 is occupied MUST report capped_by_max_tabs=1 (not silently pretend success)
+        let cap_rep = mgr
+            .promote_and_start_windt_station_accounts(5, &["wdt_s5_b".into()], false)
+            .await
+            .unwrap();
+        assert_eq!(cap_rep.launched, 0);
+        assert_eq!(cap_rep.capped_by_max_tabs, 1);
+        assert_eq!(cap_rep.max_tabs, 1);
+        assert_eq!(cap_rep.total_running, 1);
+
+        // Re-queue scan item and verify 1-click StopWinDtStation(5, []) clears EVERYTHING
+        {
+            let mut live = mgr.windt_state.lock().unwrap();
+            live.s5.scan_queue.push_back("wdt_s5_b".into());
+        }
+        let stop_rep = mgr.stop_windt_station_accounts(5, &[]).await;
+        assert!(stop_rep.stopped_auto);
+        assert_eq!(stop_rep.cleared_scan_queue, 2);
+        assert!(stop_rep.stopped >= 1);
+        {
+            let live = mgr.windt_state.lock().unwrap();
+            assert!(!live.auto_running);
+            assert_eq!(live.auto_run_station, 0);
+            assert!(live.s5.scan_queue.is_empty());
+            assert!(live.s5.scan_only.is_empty());
+            assert!(!live.runtimes.get("wdt_s5_a").map(|r| r.running).unwrap_or(false));
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

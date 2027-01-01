@@ -362,6 +362,11 @@ pub fn default_app_settings() -> AppSettings {
         maintenance_enabled: false,
         maintenance_start: "03:30".into(),
         maintenance_end: "04:00".into(),
+        maint_exit_before_min: 5,
+        maint_relogin_after_min: 30,
+        maint_auto_probe_relogin: true,
+        maint_login_on_maint: true,
+        maint_notify_telegram: true,
         telegram_enabled: false,
         telegram_bot_token: String::new(),
         telegram_chat_id: String::new(),
@@ -402,5 +407,15 @@ pub fn normalize_settings(cfg: &mut AppSettings) {
         cfg.window_height = 240;
     } else {
         cfg.window_height = cfg.window_height.clamp(120, 768);
+    }
+    if cfg.maint_exit_before_min <= 0 {
+        cfg.maint_exit_before_min = 5;
+    } else {
+        cfg.maint_exit_before_min = cfg.maint_exit_before_min.clamp(1, 60);
+    }
+    if cfg.maint_relogin_after_min < 0 {
+        cfg.maint_relogin_after_min = 30;
+    } else if cfg.maint_relogin_after_min > 240 {
+        cfg.maint_relogin_after_min = 240;
     }
 }

@@ -18,7 +18,7 @@
 
 .s4-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
   gap: 10px;
   align-items: start;
   padding-bottom: 44px;
@@ -90,11 +90,15 @@
 .s4-squad-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-wrap: wrap;
   padding: 7px 11px;
   border-bottom: 1px solid var(--border);
   background: rgba(15, 23, 42, 0.25);
+}
+.s4-squad-actions .btn-xs {
+  padding: 3px 7px;
+  white-space: nowrap;
 }
 .s4-member-list {
   display: flex;

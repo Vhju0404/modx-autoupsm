@@ -12,7 +12,61 @@ window.MX.WinDtStage5UI = (function () {
     clanLbl: '',
     selected: new Set(),
     lastQuickSig: '',
+    lastTableSig: '',
+    pointerHoldUntil: 0,
   };
+
+  async function withBusy(btn, fn) {
+    if (btn && btn.disabled) return;
+    const prevTxt = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('is-busy');
+    }
+    try {
+      return await fn();
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove('is-busy');
+        if (btn.textContent === '⏳') btn.textContent = prevTxt;
+      }
+    }
+  }
+
+  function toastStartReport(rep, visible, fallbackCount) {
+    const icon = visible ? '👁' : '👻';
+    const modeTxt = visible ? 'chạy hiện' : 'chạy ẩn';
+    if (!rep || typeof rep !== 'object') {
+      window.MX.toast(`${icon} Đang ${modeTxt} ${fallbackCount} acc Trạm 5 · Up Tự Do.`, 'ok');
+      return;
+    }
+    const started = Number(rep.launched || 0) + Number(rep.switched_mode || 0);
+    const maintQ = Number(rep.maint_queued || 0);
+    const capped = Number(rep.capped_by_max_tabs || 0);
+    const missing = Number(rep.missing_server || 0);
+    const failed = Number(rep.failed || 0);
+    const already = Number(rep.already_running || 0);
+    const maxT = Number(rep.max_tabs || 1);
+    const runT = Number(rep.total_running || 0);
+    if (maintQ > 0) {
+      window.MX.toast(`🌙 Đang bảo trì — đã xếp ${maintQ} acc chờ tự đăng nhập ngay khi server mở lại!`, 'info');
+    } else if (started > 0 && capped > 0) {
+      window.MX.toast(`${icon} Đã mở ${started} acc · còn ${capped} acc chờ vì đầy trần Luồng (${runT}/${maxT}) — tăng ô Luồng để mở thêm!`, 'info');
+    } else if (started > 0) {
+      window.MX.toast(`${icon} Đang ${modeTxt} ${started} acc Trạm 5 · Up Tự Do.`, 'ok');
+    } else if (capped > 0) {
+      window.MX.toast(`⚠ Đầy trần Luồng (${runT}/${maxT}) — không thể mở thêm! Tăng ô Luồng hoặc bấm ⏹ Dừng bớt tab ở Trạm 2–5.`, 'err');
+    } else if (missing > 0) {
+      window.MX.toast(`❌ Không tìm thấy cấu hình Server cho ${missing} acc!`, 'err');
+    } else if (failed > 0) {
+      window.MX.toast(`❌ Mở tab thất bại (${failed} acc) — mở mục Log góc trên để xem lỗi chi tiết!`, 'err');
+    } else if (already > 0) {
+      window.MX.toast(`Các acc này đang chạy rồi (${already} acc).`, 'info');
+    } else {
+      window.MX.toast('Không có acc nào đủ điều kiện để khởi chạy.', 'info');
+    }
+  }
 
   function getSnap() {
     return (window.MX.state && window.MX.state.windt) || { config: {}, rows: [], summary: {}, stage5_squads: [] };
@@ -81,8 +135,15 @@ window.MX.WinDtStage5UI = (function () {
           </div>
           <span class="text-dim" id="st5-desc">Treo cày SM tự do (tắt cứng NV / ĐHVT / DT) · nhận mọi acc tk|mk và User.</span>
         </div>
-        <div class="st-strip-controls">
-          <button type="button" class="btn btn-secondary btn-xs" id="st5-open-cfg">⚙ Chỉ số · Bùa · Skill</button>
+        <div class="st-strip-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label class="check-row" style="margin:0;font-size:11.5px;" title="Tự đẩy acc vừa xong Trạm 4 (NV #21.3 / #22) vào Trạm 5; bỏ tích nếu chỉ tự nhập acc riêng">
+            <input type="checkbox" id="st5-q-accept-s4" /> Tự nhận Tr.4
+          </label>
+          <label class="check-row" style="margin:0;font-size:11.5px;" title="Tự động Off (offline) khi hết thể lực 0/max">
+            <input type="checkbox" id="st5-q-zero-stam" /> Hết TL tự Off
+          </label>
+          <button type="button" class="btn btn-sky btn-xs" id="st5-pull-s4" style="display:none;" title="Kéo toàn bộ acc đã xong Trạm 4 (Trung Úy Trắng) sang Trạm 5">📥 Kéo xong Tr.4</button>
+          <button type="button" class="btn btn-secondary btn-xs" id="st5-open-cfg">⚙ Bùa · Chỉ số · Vứt rác</button>
         </div>
       </div>
 
@@ -197,41 +258,49 @@ window.MX.WinDtStage5UI = (function () {
     `;
   }
 
-  async function runBulk(act, ids) {
+  async function runBulk(act, ids, triggerBtn) {
     if (!ids || !ids.length) {
       window.MX.toast('Chưa có acc nào ở Trạm 5!', 'info');
       return;
     }
-    try {
-      if (act === 'edit') window.MX.WinDtModals.openEditModal(ids[0]);
-      else if (act === 'assign') window.MX.WinDtModals.openBulkAssignModal(ids);
-      else if (act === 'hl') {
-        await window.MX.api.StartWinDtStation(5, ids, false);
-        window.MX.toast(`👻 Đang chạy ẩn ${ids.length} acc Trạm 5 · Up Tự Do.`, 'ok');
-      } else if (act === 'vis') {
-        await window.MX.api.StartWinDtStation(5, ids, true);
-        window.MX.toast(`👁 Đang chạy hiện ${ids.length} acc Trạm 5 · Up Tự Do.`, 'ok');
-      } else if (act === 'stop') {
-        await window.MX.api.StopWinDtAccounts(ids);
-        window.MX.toast(`⏹ Đã dừng ${ids.length} acc Trạm 5.`);
-      } else if (act === 'reset') {
-        await window.MX.api.ResetWinDtDone(ids);
-        window.MX.toast(`↺ Đã mở khóa lại ${ids.length} acc Trạm 5.`, 'ok');
-        await window.MX.refreshBootstrap();
-      } else if (act === 'delete') {
-        if (!confirm(`Xóa ${ids.length} acc khỏi Trạm 5?`)) return;
-        await window.MX.api.DeleteWinDtAccounts(ids);
-        ids.forEach((id) => ui.selected.delete(id));
-        window.MX.toast(`🗑 Đã xóa ${ids.length} acc.`);
-        await window.MX.refreshBootstrap();
-      } else if (act.startsWith('hot:')) {
-        const sub = act.slice(4);
-        const [cmd, arg] = sub === 'flag_8' ? ['set_flag', '8']
-          : (sub === 'flag_0' ? ['set_flag', '0'] : [sub, '']);
-        const n = await window.MX.api.SendWinDtHotCommand(ids, cmd, arg);
-        window.MX.toast(`Đã gửi lệnh "${cmd}" tới ${n} acc.`, 'ok');
-      }
-    } catch (err) { window.MX.toast(String(err), 'err'); }
+    return withBusy(triggerBtn, async () => {
+      try {
+        if (act === 'edit') window.MX.WinDtModals.openEditModal(ids[0]);
+        else if (act === 'assign') window.MX.WinDtModals.openBulkAssignModal(ids);
+        else if (act === 'hl') {
+          const rep = await window.MX.api.StartWinDtStation(5, ids, false);
+          toastStartReport(rep, false, ids.length);
+          await window.MX.refreshBootstrap();
+        } else if (act === 'vis') {
+          const rep = await window.MX.api.StartWinDtStation(5, ids, true);
+          toastStartReport(rep, true, ids.length);
+          await window.MX.refreshBootstrap();
+        } else if (act === 'stop') {
+          const rep = await window.MX.api.StopWinDtStation(5, ids);
+          const n = (rep && typeof rep.stopped === 'number') ? rep.stopped : ids.length;
+          const q = (rep && Number(rep.cleared_scan_queue || 0)) || 0;
+          const extra = q > 0 ? ` · hủy ${q} hàng đợi quét` : '';
+          window.MX.toast(`⏹ Đã dừng ${n} acc Trạm 5${extra}.`, 'info');
+          await window.MX.refreshBootstrap();
+        } else if (act === 'reset') {
+          await window.MX.api.ResetWinDtDone(ids);
+          window.MX.toast(`↺ Đã mở khóa lại ${ids.length} acc Trạm 5.`, 'ok');
+          await window.MX.refreshBootstrap();
+        } else if (act === 'delete') {
+          if (!confirm(`Xóa ${ids.length} acc khỏi Trạm 5?`)) return;
+          await window.MX.api.DeleteWinDtAccounts(ids);
+          ids.forEach((id) => ui.selected.delete(id));
+          window.MX.toast(`🗑 Đã xóa ${ids.length} acc.`);
+          await window.MX.refreshBootstrap();
+        } else if (act.startsWith('hot:')) {
+          const sub = act.slice(4);
+          const [cmd, arg] = sub === 'flag_8' ? ['set_flag', '8']
+            : (sub === 'flag_0' ? ['set_flag', '0'] : [sub, '']);
+          const n = await window.MX.api.SendWinDtHotCommand(ids, cmd, arg);
+          window.MX.toast(`Đã gửi lệnh "${cmd}" tới ${n} acc.`, 'ok');
+        }
+      } catch (err) { window.MX.toast(String(err), 'err'); }
+    });
   }
 
   function updateBulkBar() {
@@ -245,29 +314,58 @@ window.MX.WinDtStage5UI = (function () {
   function bindEvents() {
     const targetIds = () => (ui.selected.size > 0 ? Array.from(ui.selected) : filterRows(rowsForS5()).map((r) => r.account.id));
     document.getElementById('st5-open-cfg').onclick = () => { if (window.MX.navigateToConfig) window.MX.navigateToConfig('s5'); };
+    document.getElementById('st5-q-accept-s4').onchange = async (e) => {
+      const on = e.target.checked;
+      try {
+        await window.MX.api.SetStage5QuickConfig({ stage5_auto_accept_from_s4: on });
+        await window.MX.refreshBootstrap();
+        window.MX.toast(on ? '📥 Đã BẬT tự nhận acc xong từ Trạm 4 → Trạm 5!' : 'Đã TẮT tự nhận từ Trạm 4 — Trạm 5 chạy độc lập theo acc tự nhập.', 'ok');
+      } catch (err) { window.MX.toast(String(err), 'err'); }
+    };
+    document.getElementById('st5-q-zero-stam').onchange = async (e) => {
+      const on = e.target.checked;
+      try {
+        await window.MX.api.SetStage5QuickConfig({ stage5_stop_on_zero_stamina: on });
+        await window.MX.refreshBootstrap();
+        window.MX.toast(on ? '🔋 Đã BẬT tự động Off khi hết thể lực (Trạm 5)!' : 'Đã TẮT tự Off khi hết thể lực (Trạm 5).', 'ok');
+      } catch (err) { window.MX.toast(String(err), 'err'); }
+    };
+    document.getElementById('st5-pull-s4').onclick = async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try {
+          const moved = await window.MX.api.MoveWinDtAccountsToStation5([], true);
+          window.MX.toast(moved > 0 ? `📥 Đã kéo ${moved} acc xong Trạm 4 sang Trạm 5!` : 'Chưa có acc xong Trạm 4 nào cần kéo.', moved > 0 ? 'ok' : 'info');
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
+    };
 
     document.getElementById('st5-mode-switch').onclick = async (e) => {
       const btn = e.target.closest('.hub-subbtn[data-mode]');
       if (!btn) return;
       const nextMode = btn.dataset.mode;
-      try {
-        await window.MX.api.SetStage5QuickConfig({ stage5_mode: nextMode });
-        ui.lastQuickSig = '';
-        await window.MX.refreshBootstrap();
-        window.MX.toast(
-          nextMode === 'solo_split'
-            ? '👤 Đã chuyển sang Tách Lẻ 1 Acc / 1 Khu — mỗi acc 1 khu riêng không trùng!'
-            : '🏰 Đã chuyển sang Up Theo Bang — chỉnh Map + Khu riêng cho từng Bang!',
-          'ok'
-        );
-      } catch (err) { window.MX.toast(String(err), 'err'); }
+      await withBusy(btn, async () => {
+        try {
+          await window.MX.api.SetStage5QuickConfig({ stage5_mode: nextMode });
+          ui.lastQuickSig = '';
+          ui.lastTableSig = '';
+          await window.MX.refreshBootstrap();
+          window.MX.toast(
+            nextMode === 'solo_split'
+              ? '👤 Đã chuyển sang Tách Lẻ 1 Acc / 1 Khu — mỗi acc 1 khu riêng không trùng!'
+              : '🏰 Đã chuyển sang Up Theo Bang — chỉnh Map + Khu riêng cho từng Bang!',
+            'ok'
+          );
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
 
     document.getElementById('st5-views').onclick = (e) => {
       const btn = e.target.closest('.hub-subbtn[data-v]');
       if (!btn) return;
       ui.view = btn.dataset.v;
-      paint();
+      ui.lastTableSig = '';
+      paint(true);
     };
 
     const mSearch = document.getElementById('st5-q-msearch');
@@ -286,22 +384,27 @@ window.MX.WinDtStage5UI = (function () {
       b.onclick = () => { const el = document.getElementById('st5-q-tpow'); if (el) el.value = b.dataset.v; };
     });
 
-    document.getElementById('st5-q-save').onclick = async () => {
+    document.getElementById('st5-q-save').onclick = async (e) => {
+      const btn = e.currentTarget;
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       const iVal = (id, def) => { const n = parseInt(document.getElementById(id)?.value, 10); return Number.isNaN(n) ? def : n; };
       const mapId = Math.max(0, Math.min(300, iVal('st5-q-mid', 19)));
       const zoneId = Math.max(-1, Math.min(99, iVal('st5-q-zid', -1)));
       const sMin = Math.max(0, Math.min(99, iVal('st5-q-smin', 0)));
       const sMax = Math.max(sMin, Math.min(99, iVal('st5-q-smax', 25)));
       const tPow = Math.max(0, iVal('st5-q-tpow', 0));
-      try {
-        await window.MX.api.SetStage5QuickConfig({
-          stage5_map_id: mapId, stage5_zone_id: zoneId,
-          stage5_solo_min_zone: sMin, stage5_solo_max_zone: sMax, stage5_target_power: tPow,
-        });
-        ui.lastQuickSig = '';
-        await window.MX.refreshBootstrap();
-        window.MX.toast(`✅ Đã lưu bãi Trạm 5: ${formatMapName(mapId)} (đồng bộ live ngay)!`, 'ok');
-      } catch (err) { window.MX.toast(String(err), 'err'); }
+      await withBusy(btn, async () => {
+        try {
+          await window.MX.api.SetStage5QuickConfig({
+            stage5_map_id: mapId, stage5_zone_id: zoneId,
+            stage5_solo_min_zone: sMin, stage5_solo_max_zone: sMax, stage5_target_power: tPow,
+          });
+          ui.lastQuickSig = '';
+          ui.lastTableSig = '';
+          await window.MX.refreshBootstrap();
+          window.MX.toast(`✅ Đã lưu bãi Trạm 5: ${formatMapName(mapId)} (đồng bộ live ngay)!`, 'ok');
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
 
     document.getElementById('st5-max-tabs').onchange = async (e) => {
@@ -310,31 +413,69 @@ window.MX.WinDtStage5UI = (function () {
       try { await window.MX.api.SetWinDtMaxTabs(n); window.MX.toast(`Đã lưu Luồng = ${n}.`, 'ok'); }
       catch (err) { window.MX.toast(String(err), 'err'); }
     };
-    document.getElementById('st5-scan-clan').onclick = async () => {
-      try {
-        const n = await window.MX.api.ScanWinDtStage5Clans(ui.selected.size > 0 ? Array.from(ui.selected) : []);
-        window.MX.toast(
-          n > 0 ? `🔍 Đang quét tên Bang ẩn cho ${n} acc (đọc xong tự đóng tab & tự tách khung Bang)!` : 'Tất cả acc Trạm 5 đều đã có tên Bang (hoặc đang chạy)!',
-          n > 0 ? 'ok' : 'info'
-        );
-      } catch (err) { window.MX.toast(String(err), 'err'); }
+    document.getElementById('st5-scan-clan').onclick = async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try {
+          const n = await window.MX.api.ScanWinDtStage5Clans(ui.selected.size > 0 ? Array.from(ui.selected) : []);
+          window.MX.toast(
+            n > 0 ? `🔍 Đang quét tên Bang ẩn cho ${n} acc (đọc xong tự đóng tab & tự tách khung Bang)!` : 'Tất cả acc Trạm 5 đều đã có tên Bang (hoặc đang chạy)!',
+            n > 0 ? 'ok' : 'info'
+          );
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
-    document.getElementById('st5-auto-hl').onclick = async () => {
-      try { await window.MX.api.SetWinDtAutoRunning(true, 'headless', 5); window.MX.toast('▶ Đã bật Xoay Ẩn Trạm 5 · Up Tự Do.', 'ok'); }
-      catch (err) { window.MX.toast(String(err), 'err'); }
+    const startAuto = async (btn, mode) => {
+      await withBusy(btn, async () => {
+        try {
+          const res = await window.MX.api.SetWinDtAutoRunning(true, mode, 5);
+          const lbl = mode === 'visible' ? 'Xoay Hiện' : 'Xoay Ẩn';
+          if (res && typeof res === 'object') {
+            if (Number(res.eligible || 0) === 0) {
+              window.MX.toast(`⚠ Trạm 5 chưa có acc chờ chạy — bấm ＋ Nhập Acc trước nhé!`, 'info');
+            } else if (res.capped) {
+              window.MX.toast(`⚠ Đã bật ${lbl} nhưng đầy trần Luồng (${res.total_running}/${res.max_tabs}) — tăng ô Luồng hoặc dừng bớt tab!`, 'err');
+            } else {
+              window.MX.toast(`▶ Đã bật ${lbl} Trạm 5 (${res.eligible} acc sẵn sàng).`, 'ok');
+            }
+          } else {
+            window.MX.toast(`▶ Đã bật ${lbl} Trạm 5 · Up Tự Do.`, 'ok');
+          }
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
-    document.getElementById('st5-auto-vis').onclick = async () => {
-      try { await window.MX.api.SetWinDtAutoRunning(true, 'visible', 5); window.MX.toast('▶ Đã bật Xoay Hiện Trạm 5 · Up Tự Do.', 'ok'); }
-      catch (err) { window.MX.toast(String(err), 'err'); }
+    document.getElementById('st5-auto-hl').onclick = (e) => startAuto(e.currentTarget, 'headless');
+    document.getElementById('st5-auto-vis').onclick = (e) => startAuto(e.currentTarget, 'visible');
+    document.getElementById('st5-auto-stop').onclick = async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try {
+          await window.MX.api.SetWinDtAutoRunning(false, '', 0);
+          window.MX.toast('⏸ Đã tạm dừng Xoay vòng Trạm 5.', 'info');
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
-    document.getElementById('st5-auto-stop').onclick = async () => {
-      try { await window.MX.api.SetWinDtAutoRunning(false, '', 0); window.MX.toast('⏸ Đã tạm dừng Xoay vòng Trạm 5.', 'info'); }
-      catch (err) { window.MX.toast(String(err), 'err'); }
-    };
-    document.getElementById('st5-stop').onclick = async () => {
-      const ids = ui.selected.size > 0 ? Array.from(ui.selected) : rowsForS5().filter((r) => r.runtime && r.runtime.running).map((r) => r.account.id);
-      if (!ids.length) { window.MX.toast('Không có acc nào đang chạy ở Trạm 5.', 'info'); return; }
-      await runBulk('stop', ids);
+    document.getElementById('st5-stop').onclick = async (e) => {
+      await withBusy(e.currentTarget, async () => {
+        try {
+          const ids = ui.selected.size > 0 ? Array.from(ui.selected) : [];
+          const rep = await window.MX.api.StopWinDtStation(5, ids);
+          const n = Number((rep && rep.stopped) || 0);
+          const q = Number((rep && rep.cleared_scan_queue) || 0);
+          const autoOff = Boolean(rep && rep.stopped_auto);
+          if (n === 0 && q === 0 && !autoOff) {
+            window.MX.toast('Không có acc hay hàng đợi nào đang chạy ở Trạm 5.', 'info');
+          } else {
+            const parts = [];
+            if (n > 0) parts.push(`dừng ${n} acc`);
+            if (q > 0) parts.push(`hủy ${q} hàng đợi quét Bang`);
+            if (autoOff) parts.push('tắt Xoay vòng');
+            window.MX.toast(`⏹ Trạm 5: đã ${parts.join(' · ')}.`, 'ok');
+          }
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); }
+      });
     };
     document.getElementById('st5-add').onclick = () => window.MX.WinDtModals.openAddModal({ stageOverride: 'free_farm' });
 
@@ -393,20 +534,25 @@ window.MX.WinDtStage5UI = (function () {
     };
 
     const tbody = document.getElementById('st5-tbody');
+    tbody.addEventListener('pointerdown', () => { ui.pointerHoldUntil = Date.now() + 500; }, true);
     tbody.addEventListener('change', (e) => {
       if (!e.target.classList.contains('s5-row-chk')) return;
       if (e.target.checked) ui.selected.add(e.target.dataset.id);
       else ui.selected.delete(e.target.dataset.id);
+      ui.lastTableSig = '';
       updateBulkBar();
     });
     tbody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]');
       if (!btn) return;
       e.stopPropagation();
+      ui.pointerHoldUntil = 0;
       if (btn.dataset.act === 'peek') {
-        try { await window.MX.api.PeekWinDtAccount(btn.dataset.id); } catch (err) { window.MX.toast(String(err), 'err'); }
+        await withBusy(btn, async () => {
+          try { await window.MX.api.PeekWinDtAccount(btn.dataset.id); } catch (err) { window.MX.toast(String(err), 'err'); }
+        });
       } else {
-        await runBulk(btn.dataset.act, [btn.dataset.id]);
+        await runBulk(btn.dataset.act, [btn.dataset.id], btn);
       }
     });
     tbody.addEventListener('contextmenu', (e) => {
@@ -419,7 +565,7 @@ window.MX.WinDtStage5UI = (function () {
     });
   }
 
-  function paint() {
+  function paint(force) {
     const snap = getSnap();
     const cfg = snap.config || {};
     const sum = snap.summary || {};
@@ -472,6 +618,16 @@ window.MX.WinDtStage5UI = (function () {
 
     const maxEl = document.getElementById('st5-max-tabs');
     if (maxEl && document.activeElement !== maxEl) maxEl.value = String(sum.max_tabs || cfg.max_tabs || 10);
+    const accS4El = document.getElementById('st5-q-accept-s4');
+    if (accS4El && document.activeElement !== accS4El) accS4El.checked = Boolean(cfg.stage5_auto_accept_from_s4);
+    const zStamEl = document.getElementById('st5-q-zero-stam');
+    if (zStamEl && document.activeElement !== zStamEl) zStamEl.checked = Boolean(cfg.stage5_stop_on_zero_stamina);
+    const pullS4Btn = document.getElementById('st5-pull-s4');
+    if (pullS4Btn) {
+      const s4Done = Number(sum.station4_done_count || 0);
+      pullS4Btn.style.display = s4Done > 0 ? '' : 'none';
+      if (s4Done > 0) pullS4Btn.textContent = `📥 Kéo xong Tr.4 (${s4Done})`;
+    }
 
     const unkCnt = baseRows.filter((r) => !(r.account.last_clan_id > 0 || (r.account.last_clan_name || '').trim() || (r.runtime && r.runtime.clan_name))).length;
     const scanBtn = document.getElementById('st5-scan-clan');
@@ -501,9 +657,9 @@ window.MX.WinDtStage5UI = (function () {
 
     if (showSquads && cardsUI) {
       cardsUI.render(sqBox, snap, {
-        onFilterClan: (sq, disp) => { ui.clanKey = sq.squad_key; ui.clanLbl = disp; ui.view = 'table'; paint(); },
-        onRunBulk: (act, ids) => runBulk(act, ids),
-      });
+        onFilterClan: (sq, disp) => { ui.clanKey = sq.squad_key; ui.clanLbl = disp; ui.view = 'table'; ui.lastTableSig = ''; paint(true); },
+        onRunBulk: (act, ids, btn) => runBulk(act, ids, btn),
+      }, Boolean(force));
       return;
     }
 
@@ -517,9 +673,13 @@ window.MX.WinDtStage5UI = (function () {
     for (const id of Array.from(ui.selected)) if (!valid.has(id)) ui.selected.delete(id);
 
     const tbody = document.getElementById('st5-tbody');
-    if (!tbody || tbody.matches(':active')) return;
+    if (!tbody || (!force && (tbody.matches(':active') || Date.now() < ui.pointerHoldUntil))) return;
     if (rows.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:34px;color:var(--text-dim);">Trạm 5 đang trống — bấm <b>＋ Nhập Acc</b> (nhận cả tk|mk và User) hoặc đẩy acc xong từ Trạm 4 sang!</td></tr>`;
+      const emptyHtml = `<tr><td colspan="9" style="text-align:center;padding:34px;color:var(--text-dim);">Trạm 5 đang trống — bấm <b>＋ Nhập Acc</b> (nhận cả tk|mk và User) hoặc đẩy acc xong từ Trạm 4 sang!</td></tr>`;
+      if (ui.lastTableSig !== emptyHtml) {
+        ui.lastTableSig = emptyHtml;
+        tbody.innerHTML = emptyHtml;
+      }
       updateBulkBar();
       return;
     }
@@ -535,7 +695,7 @@ window.MX.WinDtStage5UI = (function () {
       if (sq.clan_name) clanColorMap.set(`${sq.server_id}|n:${sq.clan_name.toLowerCase()}`, col);
     }
 
-    tbody.innerHTML = rows.map((r, idx) => {
+    const nextHtml = rows.map((r, idx) => {
       const a = r.account;
       const rt = r.runtime;
       const chk = ui.selected.has(a.id);
@@ -546,7 +706,12 @@ window.MX.WinDtStage5UI = (function () {
       const col = s4UI ? s4UI.resolveRowColor(r, clanColorMap) : null;
       const clanHtml = s4UI ? s4UI.renderClanPillHtml(rawClan, col, priv.isOn(), a.last_clan_id || rt.clan_id || '') : `<span class="small-sub">${esc(rawClan || '—')}</span>`;
       const pow = Math.max(Number(rt.power || 0), Number(a.reached_power || 0));
-      const statsTxt = inGame ? `HP:${fmt(rt.hp_goc)} · KI:${fmt(rt.mp_goc)} · SĐ:${rt.sd_goc || 0}` : 'Chưa vào game';
+      const statsTxt = inGame ? `HP:${fmt(rt.hp_goc)} · KI:${fmt(rt.mp_goc)} · SĐ:${rt.sd_goc || 0}${rt.max_stamina > 0 ? ` · TL:${rt.stamina}/${rt.max_stamina}` : ''}` : 'Chưa vào game';
+      const nowMs = Date.now();
+      const charmCnt = Object.values(rt.charm_expiries || a.charm_expiries || {}).filter((e) => Number(e) > nowMs + 30000).length;
+      const charmLine = rt.charm_summary
+        ? `<div class="small-sub" style="color:#67e8f9;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(rt.charm_summary)}">🔮 ${esc(rt.charm_summary)}</div>`
+        : (charmCnt > 0 ? `<div class="small-sub" style="color:#67e8f9;">🔮 Nhớ ${charmCnt} bùa còn hạn</div>` : '');
       const goalPow = a.target_power_override > 0 ? a.target_power_override : tPow;
       const goalTxt = goalPow > 0 ? fmt(goalPow) : '∞ 24/7';
       const mapLine = rt.map_name || (a.map_id > 0 ? formatMapName(a.map_id) : formatMapName(defMap));
@@ -556,6 +721,8 @@ window.MX.WinDtStage5UI = (function () {
 
       let stBadge = `<span class="badge b-idle">Chờ</span>`;
       if (a.done) stBadge = `<span class="badge b-done">✓ ĐẠT SM</span>`;
+      else if (rt.fsm_state === 'OFFLINE') stBadge = `<span class="badge b-idle" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">🔋 HẾT TL</span>`;
+      else if (rt.fsm_state === 'MAINT') stBadge = `<span class="badge b-warn">🌙 CHỜ BT</span>`;
       else if (rt.fsm_state === 'ERROR') stBadge = `<span class="badge b-err">LỖI</span>`;
       else if (rt.running) stBadge = `<span class="badge b-farm">${esc(rt.fsm_state || 'FARM')}</span>`;
 
@@ -579,6 +746,7 @@ window.MX.WinDtStage5UI = (function () {
           <td>
             <div style="font-weight:600;color:var(--accent-hover);">${fmt(pow)}</div>
             <div class="small-sub text-dim">${statsTxt}</div>
+            ${charmLine}
           </td>
           <td>
             <div style="font-weight:600;">${esc(goalTxt)}</div>
@@ -600,10 +768,14 @@ window.MX.WinDtStage5UI = (function () {
           </td>
         </tr>`;
     }).join('');
+    if (force || nextHtml !== ui.lastTableSig) {
+      ui.lastTableSig = nextHtml;
+      tbody.innerHTML = nextHtml;
+    }
     updateBulkBar();
   }
 
-  function render() {
+  function render(force) {
     const pane = document.getElementById('tab-st5');
     if (!pane) return;
     if (!ui.init) {
@@ -611,7 +783,7 @@ window.MX.WinDtStage5UI = (function () {
       bindEvents();
       ui.init = true;
     }
-    paint();
+    paint(Boolean(force));
   }
 
   return { render };

@@ -330,7 +330,7 @@ impl Manager {
         // Not active in Swarm yet -> start in requested mode for the owning zone
         let id_vec = vec![account_id.to_string()];
         match zone_of(account_id) {
-            ZoneKind::WinDt => self.start_windt_accounts(&id_vec, visible).await,
+            ZoneKind::WinDt => { let _ = self.start_windt_accounts(&id_vec, visible).await; }
             ZoneKind::Skill => self.start_skill_accounts(&id_vec, visible).await,
             ZoneKind::Tab1 => {
                 if visible {

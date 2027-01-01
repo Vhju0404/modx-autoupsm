@@ -260,12 +260,25 @@ window.MX.WinDtStationUI = (function () {
     try {
       if (act === 'edit') window.MX.WinDtModals.openEditModal(ids[0]);
       else if (act === 'assign') window.MX.WinDtModals.openBulkAssignModal(ids);
-      else if (act === 'hl') {
-        await window.MX.api.StartWinDtStation(stNum, ids, false);
-        window.MX.toast(stNum === 3 ? `Đã bật / hẹn giờ ngủ ĐHVT (Ẩn) cho ${ids.length} acc.` : `Đang chạy ẩn ${ids.length} acc Trạm ${stNum}.`, 'ok');
-      } else if (act === 'vis') {
-        await window.MX.api.StartWinDtStation(stNum, ids, true);
-        window.MX.toast(stNum === 3 ? `Đã bật / hẹn giờ ngủ ĐHVT (Hiện) cho ${ids.length} acc.` : `Đang chạy hiện ${ids.length} acc Trạm ${stNum}.`, 'ok');
+      else if (act === 'hl' || act === 'vis') {
+        const vis = act === 'vis';
+        const rep = await window.MX.api.StartWinDtStation(stNum, ids, vis);
+        const started = rep && typeof rep === 'object'
+          ? (Number(rep.launched || 0) + Number(rep.switched_mode || 0) + Number(rep.slept || 0))
+          : ids.length;
+        const capped = rep && typeof rep === 'object' ? Number(rep.capped_by_max_tabs || 0) : 0;
+        if (started === 0 && capped > 0) {
+          window.MX.toast(`⚠ Đầy trần Luồng (${rep.total_running}/${rep.max_tabs}) — tăng ô Luồng hoặc dừng bớt tab!`, 'err');
+        } else if (capped > 0) {
+          window.MX.toast(`Đã mở ${started} acc Trạm ${stNum} · còn ${capped} acc chờ vì đầy Luồng (${rep.total_running}/${rep.max_tabs}).`, 'info');
+        } else {
+          window.MX.toast(
+            stNum === 3
+              ? `Đã bật / hẹn giờ ngủ ĐHVT (${vis ? 'Hiện' : 'Ẩn'}) cho ${started || ids.length} acc.`
+              : `Đang chạy ${vis ? 'hiện' : 'ẩn'} ${started || ids.length} acc Trạm ${stNum}.`,
+            'ok'
+          );
+        }
       } else if (act === 'stop') {
         await window.MX.api.StopWinDtAccounts(ids);
         window.MX.toast(`Đã dừng ${ids.length} acc Trạm ${stNum}.`);
@@ -661,6 +674,8 @@ window.MX.WinDtStationUI = (function () {
 
       let stBadge = `<span class="badge b-idle">Chờ</span>`;
       if (isS4Done(tid, tidx) && stNum === 4) stBadge = `<span class="badge b-done">✓ XONG TR.ÚY</span>`;
+      else if (rt.fsm_state === 'OFFLINE') stBadge = `<span class="badge b-idle" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">🔋 HẾT TL</span>`;
+      else if (rt.fsm_state === 'MAINT') stBadge = `<span class="badge b-warn">🌙 CHỜ BT</span>`;
       else if (rt.fsm_state === 'ERROR') stBadge = `<span class="badge b-err">LỖI</span>`;
       else if (rt.sleeping || rt.fsm_state === 'SLEEP') stBadge = `<span class="badge b-sky">NGỦ HẸN GIỜ</span>`;
       else if (rt.dhvt_in_ring || rt.map_id === 51) stBadge = `<span class="badge b-farm">TRÊN ĐÀI</span>`;

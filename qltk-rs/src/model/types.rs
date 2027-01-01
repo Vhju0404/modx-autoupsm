@@ -8,12 +8,28 @@ fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 fn is_false(v: &bool) -> bool { !*v }
 fn default_true() -> bool { true }
 fn default_neg_one() -> i32 { -1 }
+fn default_maint_exit_min() -> i32 { 5 }
+fn default_maint_relogin_min() -> i32 { 30 }
 
 fn null_default_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     Ok(<Option<bool> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(true))
+}
+
+fn null_default_maint_exit<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<i32> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(5))
+}
+
+fn null_default_maint_relogin<'de, D>(deserializer: D) -> Result<i32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(<Option<i32> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(30))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -427,6 +443,8 @@ pub struct FarmProfile {
     pub stage4_wait_party_sec: i32,
     #[serde(default, deserialize_with = "null_default")]
     pub stage4_allow_gems: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stop_on_zero_stamina: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -686,6 +704,16 @@ pub struct AppSettings {
     pub maintenance_start: String,
     #[serde(default, deserialize_with = "null_default")]
     pub maintenance_end: String,
+    #[serde(default = "default_maint_exit_min", deserialize_with = "null_default_maint_exit")]
+    pub maint_exit_before_min: i32,
+    #[serde(default = "default_maint_relogin_min", deserialize_with = "null_default_maint_relogin")]
+    pub maint_relogin_after_min: i32,
+    #[serde(default = "default_true", deserialize_with = "null_default_true")]
+    pub maint_auto_probe_relogin: bool,
+    #[serde(default = "default_true", deserialize_with = "null_default_true")]
+    pub maint_login_on_maint: bool,
+    #[serde(default = "default_true", deserialize_with = "null_default_true")]
+    pub maint_notify_telegram: bool,
 
     #[serde(default, deserialize_with = "null_default")]
     pub telegram_enabled: bool,
@@ -733,6 +761,14 @@ pub struct DashboardSummary {
     pub in_maintenance: bool,
     pub outside_schedule: bool,
     pub maint_reason: String,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub maint_notice_at_ms: i64,
+    #[serde(skip_serializing_if = "is_zero_i64")]
+    pub maint_relogin_at_ms: i64,
+    #[serde(skip_serializing_if = "is_zero_i32")]
+    pub maint_countdown_secs: i32,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub maint_queued_count: usize,
     pub ui_port: i32,
     #[serde(skip_serializing_if = "is_false")]
     pub sync_locked: bool,

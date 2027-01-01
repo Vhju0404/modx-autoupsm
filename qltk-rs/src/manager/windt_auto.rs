@@ -66,7 +66,7 @@ pub fn select_next_windt_rotation_batch(
             continue;
         }
         if let Some(rt) = runtimes.get(&acc.id) {
-            if rt.running || rt.fsm_state == "ERROR" {
+            if rt.running || matches!(rt.fsm_state.as_str(), "ERROR" | "OFFLINE" | "MAINT") {
                 continue;
             }
         }
@@ -143,9 +143,10 @@ impl Manager {
             let to_lbl = crate::model::WinDtConfig::stage_short_label(to_st);
             self.add_log("LOOT", uname, &format!("[Win DT] ⚡ Xong {} → tự chuyển sang {}!", from_lbl, to_lbl));
             let keep_live = matches!(wcfg.on_milestone_done.as_str(), "stand_home" | "keep_farming");
-            let (was_headless, was_manual, auto_on) = {
+            let (was_headless, was_manual, auto_on, auto_st) = {
                 let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 let auto_on = live.auto_running;
+                let auto_st = live.auto_run_station;
                 let was_manual = live.manual_override.contains(account_id);
                 live.last_group_sig.remove(account_id);
                 if !keep_live {
@@ -155,12 +156,13 @@ impl Manager {
                 let was_hl = rt.headless;
                 rt.fsm_state = if keep_live { "TRAVEL".into() } else { "IDLE".into() };
                 rt.status_text = format!("⚡ Tự chuyển sang {}...", to_lbl);
-                (was_hl, was_manual, auto_on)
+                (was_hl, was_manual, auto_on, auto_st)
             };
             if keep_live {
                 self.push_windt_account_update(account_id);
             } else {
-                let (should_manual_restart, arm_dhvt_sleep) = if was_manual && !auto_on {
+                let s5_auto_fed = to_st == "free_farm" && wcfg.stage5_auto_start_fed && (!auto_on || auto_st != 5);
+                let (should_manual_restart, arm_dhvt_sleep) = if s5_auto_fed || (was_manual && !auto_on) {
                     if let Some(a) = acc_after.as_ref() {
                         if wcfg.dhvt_wait_mode == "sleep"
                             && wcfg.is_dhvt_stage_for_account(Some(a))
@@ -227,31 +229,68 @@ impl Manager {
         }
     }
 
-    pub fn set_windt_auto_running(&self, on: bool, mode: &str) {
-        self.set_windt_auto_running_station(on, mode, 0);
+    pub fn set_windt_auto_running(self: &Arc<Self>, on: bool, mode: &str) {
+        let _ = self.set_windt_auto_running_station(on, mode, 0);
     }
 
-    pub fn set_windt_auto_running_station(&self, on: bool, mode: &str, station: u8) {
+    pub fn set_windt_auto_running_station(
+        self: &Arc<Self>,
+        on: bool,
+        mode: &str,
+        station: u8,
+    ) -> super::windt_stage5_ops::SetWinDtAutoResult {
         let clean = match mode.trim().to_ascii_lowercase().as_str() {
             "visible" => "visible",
             _ => "headless",
         };
         let st_scope = if matches!(station, 2 | 3 | 4 | 5) { station } else { 0 };
+        let wcfg = self.store.get_windt_config();
+        let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
         if on {
             self.clear_dynamic_maintenance();
             if st_scope > 0 {
                 self.ensure_station_accounts_promoted(st_scope);
             }
         }
-        {
+        let all_accs = self.store.get_windt_accounts();
+        let (eligible, total_running) = {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             live.auto_running = on;
             live.auto_run_mode = if on { clean.to_string() } else { String::new() };
             live.auto_run_station = if on { st_scope } else { 0 };
             if on {
                 live.manual_override.clear();
+                if st_scope == 5 {
+                    live.s5.scan_only.clear();
+                    live.s5.scan_queue.clear();
+                }
+                // Revive previously errored accounts in this station so manual Xoay always retries cleanly
+                for a in &all_accs {
+                    let st = super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
+                    let in_scope = if st_scope == 0 { st != 5 } else { st == st_scope };
+                    if in_scope && !a.done {
+                        if let Some(rt) = live.runtimes.get_mut(&a.id) {
+                            if !rt.running && matches!(rt.fsm_state.as_str(), "ERROR" | "OFFLINE") {
+                                rt.fsm_state = "IDLE".into();
+                                rt.last_error.clear();
+                                rt.status_text = if st == 5 { "Sẵn sàng (Up Tự Do)".into() } else { "Sẵn sàng (thử lại)".into() };
+                            }
+                        }
+                    }
+                }
             }
-        }
+            let elig = all_accs
+                .iter()
+                .filter(|a| {
+                    let st = super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
+                    let in_scope = if st_scope == 0 { st != 5 } else { st == st_scope };
+                    in_scope && !a.done && !live.runtimes.get(&a.id).map(|r| r.running).unwrap_or(false)
+                })
+                .count();
+            let running = live.runtimes.values().filter(|r| r.running).count();
+            (elig, running)
+        };
+        let capped = on && eligible > 0 && total_running >= max_tabs;
         let scope_lbl = match st_scope {
             2 => "Trạm 2 · 15M",
             3 => "Trạm 3 · ĐHVT",
@@ -260,19 +299,42 @@ impl Manager {
             _ => "Xuyên Trạm 2→4",
         };
         self.add_log(
-            "INFO",
+            if capped { "WARN" } else { "INFO" },
             "WinDT",
             &if on {
-                format!(
-                    "Bật Auto Xoay Vòng {} ({})",
-                    scope_lbl,
-                    if clean == "visible" { "Chạy Hiện" } else { "Chạy Ẩn" }
-                )
+                if eligible == 0 {
+                    format!("Bật Xoay {} — hiện chưa có acc chờ chạy ở trạm này", scope_lbl)
+                } else if capped {
+                    format!(
+                        "⚠ Bật Xoay {} nhưng đang đầy trần Luồng ({}/{}) — tăng ô Luồng hoặc dừng bớt tab!",
+                        scope_lbl, total_running, max_tabs
+                    )
+                } else {
+                    format!(
+                        "Bật Auto Xoay Vòng {} ({}, {} acc sẵn sàng)",
+                        scope_lbl,
+                        if clean == "visible" { "Chạy Hiện" } else { "Chạy Ẩn" },
+                        eligible
+                    )
+                }
             } else {
                 "Đã tạm dừng Auto Xoay Vòng Win DT".into()
             },
         );
         self.notify_ui();
+        if on && eligible > 0 && !capped {
+            let mgr = self.clone();
+            tokio::spawn(async move {
+                mgr.tick_windt_supervisor().await;
+            });
+        }
+        super::windt_stage5_ops::SetWinDtAutoResult {
+            ok: on,
+            eligible,
+            total_running,
+            max_tabs,
+            capped,
+        }
     }
 
     pub fn set_windt_max_tabs(&self, max_tabs: i32) -> Result<i32, String> {
@@ -302,7 +364,8 @@ impl Manager {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             for id in &running_ids {
                 if let Some(rt) = live.runtimes.get_mut(id) {
-                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "OFFLINE") {
+                        rt.fsm_state = "MAINT".into();
                         rt.status_text = reason.to_string();
                     }
                 }

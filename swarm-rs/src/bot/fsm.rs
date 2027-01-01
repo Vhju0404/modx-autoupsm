@@ -58,6 +58,7 @@ pub struct BotFsm {
     pub group_drop: GroupDropEngine,
     pub clan_bean: ClanBeanEngine,
     pub survival: SurvivalEngine,
+    pub stamina_wd: crate::bot::maint_stamina::StaminaWatchdog,
     pub quest: QuestEngine,
     pub combat: CombatEngine,
     pub nav: Navigator,
@@ -98,7 +99,7 @@ impl BotFsm {
             challenge: crate::bot::challenge::ChallengeEngine::default(), charm,
             skill3: Skill3Engine::default(), skill_learn: SkillLearnEngine::default(),
             shop_gear, group_drop: GroupDropEngine::new(), clan_bean: ClanBeanEngine::default(),
-            survival: SurvivalEngine::default(), quest: QuestEngine::default(),
+            survival: SurvivalEngine::default(), stamina_wd: Default::default(), quest: QuestEngine::default(),
             combat: CombatEngine::default(), nav: Navigator::default(),
             fsm_state: "LOGIN".into(), status_text: "Khởi động IOCP...".into(),
             milestone_sent: false, last_task_sig: String::new(),
@@ -145,26 +146,20 @@ impl BotFsm {
         self.combat.sell_started_ms = 0; self.combat.sell_quoted_idx = None;
         self.combat.locked_mob_id = None; self.combat.watchdog.reset();
         self.quest.last_step_sig.clear(); self.quest.step_entered_ms = 0;
-        self.survival.on_reconnect();
+        self.survival.on_reconnect(); self.stamina_wd.on_reconnect();
     }
 
     pub fn on_server_notice(&mut self, text: &str, st: &SessionState, now_ms: i64, events: &mut Vec<BotEvent>) {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() { return; }
+        if let Some(rem_secs) = crate::bot::maint_stamina::parse_maintenance_remaining_secs(text) {
+            if rem_secs > 0 { events.push(BotEvent::Custom("maint_countdown".into(), format!("{}|{}", rem_secs, text))); }
+            else { events.push(BotEvent::ServerMaintenance(text.to_string())); }
             return;
         }
         match classify_maintenance(text) {
-            MaintenanceKind::AdvanceWarning => {
-                events.push(BotEvent::MaintNotice(text.to_string()));
-                return;
-            }
-            MaintenanceKind::Imminent => {
-                events.push(BotEvent::ServerMaintenance(format!("imminent|{}", text)));
-                return;
-            }
-            MaintenanceKind::Active => {
-                events.push(BotEvent::ServerMaintenance(text.to_string()));
-                return;
-            }
+            MaintenanceKind::AdvanceWarning => { events.push(BotEvent::MaintNotice(text.to_string())); return; }
+            MaintenanceKind::Imminent => { events.push(BotEvent::ServerMaintenance(format!("imminent|{}", text))); return; }
+            MaintenanceKind::Active => { events.push(BotEvent::ServerMaintenance(text.to_string())); return; }
             MaintenanceKind::None => {}
         }
         let f = fold_vi(text);
@@ -188,6 +183,7 @@ impl BotFsm {
         self.charm.on_server_notice(text);
         self.clan_create.on_server_notice(text);
         self.survival.on_server_notice_with_gems(text, crate::bot::survival::SurvivalEngine::available_gems(st), now_ms);
+        self.stamina_wd.on_server_notice(text, now_ms);
         self.group_drop.on_server_notice(text, now_ms);
         self.clan_bean.on_server_notice(text, now_ms);
         self.skill_learn.on_server_notice(text, now_ms, events);
@@ -429,9 +425,11 @@ impl BotFsm {
             if let Some((label, want_sw)) = self.survival.handle_wild_boss_dodge(st, &self.nav, false, now_ms, &mut out) {
                 self.skill3.abort_charge(st, now_ms, &mut out);
                 if want_sw {
+                    if is_group_top && eff_zid_top >= 0 && st.zone_id == eff_zid_top {
+                        events.push(BotEvent::Custom("boss_zone".into(), format!("{}:{}", st.map_id, st.zone_id)));
+                    }
                     if is_group_top && group_zone_pinned && eff_zid_top >= 0 {
                         if st.zone_id != eff_zid_top { self.combat.request_zone_switch(eff_zid_top); }
-                        else { events.push(BotEvent::Custom("boss_zone".into(), format!("{}:{}", st.map_id, st.zone_id))); }
                     } else { self.combat.request_zone_switch(-1); }
                 }
                 self.combat.in_quest_combat = false;
@@ -445,6 +443,14 @@ impl BotFsm {
         // Home-first recovery (eat free chicken leg before beans/TTNL) & outside-home Skill3/Bean
         if self.tick_home_and_survival(st, graph, world, now_ms, &mut out) {
             return (out, events);
+        }
+        if !on_dhvt_ring && !in_camp {
+            if let Some(smsg) = self.stamina_wd.tick(st, &self.profile, self.world_entered_ms, now_ms) {
+                self.set_state("OFFLINE", &smsg);
+                events.push(BotEvent::Custom("zero_stamina_stop".into(), smsg));
+                events.push(BotEvent::RequestExit);
+                return (out, events);
+            }
         }
 
         // Smart potential & auto-equip (nhường TN cho Sư Phụ nếu đang bật prioritize_skill)

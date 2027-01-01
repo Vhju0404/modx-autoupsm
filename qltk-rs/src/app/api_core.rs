@@ -375,6 +375,11 @@ impl App {
                 self.mgr.clear_logs();
                 Ok(Some(Value::Bool(true)))
             }
+            "ResumeMaintenanceNow" => {
+                self.mgr.resume_after_maintenance(true).await;
+                self.bump_and_emit_now();
+                Ok(Some(Value::Bool(true)))
+            }
             "OpenDataFolder" => {
                 util::open_folder_explorer(self.store.data_dir());
                 Ok(Some(Value::Bool(true)))

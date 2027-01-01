@@ -88,7 +88,11 @@ window.MX.ProfilesTab = (function () {
     let matchedCur = curVal < 0;
     for (const m of presets) {
       if (m.id < 0) continue;
-      const label = `[${m.id}] ${m.name} (${m.planet || 'Chung'})`;
+      const nm = String(m.name || '');
+      const pl = m.planet || 'Chung';
+      const hasPref = /^\d+\s*[—-]/.test(nm);
+      const hasPl = Boolean(pl) && nm.includes(`(${pl})`);
+      const label = hasPref ? (hasPl ? nm : `${nm} (${pl})`) : `[${m.id}] ${nm}${hasPl ? '' : ` (${pl})`}`;
       if (q && !label.toLowerCase().includes(q) && String(m.id) !== q) continue;
       if (m.id === curVal) matchedCur = true;
       html += `<option value="${m.id}" ${m.id === curVal ? 'selected' : ''}>${window.MX.esc(label)}</option>`;
@@ -459,7 +463,8 @@ window.MX.ProfilesTab = (function () {
               <label class="check-row"><input type="checkbox" id="p-sell" ${p.auto_sell_trash !== false ? 'checked' : ''} /> Full túi tự đi bán rác lấy vàng</label>
               <label class="check-row"><input type="checkbox" id="p-askbean" ${p.auto_ask_clan_bean !== false ? 'checked' : ''} /> 🫘 Tự xin đậu Bang (mỗi 5 phút)</label>
               <label class="check-row"><input type="checkbox" id="p-donatebean" ${p.auto_donate_clan_bean !== false ? 'checked' : ''} /> 🤲 Tự cho đậu Bang (có đậu mới cho)</label>
-              <label class="check-row"><input type="checkbox" id="p-buycharm" ${p.auto_buy_charm ? 'checked' : ''} /> Tự mua Bùa Hạt Mít (hỗ trợ cả Ngọc Xanh &amp; Hồng Ngọc · luôn tiện tay nhận Bùa 1h miễn phí)</label>
+              <label class="check-row"><input type="checkbox" id="p-zerostam" ${p.stop_on_zero_stamina ? 'checked' : ''} /> 🔋 <b>Hết thể lực (0/max) thì tự động Off (offline)</b></label>
+              <label class="check-row"><input type="checkbox" id="p-buycharm" ${p.auto_buy_charm ? 'checked' : ''} /> Tự mua Bùa Hạt Mít (hỗ trợ cả Ngọc Xanh &amp; Hồng Ngọc · luôn tiện tay nhận Bùa 1h miễn phí · tự nhớ hạn)</label>
             </div>
             <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
               <span class="small-sub">Thời hạn mua Bùa:</span>
@@ -720,6 +725,7 @@ window.MX.ProfilesTab = (function () {
           auto_sell_trash: document.getElementById('p-sell').checked,
           auto_ask_clan_bean: document.getElementById('p-askbean').checked,
           auto_donate_clan_bean: document.getElementById('p-donatebean').checked,
+          stop_on_zero_stamina: Boolean(document.getElementById('p-zerostam')?.checked),
           auto_flag_type: Math.max(0, Math.min(8, intInput('p-autoflag', 0))),
           auto_buy_charm: document.getElementById('p-buycharm').checked,
           charm_duration: document.getElementById('p-charmdur').value || '1h',

@@ -289,7 +289,10 @@ impl Manager {
             .filter(|(_, &exp)| exp > cutoff)
             .map(|(k, &v)| (k.clone(), v))
             .collect();
-        let _ = self.store.mutate_accounts(|accs| {
+        if clean.is_empty() {
+            return;
+        }
+        let update_list = |accs: &mut Vec<Account>| -> bool {
             for a in accs.iter_mut() {
                 if a.id == account_id {
                     let mut changed = a.charm_expiries.len() != clean.len();
@@ -309,7 +312,12 @@ impl Manager {
                 }
             }
             false
-        });
+        };
+        if super::windt::is_windt_session_id(account_id) {
+            let _ = self.store.mutate_windt_accounts(update_list);
+        } else {
+            let _ = self.store.mutate_accounts(update_list);
+        }
     }
 
     pub fn send_skill_learn_sync_on_hello(&self, acc: &Account) {

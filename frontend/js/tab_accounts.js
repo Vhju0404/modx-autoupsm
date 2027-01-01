@@ -426,6 +426,8 @@ window.MX.AccountsTab = (function () {
       case 'ZONE': return `<span class="badge b-store">🧭 DI CHUYỂN</span>`;
       case 'LOGIN': return `<span class="badge b-buff">🔑 ĐĂNG NHẬP</span>`;
       case 'DEAD': return `<span class="badge b-err">💀 HỒI SINH</span>`;
+      case 'OFFLINE': return `<span class="badge b-idle" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">🔋 HẾT TL</span>`;
+      case 'MAINT': return `<span class="badge b-warn">🌙 CHỜ BT</span>`;
       case 'ERROR': return `<span class="badge b-err">⚠ LỖI</span>`;
       default: return `<span class="badge b-idle">● NGHỈ</span>`;
     }

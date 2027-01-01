@@ -665,15 +665,11 @@ impl Manager {
                     }
                 }
             }
-            "title_acquired" => {
-                self.add_log("LOOT", &acc.username, &format!("[TITLE] {}", e.message));
-            }
-            "maint_notice" => {
-                self.add_log("WARN", &acc.username, &e.message);
-            }
-            "server_maintenance" => {
-                self.handle_server_maintenance_event(&acc.username, &acc.server_id, &e.message);
-            }
+            "title_acquired" => { self.add_log("LOOT", &acc.username, &format!("[TITLE] {}", e.message)); }
+            "maint_notice" => { self.add_log("WARN", &acc.username, &e.message); }
+            "maint_countdown" => { self.on_maint_countdown_notice(&acc.username, &acc.server_id, &e.message); }
+            "server_maintenance" => { self.handle_server_maintenance_event(&acc.username, &acc.server_id, &e.message); }
+            "zero_stamina_stop" => { self.handle_zero_stamina_stop(account_id, &e.message); }
             "fatal_error" => {
                 {
                     let mut st = self.state.lock().unwrap();
@@ -751,7 +747,7 @@ impl Manager {
                 rt.connected = false;
                 if !alive {
                     rt.running = false; rt.pid = 0; rt.launch_seq = 0;
-                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                    if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "OFFLINE" | "MAINT") {
                         rt.fsm_state = "IDLE".into();
                         rt.status_text = "Đã ngắt kết nối".into();
                     }
@@ -784,7 +780,7 @@ impl Manager {
                     rt.fsm_state = "ERROR".into();
                     rt.status_text = reason.to_string();
                     rt.last_error = reason.to_string();
-                } else if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                } else if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "OFFLINE" | "MAINT") {
                     rt.fsm_state = "IDLE".into();
                     rt.status_text = if reason.is_empty() { "Tab đã thoát".into() } else { format!("Tab vừa thoát: {}", reason) };
                 }

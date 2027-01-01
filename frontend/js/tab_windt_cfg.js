@@ -391,42 +391,7 @@ window.MX.WinDtCfgUI = (function () {
         </div>
       </div>
 
-      <div id="wdt-pane-s5" class="wdt-step-pane" style="display:${activeStep === 's5' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
-        <div class="card">
-          <div class="card-title">
-            <span>⚡ Trạm 5 · Up Tự Do — Bãi Mặc Định · Tách Khu · Chỉ Số Gốc Riêng</span>
-            <span class="small-sub">Tắt cứng NV / ĐHVT / Doanh Trại · dùng chung TĐLT · Bùa · Cờ · Đồ · Skill</span>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label>Chế độ chia khu Trạm 5</label>
-              <select id="wdt-s5-mode">
-                <option value="clan" ${cfg.stage5_mode !== 'solo_split' ? 'selected' : ''}>🏰 Up Theo Bang (chỉnh Map + Khu riêng từng Bang)</option>
-                <option value="solo_split" ${cfg.stage5_mode === 'solo_split' ? 'selected' : ''}>👤 Tách Lẻ 1 Acc / 1 Khu (tự chia khu không trùng)</option>
-              </select>
-            </div>
-            <div class="field"><label>⚡ Mốc SM dừng (0 = treo 24/7 vô hạn)</label><input type="number" id="wdt-s5-tpow" value="${cfg.stage5_target_power || 0}" min="0" step="1000000" /></div>
-            <div class="field" style="grid-column:span 2;">
-              <label>📍 Map mặc định Trạm 5</label>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <input type="text" id="wdt-s5-msearch" placeholder="🔎 Tìm tên / ID map..." style="width:155px;" />
-                <select id="wdt-s5-msel" style="flex:1;min-width:210px;">${mapOpts(typeof cfg.stage5_map_id === 'number' ? cfg.stage5_map_id : 19)}</select>
-                <input type="number" id="wdt-s5-mid" value="${typeof cfg.stage5_map_id === 'number' ? cfg.stage5_map_id : 19}" min="0" max="300" style="width:74px;" />
-              </div>
-            </div>
-            <div class="field"><label>🚪 Khu mặc định chế độ Bang (-1 = tự gom trống)</label><input type="number" id="wdt-s5-zid" value="${typeof cfg.stage5_zone_id === 'number' ? cfg.stage5_zone_id : -1}" min="-1" max="99" /></div>
-            <div class="field"><label>🔀 Dải khu Tách Lẻ (Từ K → Đến K)</label>
-              <div style="display:flex;gap:6px;">
-                <input type="number" id="wdt-s5-smin" value="${typeof cfg.stage5_solo_min_zone === 'number' ? cfg.stage5_solo_min_zone : 0}" min="0" max="99" style="width:50%;" />
-                <input type="number" id="wdt-s5-smax" value="${typeof cfg.stage5_solo_max_zone === 'number' ? cfg.stage5_solo_max_zone : 25}" min="0" max="99" style="width:50%;" />
-              </div>
-            </div>
-            <div class="field"><label>Mốc HP Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-hp" value="${cfg.stage5_target_hp || 0}" min="0" /></div>
-            <div class="field"><label>Mốc KI Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-ki" value="${cfg.stage5_target_ki || 0}" min="0" /></div>
-            <div class="field"><label>Giới hạn SĐ Gốc Trạm 5 (0 = theo Trạm 2)</label><input type="number" id="wdt-s5-sd" value="${cfg.stage5_target_sd || 0}" min="0" /></div>
-          </div>
-        </div>
-      </div>
+      ${window.MX.WinDtS5CfgUI ? window.MX.WinDtS5CfgUI.renderPane(cfg, activeStep, mapOpts) : ''}
 
       <div id="wdt-pane-common" class="wdt-step-pane" style="display:${activeStep === 'common' ? 'flex' : 'none'};flex-direction:column;gap:10px;">
         <div class="card">
@@ -504,6 +469,15 @@ window.MX.WinDtCfgUI = (function () {
             <label class="check-row"><input type="checkbox" id="wdt-skill3" ${cfg.auto_skill3 !== false ? 'checked' : ''} /> ✨ Tự dùng Skill 3</label>
             <label class="check-row"><input type="checkbox" id="wdt-nmheal" ${cfg.nm_heal_team !== false ? 'checked' : ''} /> 💚 Namek buff đồng đội</label>
           </div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <span class="small-sub">Thời hạn mua Bùa (Chung):</span>
+            <select id="wdt-charmdur" style="width:140px;">
+              <option value="1h" ${(!cfg.charm_duration || cfg.charm_duration === '1h') ? 'selected' : ''}>1 Giờ</option>
+              <option value="8h" ${cfg.charm_duration === '8h' ? 'selected' : ''}>8 Giờ</option>
+              <option value="1m" ${cfg.charm_duration === '1m' ? 'selected' : ''}>1 Tháng</option>
+            </select>
+            <span class="small-sub" style="color:var(--green);">✓ Tự nhớ hạn bùa xuống đĩa, bật lại không chạy ra check</span>
+          </div>
           <div class="check-grid" style="margin-top:6px;">
             ${CHARM_LIST.map((c) => `<label class="check-row"><input type="checkbox" class="wdt-charm" value="${c.id}" ${charmSet.has(c.id) ? 'checked' : ''} /> ${c.name}</label>`).join('')}
           </div>
@@ -555,7 +529,7 @@ window.MX.WinDtCfgUI = (function () {
 
     bindMapPicker('wdt-farmmap-search', 'wdt-farmmap-sel', 'wdt-farmmap-id');
     bindMapPicker('wdt-s4-up25-search', 'wdt-s4-up25-sel', 'wdt-s4-up25-map');
-    bindMapPicker('wdt-s5-msearch', 'wdt-s5-msel', 'wdt-s5-mid');
+    if (window.MX.WinDtS5CfgUI) window.MX.WinDtS5CfgUI.bindPane(box, cfg, bindMapPicker);
 
     const stageEl = document.getElementById('wdt-stage');
     if (stageEl) {
@@ -685,7 +659,7 @@ window.MX.WinDtCfgUI = (function () {
         drop_item_ids: parseIntList(shareDropOn ? customDrop.ids : val('wdt-dropids')),
         drop_speed_ms: effCustomSpd,
         auto_shop_gear_enabled: chk('wdt-shopgear'), auto_shop_gear_milestones: parsePowList(val('wdt-sgmiles')),
-        auto_buy_charm: chk('wdt-buycharm'), charm_ids: charmIds,
+        auto_buy_charm: chk('wdt-buycharm'), charm_duration: val('wdt-charmdur', cfg.charm_duration || '1h'), charm_ids: charmIds,
         auto_skill3: chk('wdt-skill3'), nm_heal_team: chk('wdt-nmheal'),
         attack_skill_mode: val('wdt-skillmode', 'auto_all'),
         attack_skill_ids: skillIds.length > 0 ? skillIds : [0, 2, 4, 17],
@@ -702,15 +676,7 @@ window.MX.WinDtCfgUI = (function () {
         stage4_min_party: Math.max(2, Math.min(10, iVal('wdt-s4-minparty', 2))),
         stage4_wait_party_sec: Math.max(5, Math.min(120, iVal('wdt-s4-waitsec', 25))),
         stage4_allow_gems: chk('wdt-s4-gems'),
-        stage5_mode: val('wdt-s5-mode', cfg.stage5_mode || 'clan'),
-        stage5_map_id: Math.max(0, Math.min(300, iVal('wdt-s5-mid', cfg.stage5_map_id ?? 19))),
-        stage5_zone_id: Math.max(-1, Math.min(99, iVal('wdt-s5-zid', cfg.stage5_zone_id ?? -1))),
-        stage5_solo_min_zone: Math.max(0, Math.min(99, iVal('wdt-s5-smin', cfg.stage5_solo_min_zone ?? 0))),
-        stage5_solo_max_zone: Math.max(0, Math.min(99, iVal('wdt-s5-smax', cfg.stage5_solo_max_zone ?? 25))),
-        stage5_target_power: Math.max(0, iVal('wdt-s5-tpow', cfg.stage5_target_power || 0)),
-        stage5_target_hp: Math.max(0, iVal('wdt-s5-hp', cfg.stage5_target_hp || 0)),
-        stage5_target_ki: Math.max(0, iVal('wdt-s5-ki', cfg.stage5_target_ki || 0)),
-        stage5_target_sd: Math.max(0, iVal('wdt-s5-sd', cfg.stage5_target_sd || 0)),
+        ...(window.MX.WinDtS5CfgUI ? window.MX.WinDtS5CfgUI.readPayload(box, cfg, parseIntList) : {}),
       };
       try {
         await window.MX.api.SaveWinDtConfig(payload);

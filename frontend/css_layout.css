@@ -174,6 +174,28 @@ body.theme-st5 {
 .update-banner.hidden { display: none; }
 .upd-bar-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 
+.maint-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.22), rgba(234, 88, 12, 0.16));
+  border-bottom: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fef3c7;
+  font-size: 12.2px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.maint-banner.hidden { display: none; }
+.maint-banner.is-countdown {
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.18), rgba(245, 158, 11, 0.18));
+  border-bottom-color: rgba(56, 189, 248, 0.45);
+  color: #e0f2fe;
+}
+.maint-banner-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
 /* Adaptive Slim Single-Row Topbar (46px) */
 .topbar-slim {
   display: flex;
@@ -334,7 +356,7 @@ body.theme-st5 {
   top: calc(100% + 4px);
   right: 0;
   z-index: 200;
-  min-width: 182px;
+  min-width: 232px;
   background: #1a2335;
   border: 1px solid #475c82;
   border-radius: 8px;
@@ -350,7 +372,7 @@ body.theme-st5 {
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 6px 9px;
+  padding: 6px 10px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -358,6 +380,7 @@ body.theme-st5 {
   font-size: 12px;
   font-weight: 500;
   text-align: left;
+  white-space: nowrap;
   cursor: pointer;
 }
 .more-item:hover { background: #232e44; }

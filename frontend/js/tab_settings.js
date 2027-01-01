@@ -118,13 +118,22 @@ window.MX.SettingsTab = (function () {
 
         <div class="card">
           <div class="card-title">
-            <span>🌙 Bảo Trì Thông Minh (Giờ Việt Nam · UTC+7)</span>
+            <span>🌙 Bảo Trì Thông Minh (Chuẩn Mod PC · Giờ VN UTC+7)</span>
             <span class="badge b-sky" style="font-size:11px;">🕒 Giờ VN: ${(() => { const d = new Date(Date.now() + 7 * 3600000); return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0'); })()} (UTC+7)</span>
           </div>
-          <div class="small-sub" style="margin-bottom:10px;color:var(--green);">
-            ✅ <b>Chế độ tự động luôn bật 24/7:</b> Luôn tính theo <b>giờ Việt Nam (UTC+7)</b> (không bị lệch múi giờ VPS). Game báo trước (30p/15p/lúc 03h30) vẫn farm bình thường; chỉ nghỉ khi còn <b>≤ 1 phút</b> hoặc dò bắt tay máy chủ đang chạy thật sự mất kết nối → tự dò lại mỗi <b>20 giây</b>!
+          <div class="small-sub" style="margin-bottom:8px;color:var(--green);">
+            ✅ <b>Tự đọc thông báo bảo trì từ server (giờ/phút/giây) trên mọi Tab 1 &amp; Trạm 2–5:</b> hiện đếm ngược sống trên thanh trên, tự thoát sớm trước giờ bảo trì, giữ danh sách acc đang chạy (và cả acc bạn bấm chạy lúc đang bảo trì) rồi tự dò mở server &amp; đăng nhập lại đồng loạt!
           </div>
-          <label class="check-row" style="margin-bottom:10px;"><input type="checkbox" id="s-maint-on" ${cfg.maintenance_enabled ? 'checked' : ''} /> Bật khung giờ nghỉ định kỳ hằng ngày theo giờ VN (mặc định NRO 03:30 – 04:00, chưa tính bảo trì đột xuất)</label>
+          <div class="form-grid" style="margin-bottom:8px;">
+            <div class="field"><label>Thoát trước bảo trì (phút · 1–60)</label><input type="number" id="s-maint-exit" value="${cfg.maint_exit_before_min || 5}" min="1" max="60" /></div>
+            <div class="field"><label>Online lại sau tối đa (phút · 0–240)</label><input type="number" id="s-maint-relogin" value="${typeof cfg.maint_relogin_after_min === 'number' ? cfg.maint_relogin_after_min : 30}" min="0" max="240" /></div>
+          </div>
+          <div class="check-grid" style="margin-bottom:8px;">
+            <label class="check-row"><input type="checkbox" id="s-maint-probe" ${cfg.maint_auto_probe_relogin !== false ? 'checked' : ''} /> 🔍 Tự dò server mở lại sớm mỗi 20s để đăng nhập ngay</label>
+            <label class="check-row"><input type="checkbox" id="s-maint-login" ${cfg.maint_login_on_maint !== false ? 'checked' : ''} /> 🔑 Đăng nhập khi bảo trì (bấm Chạy lúc bảo trì tự xếp hàng đợi &amp; tự vào khi mở)</label>
+            <label class="check-row"><input type="checkbox" id="s-maint-tg" ${cfg.maint_notify_telegram !== false ? 'checked' : ''} /> 📣 Bắn thông báo bảo trì &amp; mở lại về Telegram</label>
+            <label class="check-row"><input type="checkbox" id="s-maint-on" ${cfg.maintenance_enabled ? 'checked' : ''} /> 🕒 Bật khung giờ nghỉ định kỳ hằng ngày (VN)</label>
+          </div>
           <div class="form-grid">
             <div class="field"><label>Giờ bắt đầu nghỉ (HH:MM · giờ VN)</label><input type="text" id="s-maint-s" value="${esc(cfg.maintenance_start || '03:30')}" /></div>
             <div class="field"><label>Giờ mở lại (HH:MM · giờ VN)</label><input type="text" id="s-maint-e" value="${esc(cfg.maintenance_end || '04:00')}" /></div>
@@ -273,6 +282,11 @@ window.MX.SettingsTab = (function () {
           maintenance_enabled: document.getElementById('s-maint-on').checked,
           maintenance_start: document.getElementById('s-maint-s').value.trim(),
           maintenance_end: document.getElementById('s-maint-e').value.trim(),
+          maint_exit_before_min: Math.max(1, Math.min(60, parseInt(document.getElementById('s-maint-exit').value, 10) || 5)),
+          maint_relogin_after_min: (() => { const n = parseInt(document.getElementById('s-maint-relogin').value, 10); return Number.isNaN(n) ? 30 : Math.max(0, Math.min(240, n)); })(),
+          maint_auto_probe_relogin: document.getElementById('s-maint-probe').checked,
+          maint_login_on_maint: document.getElementById('s-maint-login').checked,
+          maint_notify_telegram: document.getElementById('s-maint-tg').checked,
           telegram_enabled: document.getElementById('s-tg-on').checked,
           telegram_bot_token: document.getElementById('s-tg-token').value.trim(),
           telegram_chat_id: document.getElementById('s-tg-chat').value.trim(),

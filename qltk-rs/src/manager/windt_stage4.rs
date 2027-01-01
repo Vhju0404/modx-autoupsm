@@ -317,9 +317,13 @@ impl Manager {
         self: &Arc<Self>,
         ids: &[String],
         visible: bool,
-    ) -> Result<usize, String> {
+    ) -> Result<super::windt_stage5_ops::StartWinDtReport, String> {
+        let mut rep = super::windt_stage5_ops::StartWinDtReport {
+            max_tabs: self.store.get_windt_config().max_tabs.clamp(1, 500) as usize,
+            ..Default::default()
+        };
         if ids.is_empty() {
-            return Ok(0);
+            return Ok(rep);
         }
         let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
         let mut launch_ids: Vec<String> = Vec::new();
@@ -388,11 +392,11 @@ impl Manager {
             self.push_windt_account_update(id);
         }
         if !launch_ids.is_empty() {
-            self.start_windt_accounts(&launch_ids, visible).await;
+            rep = self.start_windt_accounts(&launch_ids, visible).await;
         }
         self.tick_windt_stage4_clans();
         self.notify_ui();
-        Ok(launch_ids.len())
+        Ok(rep)
     }
 
     /// Ensure all unfinished accounts currently sitting in `station` (`2 | 3 | 4 | 5`) have their stage target
@@ -444,12 +448,16 @@ impl Manager {
         station: u8,
         ids: &[String],
         visible: bool,
-    ) -> Result<usize, String> {
+    ) -> Result<super::windt_stage5_ops::StartWinDtReport, String> {
         if station == 4 {
             return self.promote_and_start_windt_stage4_accounts(ids, visible).await;
         }
+        let mut rep = super::windt_stage5_ops::StartWinDtReport {
+            max_tabs: self.store.get_windt_config().max_tabs.clamp(1, 500) as usize,
+            ..Default::default()
+        };
         if ids.is_empty() {
-            return Ok(0);
+            return Ok(rep);
         }
         let target_stage = match station {
             3 => "nv20_dhvt",
@@ -479,20 +487,28 @@ impl Manager {
             }
             dirty
         })?;
-        if station == 5 {
+        {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             for id in &launch_ids {
-                live.s5.scan_only.remove(id);
-                live.s5.scan_queue.retain(|x| x != id);
+                if station == 5 {
+                    live.s5.scan_only.remove(id);
+                    live.s5.scan_queue.retain(|x| x != id);
+                }
+                if let Some(rt) = live.runtimes.get_mut(id) {
+                    if !rt.running && matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                        rt.fsm_state = "IDLE".into();
+                        rt.last_error.clear();
+                    }
+                }
             }
         }
         for id in &launch_ids {
             self.push_windt_account_update(id);
         }
         if !launch_ids.is_empty() {
-            self.start_windt_accounts(&launch_ids, visible).await;
+            rep = self.start_windt_accounts(&launch_ids, visible).await;
         }
         self.notify_ui();
-        Ok(launch_ids.len())
+        Ok(rep)
     }
 }

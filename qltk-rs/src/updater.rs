@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::winhttp::http_request;
 
-pub const APP_VERSION: &str = "3.2.3";
+pub const APP_VERSION: &str = "3.2.4";
 pub const PORTAL_ORIGIN: &str = "https://antibug.online";
 pub const PORTAL_BOOTSTRAP_URL: &str = "https://antibug.online/api/bootstrap";
 pub const GITHUB_RELEASES_API_URL: &str =

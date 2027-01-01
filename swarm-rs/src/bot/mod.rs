@@ -20,6 +20,7 @@ pub mod group_drop;
 pub mod home_chores;
 pub mod loot_pick;
 pub mod magic_tree;
+pub mod maint_stamina;
 pub mod potential;
 pub mod profile;
 pub mod quest;

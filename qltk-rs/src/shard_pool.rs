@@ -180,6 +180,7 @@ impl ShardPool {
             "assigned_clan_id": spec.account.assigned_clan_id,
             "assigned_clan_name": spec.account.assigned_clan_name,
             "clan_join_mode": spec.clan_join_mode,
+            "charm_expiries": spec.account.charm_expiries,
             "profile": spec.profile,
         });
         let line = serde_json::to_string(&req).map_err(|e| e.to_string())?;

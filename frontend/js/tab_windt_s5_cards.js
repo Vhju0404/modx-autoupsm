@@ -3,6 +3,12 @@ window.MX = window.MX || {};
 
 window.MX.WinDtStage5Cards = (function () {
   const dirtyDrafts = new Map(); // clan_name -> { mapId, zoneId } survives 1s SSE ticks until saved!
+  const state = {
+    squads: [],
+    hooks: null,
+    lastHtmlSig: '',
+    pointerHoldUntil: 0,
+  };
 
   function mapOpts(curId) {
     if (typeof window.MX.renderAllMapOptions === 'function') {
@@ -19,12 +25,116 @@ window.MX.WinDtStage5Cards = (function () {
     return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
   }
 
-  function render(box, snap, hooks) {
-    if (!box || box.matches(':active') || isEditingInside(box)) return;
+  function bindDelegatedEvents(box) {
+    if (!box || box.dataset.s5Bound === '1') return;
+    box.dataset.s5Bound = '1';
+
+    box.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button[data-s5act]')) {
+        state.pointerHoldUntil = Date.now() + 500;
+      }
+    }, true);
+
+    const recordDraftFromTarget = (target) => {
+      const row = target && target.closest ? target.closest('.s5-spot-row') : null;
+      if (!row) return;
+      const cn = row.dataset.clan;
+      const mSel = row.querySelector('.s5-c-map');
+      const zInp = row.querySelector('.s5-c-zone');
+      if (!cn || !mSel || !zInp) return;
+      const m = parseInt(mSel.value, 10);
+      const z = parseInt(zInp.value, 10);
+      dirtyDrafts.set(cn, { mapId: Number.isNaN(m) ? 19 : m, zoneId: Number.isNaN(z) ? -1 : z });
+      const saveBtn = row.querySelector('button[data-s5act="save_spot"]');
+      if (saveBtn && !saveBtn.textContent.includes('*')) saveBtn.textContent = '💾 Lưu *';
+    };
+
+    box.addEventListener('change', (e) => {
+      if (e.target.classList.contains('s5-c-map') || e.target.classList.contains('s5-c-zone')) {
+        recordDraftFromTarget(e.target);
+      }
+    });
+    box.addEventListener('input', (e) => {
+      if (e.target.classList.contains('s5-c-zone')) {
+        recordDraftFromTarget(e.target);
+      }
+    });
+
+    box.addEventListener('click', async (e) => {
+      const btn = e.target.closest('button[data-s5act]');
+      if (!btn || btn.disabled) return;
+      state.pointerHoldUntil = 0;
+      const sqIdx = parseInt(btn.dataset.sq, 10);
+      const sq = state.squads[sqIdx];
+      if (!sq) return;
+      const act = btn.dataset.s5act;
+      const priv = window.MX.privacy;
+      const hooks = state.hooks;
+
+      if (act === 'filter') {
+        const disp = priv.isOn() ? `Bang #${sqIdx + 1}` : sq.clan_name;
+        if (hooks && hooks.onFilterClan) hooks.onFilterClan(sq, disp);
+        return;
+      }
+      if (act === 'save_spot' || act === 'clear_spot') {
+        if (document.activeElement && box.contains(document.activeElement) && document.activeElement.blur) {
+          document.activeElement.blur();
+        }
+        const card = btn.closest('.s4-squad-card');
+        const mid = act === 'clear_spot' ? -1 : parseInt(card?.querySelector('.s5-c-map')?.value, 10);
+        const zid = act === 'clear_spot' ? -1 : parseInt(card?.querySelector('.s5-c-zone')?.value, 10);
+        btn.disabled = true;
+        try {
+          await window.MX.api.SetStage5ClanSpot(
+            sq.clan_name,
+            Number.isNaN(mid) ? -1 : mid,
+            Number.isNaN(zid) ? -1 : zid
+          );
+          dirtyDrafts.delete(sq.clan_name);
+          state.lastHtmlSig = '';
+          await window.MX.refreshBootstrap();
+          render(box, window.MX.state && window.MX.state.windt, hooks, true);
+          window.MX.toast(
+            act === 'clear_spot'
+              ? `↺ Đã trả Bang ${priv.isOn() ? '•••' : sq.clan_name} về bãi mặc định Trạm 5.`
+              : `✅ Đã lưu bãi Bang ${priv.isOn() ? '•••' : sq.clan_name}: Map ${mid} · ${zid >= 0 ? `K${zid}` : 'Tự gom trống'}!`,
+            'ok'
+          );
+        } catch (err) {
+          window.MX.toast(String(err), 'err');
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+      if (act === 'scan') {
+        btn.disabled = true;
+        try {
+          const n = await window.MX.api.ScanWinDtStage5Clans(sq.account_ids || []);
+          window.MX.toast(n > 0 ? `🔍 Đang quét Bang ẩn cho ${n} acc...` : 'Không có acc nào cần quét.', n > 0 ? 'ok' : 'info');
+          state.lastHtmlSig = '';
+          await window.MX.refreshBootstrap();
+        } catch (err) {
+          window.MX.toast(String(err), 'err');
+        } finally {
+          btn.disabled = false;
+        }
+        return;
+      }
+      if (hooks && hooks.onRunBulk) await hooks.onRunBulk(act, sq.account_ids || [], btn);
+    });
+  }
+
+  function render(box, snap, hooks, force) {
+    if (!box) return;
+    bindDelegatedEvents(box);
+    state.hooks = hooks || state.hooks;
+    if (!force && (box.matches(':active') || isEditingInside(box) || Date.now() < state.pointerHoldUntil)) return;
     const esc = window.MX.esc;
     const priv = window.MX.privacy;
     const s4UI = window.MX.WinDtStage4UI;
     const squads = (snap && snap.stage5_squads) || [];
+    state.squads = squads;
     const rows = (snap && snap.rows) || [];
     const rowById = new Map();
     const rowIdxById = new Map();
@@ -32,19 +142,17 @@ window.MX.WinDtStage5Cards = (function () {
       if (r && r.account) { rowById.set(r.account.id, r); rowIdxById.set(r.account.id, i + 1); }
     });
 
-    const savedScroll = new Map();
-    box.querySelectorAll('.s4-squad-card[data-squad]').forEach((card) => {
-      const list = card.querySelector('.s4-member-list');
-      if (list && list.scrollTop > 0) savedScroll.set(card.dataset.squad, list.scrollTop);
-    });
-
     if (squads.length === 0) {
-      box.innerHTML = `
+      const emptyHtml = `
         <div class="s4-empty">
           <div style="font-size:24px;margin-bottom:6px;">⚡</div>
           <b>Trạm 5 · Up Tự Do đang trống.</b><br/>
           Bấm <b>＋ Nhập Acc</b> (nhận cả <code>tk|mk|sv</code> và <code>User|sv</code>) rồi bấm <b>🔍 Quét Bang</b> để tự tách khung màu theo Bang, hoặc chuyển sang <b>👤 Tách 1 Acc / 1 Khu</b>!
         </div>`;
+      if (force || state.lastHtmlSig !== emptyHtml) {
+        state.lastHtmlSig = emptyHtml;
+        box.innerHTML = emptyHtml;
+      }
       return;
     }
 
@@ -112,8 +220,8 @@ window.MX.WinDtStage5Cards = (function () {
           </div>
           ${spotEditor}
           <div class="s4-squad-actions">
-            ${sq.unknown_clan ? `<button type="button" class="btn btn-xs btn-sky" data-s5act="scan" data-sq="${sqIdx}">🔍 Quét Bang (${sq.total})</button>` : ''}
-            <button type="button" class="btn btn-xs btn-primary" data-s5act="hl" data-sq="${sqIdx}">👻 Chạy Ẩn (${sq.total})</button>
+            ${sq.unknown_clan ? `<button type="button" class="btn btn-xs btn-sky" data-s5act="scan" data-sq="${sqIdx}">🔍 Quét (${sq.total})</button>` : ''}
+            <button type="button" class="btn btn-xs btn-primary" data-s5act="hl" data-sq="${sqIdx}">👻 Ẩn (${sq.total})</button>
             <button type="button" class="btn btn-xs btn-secondary" data-s5act="vis" data-sq="${sqIdx}">👁 Hiện</button>
             ${runningIds.length > 0 ? `<button type="button" class="btn btn-xs btn-danger-ghost" data-s5act="stop" data-sq="${sqIdx}">⏹ (${runningIds.length})</button>` : ''}
             <button type="button" class="btn btn-xs btn-secondary" data-s5act="filter" data-sq="${sqIdx}" style="margin-left:auto;" title="Xem ở Bảng Chi Tiết">🔎 Lọc</button>
@@ -123,7 +231,17 @@ window.MX.WinDtStage5Cards = (function () {
       `;
     }).join('');
 
-    box.innerHTML = `<div class="s4-grid">${cardsHtml}</div>`;
+    const fullHtml = `<div class="s4-grid">${cardsHtml}</div>`;
+    if (!force && fullHtml === state.lastHtmlSig) return;
+
+    const savedScroll = new Map();
+    box.querySelectorAll('.s4-squad-card[data-squad]').forEach((card) => {
+      const list = card.querySelector('.s4-member-list');
+      if (list && list.scrollTop > 0) savedScroll.set(card.dataset.squad, list.scrollTop);
+    });
+
+    state.lastHtmlSig = fullHtml;
+    box.innerHTML = fullHtml;
     if (savedScroll.size > 0) {
       box.querySelectorAll('.s4-squad-card[data-squad]').forEach((card) => {
         const prev = savedScroll.get(card.dataset.squad);
@@ -131,62 +249,6 @@ window.MX.WinDtStage5Cards = (function () {
         if (prev && list) list.scrollTop = prev;
       });
     }
-
-    box.querySelectorAll('.s5-spot-row').forEach((row) => {
-      const cn = row.dataset.clan;
-      const mSel = row.querySelector('.s5-c-map');
-      const zInp = row.querySelector('.s5-c-zone');
-      const recordDraft = () => {
-        if (!cn || !mSel || !zInp) return;
-        const m = parseInt(mSel.value, 10);
-        const z = parseInt(zInp.value, 10);
-        dirtyDrafts.set(cn, { mapId: Number.isNaN(m) ? 19 : m, zoneId: Number.isNaN(z) ? -1 : z });
-      };
-      if (mSel) mSel.onchange = recordDraft;
-      if (zInp) zInp.oninput = recordDraft;
-    });
-
-    box.querySelectorAll('button[data-s5act]').forEach((btn) => {
-      btn.onclick = async () => {
-        const sq = squads[parseInt(btn.dataset.sq, 10)];
-        if (!sq) return;
-        const act = btn.dataset.s5act;
-        if (act === 'filter') {
-          const disp = priv.isOn() ? `Bang #${parseInt(btn.dataset.sq, 10) + 1}` : sq.clan_name;
-          if (hooks && hooks.onFilterClan) hooks.onFilterClan(sq, disp);
-          return;
-        }
-        if (act === 'save_spot' || act === 'clear_spot') {
-          const card = btn.closest('.s4-squad-card');
-          const mid = act === 'clear_spot' ? -1 : parseInt(card?.querySelector('.s5-c-map')?.value, 10);
-          const zid = act === 'clear_spot' ? -1 : parseInt(card?.querySelector('.s5-c-zone')?.value, 10);
-          try {
-            await window.MX.api.SetStage5ClanSpot(
-              sq.clan_name,
-              Number.isNaN(mid) ? -1 : mid,
-              Number.isNaN(zid) ? -1 : zid
-            );
-            dirtyDrafts.delete(sq.clan_name);
-            await window.MX.refreshBootstrap();
-            window.MX.toast(
-              act === 'clear_spot'
-                ? `↺ Đã trả Bang ${priv.isOn() ? '•••' : sq.clan_name} về bãi mặc định Trạm 5.`
-                : `✅ Đã lưu bãi Bang ${priv.isOn() ? '•••' : sq.clan_name}: Map ${mid} · ${zid >= 0 ? `K${zid}` : 'Tự gom trống'}!`,
-              'ok'
-            );
-          } catch (err) { window.MX.toast(String(err), 'err'); }
-          return;
-        }
-        if (act === 'scan') {
-          try {
-            const n = await window.MX.api.ScanWinDtStage5Clans(sq.account_ids || []);
-            window.MX.toast(n > 0 ? `🔍 Đang quét Bang ẩn cho ${n} acc...` : 'Không có acc nào cần quét.', n > 0 ? 'ok' : 'info');
-          } catch (err) { window.MX.toast(String(err), 'err'); }
-          return;
-        }
-        if (hooks && hooks.onRunBulk) await hooks.onRunBulk(act, sq.account_ids || []);
-      };
-    });
   }
 
   return { render, isEditingInside };

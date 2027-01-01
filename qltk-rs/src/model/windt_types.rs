@@ -123,9 +123,25 @@ pub struct WinDtConfig {
     pub stage5_solo_min_zone: i32,
     pub stage5_solo_max_zone: i32,
     pub stage5_target_power: i64,
+    pub stage5_auto_accept_from_s4: bool,
+    pub stage5_auto_start_fed: bool,
+    pub stage5_auto_up_potential: bool,
+    pub stage5_potential_mode: String,
     pub stage5_target_hp: i32,
     pub stage5_target_ki: i32,
     pub stage5_target_sd: i32,
+    pub stage5_charm_use_common: bool,
+    pub stage5_auto_buy_charm: bool,
+    pub stage5_charm_duration: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage5_charm_ids: Vec<i32>,
+    pub stage5_min_gem_keep: i32,
+    pub stage5_drop_use_common: bool,
+    pub stage5_auto_drop_items: bool,
+    pub stage5_drop_speed_ms: i32,
+    #[serde(default, deserialize_with = "null_default")]
+    pub stage5_drop_item_ids: Vec<i32>,
+    pub stage5_stop_on_zero_stamina: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub stage5_clan_spots: Vec<ClanFarmSpot>,
 }
@@ -220,9 +236,23 @@ impl Default for WinDtConfig {
             stage5_solo_min_zone: 0,
             stage5_solo_max_zone: 25,
             stage5_target_power: 0,
+            stage5_auto_accept_from_s4: false,
+            stage5_auto_start_fed: false,
+            stage5_auto_up_potential: true,
+            stage5_potential_mode: "custom".into(),
             stage5_target_hp: 0,
             stage5_target_ki: 0,
             stage5_target_sd: 0,
+            stage5_charm_use_common: false,
+            stage5_auto_buy_charm: false,
+            stage5_charm_duration: "1h".into(),
+            stage5_charm_ids: Vec::new(),
+            stage5_min_gem_keep: 0,
+            stage5_drop_use_common: true,
+            stage5_auto_drop_items: false,
+            stage5_drop_speed_ms: 1000,
+            stage5_drop_item_ids: Vec::new(),
+            stage5_stop_on_zero_stamina: false,
             stage5_clan_spots: Vec::new(),
         }
     }
@@ -342,6 +372,7 @@ impl WinDtConfig {
         self.stage5_target_hp = self.stage5_target_hp.max(0);
         self.stage5_target_ki = self.stage5_target_ki.max(0);
         self.stage5_target_sd = self.stage5_target_sd.max(0);
+        super::windt_stage5_cfg::normalize_stage5_extended(&mut self);
         for sp in &mut self.stage5_clan_spots {
             sp.clan_name = sp.clan_name.trim().to_string();
             sp.map_id = sp.map_id.clamp(-1, 300);
@@ -466,9 +497,6 @@ impl WinDtConfig {
         acc: &mut Account,
         allow_done_flag: bool,
     ) -> Option<(&'static str, &'static str)> {
-        if !self.auto_advance_stage {
-            return None;
-        }
         let start_stage = match self.effective_stage_for_account(Some(acc)) {
             "nv20_15m" => "nv20_15m",
             "nv20_dhvt" => "nv20_dhvt",
@@ -479,6 +507,15 @@ impl WinDtConfig {
         if start_stage == "free_farm" {
             return None;
         }
+        let s4_to_s5_enabled = start_stage == "nv21_trung_uy" && self.stage5_auto_accept_from_s4;
+        if !self.auto_advance_stage && !s4_to_s5_enabled {
+            return None;
+        }
+        let effective_max = if self.stage5_auto_accept_from_s4 {
+            "free_farm"
+        } else {
+            self.auto_advance_max_stage.as_str()
+        };
         let has_progress = acc.reached_task > 0 || acc.reached_power > 0;
         let current_met = self.is_account_goal_met(acc) || (allow_done_flag && acc.done);
         if !current_met {
@@ -487,9 +524,12 @@ impl WinDtConfig {
         let mut cur = start_stage;
         let mut promoted_to: Option<&'static str> = None;
         for _ in 0..5 {
-            let Some(next) = Self::next_stage_capped(cur, &self.auto_advance_max_stage) else {
+            let Some(next) = Self::next_stage_capped(cur, effective_max) else {
                 break;
             };
+            if !self.auto_advance_stage && !(cur == "nv21_trung_uy" && next == "free_farm" && self.stage5_auto_accept_from_s4) {
+                break;
+            }
             acc.windt_stage_override = next.to_string();
             acc.target_task_override = 0;
             acc.target_power_override = 0;
@@ -499,7 +539,6 @@ impl WinDtConfig {
             acc.dhvt_last_finished_slot.clear();
             promoted_to = Some(next);
             cur = next;
-            // Only skip intermediate stages if recorded progress proves this account already passed them!
             if !has_progress || !self.is_account_goal_met(acc) {
                 break;
             }
@@ -635,7 +674,7 @@ impl WinDtConfig {
         } else {
             300
         };
-        FarmProfile {
+        let mut prof = FarmProfile {
             id: "windt_profile".into(),
             name: format!("Setup Tới Win DT ({})", Self::stage_label_for(eff_stage)),
             description: if is_free_farm {
@@ -745,7 +784,14 @@ impl WinDtConfig {
             stage4_min_party: self.stage4_min_party.clamp(2, 10),
             stage4_wait_party_sec: self.stage4_wait_party_sec.clamp(5, 120),
             stage4_allow_gems: self.stage4_allow_gems,
+            challenge_quest_mode: "off".into(),
+            auto_daily_quest: false,
+            auto_claim_bo_mong_gems: false,
             ..Default::default()
+        };
+        if is_free_farm {
+            super::windt_stage5_cfg::apply_stage5_overrides(self, tab1_profiles, &mut prof);
         }
+        prof
     }
 }

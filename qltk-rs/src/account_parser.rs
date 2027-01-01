@@ -98,7 +98,7 @@ pub fn normalize_single_guest_flag(username: &str, password: &str, requested_gue
     password.trim().is_empty() && looks_like_guest_username(username)
 }
 
-/// Parse one line of bulk account input (supports `|`, `\t`, `:`, `,` delimiters).
+/// Parse one line of bulk account input (supports `|`, `\t`, `:`, `,`, and whitespace delimiters).
 pub fn parse_account_line(
     raw_line: &str,
     default_sv: &str,
@@ -108,16 +108,21 @@ pub fn parse_account_line(
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
-    let sep = if line.contains('|') {
-        '|'
+    let tight_colon = line.contains(':')
+        && !line.split(':').next().unwrap_or("").chars().any(|c| c.is_whitespace());
+    let (sep, parts): (char, Vec<&str>) = if line.contains('|') {
+        ('|', line.split('|').map(|s| s.trim()).collect())
     } else if line.contains('\t') {
-        '\t'
-    } else if line.contains(':') {
-        ':'
+        ('\t', line.split('\t').map(|s| s.trim()).collect())
+    } else if tight_colon {
+        (':', line.split(':').map(|s| s.trim()).collect())
+    } else if line.contains(',') {
+        (',', line.split(',').map(|s| s.trim()).collect())
+    } else if line.chars().any(|c| c.is_whitespace()) {
+        (' ', line.split_whitespace().collect())
     } else {
-        ','
+        ('|', vec![line])
     };
-    let parts: Vec<&str> = line.split(sep).map(|s| s.trim()).collect();
     let user = parts.first().copied().unwrap_or("");
     if user.is_empty() {
         return None;
@@ -146,7 +151,7 @@ pub fn parse_account_line(
     // Case 2: Guest `User...` accounts with 2+ columns:
     // - `User123||sv6[|map|zone|tag|proxy]` or `User123||sv6|host:port[:u:p]`
     // - `User123|sv6[|map|zone|tag|proxy]` or `User123|sv6|` or `User123|sv6|host:port[:u:p]`
-    // - `User123|host:port[:u:p]` (2-col inline proxy, default server)
+    // - `User123|host:port[:u:p]` or `User123 Super 3` (space-delimited)
     if looks_like_guest_username(user) {
         let p1 = parts[1];
         if p1.is_empty() {
@@ -154,6 +159,15 @@ pub fn parse_account_line(
             out.password.clear();
             parse_tail_cols(&parts, 2, sep, default_sv, servers, &mut out);
             return Some(out);
+        }
+        if sep == ' ' && parts.len() >= 3 {
+            let joined_sv = parts[1..].join(" ");
+            if let Some(matched_sv) = match_server_token(&joined_sv, servers) {
+                out.is_guest_user = true;
+                out.password.clear();
+                out.server_id = matched_sv;
+                return Some(out);
+            }
         }
         if let Some(matched_sv) = match_server_token(p1, servers) {
             out.is_guest_user = true;
@@ -181,7 +195,7 @@ pub fn parse_account_line(
         }
     }
 
-    // Case 3: Standard `tk|mk[|sv|map|zone|tag|proxy]` or explicit `anything||sv`
+    // Case 3: Standard `tk|mk[|sv|map|zone|tag|proxy]` or space-separated `tk mk [Super 3]`
     let pass = parts[1];
     let explicit_guest = pass.is_empty() && (looks_like_guest_username(user) || (parts.len() >= 3 && line.contains("||")));
     if pass.is_empty() && !explicit_guest {
@@ -189,6 +203,13 @@ pub fn parse_account_line(
     }
     out.password = pass.to_string();
     out.is_guest_user = explicit_guest;
+    if sep == ' ' && parts.len() >= 4 {
+        let tail_sv = parts[2..].join(" ");
+        if let Some(matched_sv) = match_server_token(&tail_sv, servers) {
+            out.server_id = matched_sv;
+            return Some(out);
+        }
+    }
     parse_tail_cols(&parts, 2, sep, default_sv, servers, &mut out);
     Some(out)
 }
@@ -313,7 +334,24 @@ mod tests {
         assert!(p8.custom_proxy.as_deref().unwrap_or("").contains("103.1.2.3:8080"));
 
         // Numeric normal accounts with passwords remain standard (is_guest_user = false)
-        let p9 = parse_account_line("0202013010|secret123|super3", "sv1", &svs).unwrap();
+        let p9 = parse_account_line("0900000010|secret123|super3", "sv1", &svs).unwrap();
         assert!(!p9.is_guest_user && p9.password == "secret123" && p9.server_id == "super3");
+
+        // Space-separated formats (tk mk, tk mk sv, tk mk Super 3, User sv, tk mk inline-proxy)
+        let s1 = parse_account_line("0900000011 pass123 super3", "sv1", &svs).unwrap();
+        assert!(!s1.is_guest_user && s1.username == "0900000011" && s1.password == "pass123" && s1.server_id == "super3");
+
+        let s2 = parse_account_line("0900000012 pass456 Super 3", "sv1", &svs).unwrap();
+        assert!(!s2.is_guest_user && s2.password == "pass456" && s2.server_id == "super3");
+
+        let s3 = parse_account_line("0900000013 pass789", "super3", &svs).unwrap();
+        assert!(!s3.is_guest_user && s3.password == "pass789" && s3.server_id == "super3");
+
+        let s4 = parse_account_line("User16325099 Super 3", "sv1", &svs).unwrap();
+        assert!(s4.is_guest_user && s4.password.is_empty() && s4.server_id == "super3");
+
+        let s5 = parse_account_line("0900000014 pass000 103.1.2.3:8080:u:p", "super3", &svs).unwrap();
+        assert!(!s5.is_guest_user && s5.password == "pass000" && s5.server_id == "super3");
+        assert!(s5.custom_proxy.as_deref().unwrap_or("").contains("103.1.2.3:8080"));
     }
 }

@@ -6,6 +6,7 @@ pub mod clan_aux;
 pub mod clan_join;
 pub mod events;
 pub mod group_farm;
+pub mod maint_guard;
 pub mod ops;
 pub mod relay_viewer;
 pub mod skill_tool;
@@ -381,6 +382,7 @@ impl Manager {
     }
 
     pub async fn start_accounts(self: &Arc<Self>, ids: &[String]) {
+        if self.try_queue_tab1_for_maintenance(ids, "") { return; }
         let immediate = self.plan_batch_start(ids, "");
         self.notify_ui();
         self.launch_parallel(immediate, None, false).await;
@@ -388,6 +390,7 @@ impl Manager {
 
     pub async fn start_headless(self: &Arc<Self>, ids: &[String]) {
         self.reset_circuit_breaker(ids);
+        if self.try_queue_tab1_for_maintenance(ids, "headless") { return; }
         let immediate = self.plan_batch_start(ids, "headless");
         self.notify_ui();
         self.launch_parallel(immediate, Some("headless"), false).await;
@@ -395,6 +398,7 @@ impl Manager {
 
     pub async fn start_visible(self: &Arc<Self>, ids: &[String]) {
         self.reset_circuit_breaker(ids);
+        if self.try_queue_tab1_for_maintenance(ids, "visible") { return; }
         let immediate = self.plan_batch_start(ids, "visible");
         self.notify_ui();
         self.launch_parallel(immediate, Some("visible"), false).await;

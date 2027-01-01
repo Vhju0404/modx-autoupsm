@@ -171,6 +171,7 @@ pub struct FarmProfile {
     pub stage4_min_party: i32,
     pub stage4_wait_party_sec: i32,
     pub stage4_allow_gems: bool,
+    pub stop_on_zero_stamina: bool,
 }
 
 impl Default for FarmProfile {
@@ -301,6 +302,7 @@ impl Default for FarmProfile {
             stage4_min_party: 2,
             stage4_wait_party_sec: 25,
             stage4_allow_gems: false,
+            stop_on_zero_stamina: false,
         }
     }
 }

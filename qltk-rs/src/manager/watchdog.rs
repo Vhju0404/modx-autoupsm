@@ -21,6 +21,7 @@ pub struct MaintState {
     pub last_check_at: Option<Instant>,
     pub last_wake_at: Option<Instant>,
     pub probe_in_flight: bool,
+    pub guard: super::maint_guard::MaintGuardExtra,
 }
 
 /// Fixed Vietnam time (`UTC+7`, Asia/Ho_Chi_Minh) minutes since midnight —
@@ -38,7 +39,7 @@ fn current_vn_hhmm_minutes() -> i32 {
     vn_hhmm_minutes_from_unix_secs(secs)
 }
 
-fn parse_hhmm(s: &str) -> Option<i32> {
+pub(crate) fn parse_hhmm(s: &str) -> Option<i32> {
     let mut parts = s.trim().split(':');
     let h: i32 = parts.next()?.trim().parse().ok()?;
     let m: i32 = parts.next()?.trim().parse().ok()?;
@@ -197,59 +198,8 @@ impl Manager {
             }
         }
 
-        // 2. Scheduled & Dynamic Smart Maintenance
-        let in_sched_maint = cfg.maintenance_enabled
-            && is_in_time_window(cur_min, &cfg.maintenance_start, &cfg.maintenance_end);
-        if in_sched_maint {
-            let entered = {
-                let mut m = self.maint.lock().unwrap();
-                let was = m.in_maintenance;
-                m.in_maintenance = true;
-                m.reason = format!("Bảo trì định kỳ ({} - {})", cfg.maintenance_start, cfg.maintenance_end);
-                !was
-            };
-            if entered {
-                self.stop_all_tabs_internal("Nghỉ bảo trì định kỳ", true).await;
-                self.notify_ui();
-            }
-            return;
-        }
-
-        let should_probe_wake = {
-            let mut m = self.maint.lock().unwrap();
-            if m.in_maintenance || m.dynamic_active {
-                let ready_time = m.dynamic_until.map(|u| Instant::now() >= u).unwrap_or(true);
-                let interval_ok = m.last_probe_at.map(|t| t.elapsed() >= Duration::from_secs(20)).unwrap_or(true);
-                if ready_time && interval_ok && !m.probe_in_flight {
-                    m.probe_in_flight = true;
-                    m.last_probe_at = Some(Instant::now());
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if should_probe_wake {
-            let mgr = self.clone();
-            tokio::spawn(async move {
-                let alive = mgr.probe_any_server_port().await;
-                let mut m = mgr.maint.lock().unwrap();
-                m.probe_in_flight = false;
-                if alive {
-                    m.in_maintenance = false;
-                    m.dynamic_active = false;
-                    m.dynamic_until = None;
-                    m.reason.clear();
-                    m.last_wake_at = Some(Instant::now());
-                    drop(m);
-                    mgr.add_log("INFO", "SYSTEM", "Server NRO đã mở lại — Watchdog tự động mở lại dàn acc!");
-                    mgr.notify_ui();
-                }
-            });
-        }
-        if self.maint.lock().unwrap().in_maintenance {
+        // 2. Scheduled & Dynamic Smart Maintenance (Mod PC MaintenanceGuard workflow)
+        if self.tick_maint_guard_supervisor(&cfg, cur_min).await {
             return;
         }
 
@@ -489,7 +439,7 @@ impl Manager {
                             || st.desired_running.contains(&acc.id)
                             || st.launching.contains(&acc.id)
                             || st.start_batch_pending.contains(&acc.id)
-                            || st.runtimes.get(&acc.id).map(|r| r.running).unwrap_or(false)
+                            || st.runtimes.get(&acc.id).map(|r| r.running || r.fsm_state == "OFFLINE").unwrap_or(false)
                             || st.is_circuit_open_locked(&acc.id, cfg.max_restarts_10min)
                         {
                             continue;
@@ -618,28 +568,24 @@ impl Manager {
         }
         let mgr = self.clone();
         tokio::spawn(async move {
-            let ok = mgr.probe_any_server_port().await;
+            let ok = mgr.probe_any_active_server_port().await;
             if ok {
                 mgr.maint.lock().unwrap().probe_in_flight = false;
                 return;
             }
-            {
-                let mut m = mgr.maint.lock().unwrap();
-                m.probe_in_flight = false;
-                m.dynamic_active = true;
-                m.in_maintenance = true;
-                m.reason = "Phát hiện Server NRO đang bảo trì / mất kết nối".into();
-                m.dynamic_until = Some(Instant::now() + Duration::from_secs(60));
-                m.last_probe_at = None;
-            }
+            mgr.maint.lock().unwrap().probe_in_flight = false;
             {
                 let mut st = mgr.state.lock().unwrap();
                 st.restart_times.clear();
                 st.data_sync_soft_reopens.clear();
             }
-            mgr.add_log("WARN", "SYSTEM", "Server NRO không phản hồi (-27) — tạm dừng chờ bảo trì 60s");
-            mgr.stop_all_tabs_internal("Server NRO đang bảo trì...", true).await;
-            mgr.notify_ui();
+            let relogin_m = mgr.store.get_settings().maint_relogin_after_min;
+            mgr.enter_maintenance_pause(
+                "Phát hiện Server NRO đang bảo trì / mất kết nối".into(),
+                relogin_m,
+                true,
+            )
+            .await;
         });
     }
 
@@ -654,40 +600,21 @@ impl Manager {
                 let alive = if let Some(s) = mgr.store.get_server_by_id(&sv_id) {
                     mgr.probe_server_host(s.host, if s.port > 0 { s.port as u16 } else { 14445 }).await
                 } else {
-                    mgr.probe_any_server_port().await
+                    mgr.probe_any_active_server_port().await
                 };
                 if alive {
                     mgr.add_log("INFO", "SYSTEM", &format!("Server {} vẫn mở (-27 OK) — bỏ qua báo giả bảo trì", sv_id));
                     return;
                 }
-                let already = {
-                    let mut m = mgr.maint.lock().unwrap();
-                    let was = m.dynamic_active;
-                    m.dynamic_active = true; m.in_maintenance = true;
-                    m.reason = format!("Server bảo trì: {}", msg_txt);
-                    m.dynamic_until = Some(Instant::now() + Duration::from_secs(45));
-                    m.last_probe_at = None;
-                    was
-                };
-                if !already { mgr.stop_all_tabs_internal("Tạm dừng chờ Server bảo trì...", true).await; }
-                mgr.notify_ui();
+                let relogin_m = mgr.store.get_settings().maint_relogin_after_min;
+                mgr.enter_maintenance_pause(format!("Server bảo trì: {}", msg_txt), relogin_m, true).await;
             });
             return;
         }
-        let already_maint = {
-            let mut m = self.maint.lock().unwrap();
-            let was = m.dynamic_active;
-            m.dynamic_active = true; m.in_maintenance = true;
-            m.reason = format!("Server bảo trì (≤1p): {}", message);
-            m.dynamic_until = Some(Instant::now() + Duration::from_secs(90));
-            m.last_probe_at = None;
-            was
-        };
-        if !already_maint {
-            let mgr = self.clone();
-            tokio::spawn(async move { mgr.stop_all_tabs_internal("Tạm dừng chờ Server bảo trì...", true).await; });
-        }
-        self.notify_ui();
+        let mgr = self.clone();
+        let reason = format!("Server bảo trì (≤1p): {}", message);
+        let relogin_m = self.store.get_settings().maint_relogin_after_min;
+        tokio::spawn(async move { mgr.enter_maintenance_pause(reason, relogin_m, true).await; });
     }
 
     pub fn clear_dynamic_maintenance(&self) {
@@ -729,41 +656,7 @@ impl Manager {
     }
 
     pub async fn probe_any_server_port(&self) -> bool {
-        let servers = self.store.get_servers();
-        let srv_map: HashMap<String, (String, u16)> = servers
-            .iter()
-            .map(|s| (s.id.clone(), (s.host.clone(), if s.port > 0 { s.port as u16 } else { 14445 })))
-            .collect();
-        // Probe the ACTUAL server(s) the user's accounts are running on (e.g. Super 3:17001), NOT hardcoded Vũ trụ 1!
-        let mut targets: Vec<(String, u16)> = Vec::new();
-        let mut seen: HashSet<(String, u16)> = HashSet::new();
-        let desired_ids: HashSet<String> = self.state.lock().unwrap().desired_running.clone();
-        let accs = self.store.get_accounts();
-        for pass in 0..2 {
-            for a in &accs {
-                if pass == 0 && !desired_ids.contains(&a.id) { continue; }
-                if let Some(ep) = srv_map.get(&a.server_id) {
-                    if seen.insert(ep.clone()) {
-                        targets.push(ep.clone());
-                        if targets.len() >= 3 { break; }
-                    }
-                }
-            }
-            if !targets.is_empty() { break; }
-        }
-        if targets.is_empty() {
-            if let Some(s) = servers.first() {
-                targets.push((s.host.clone(), if s.port > 0 { s.port as u16 } else { 14445 }));
-            } else {
-                targets.push(("dragon6.teamobi.com".into(), 14445));
-            }
-        }
-        for (h, p) in targets {
-            if self.probe_server_host(h, p).await {
-                return true;
-            }
-        }
-        false
+        self.probe_any_active_server_port().await
     }
 }
 

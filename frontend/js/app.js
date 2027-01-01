@@ -307,12 +307,19 @@ function renderAdaptiveTopbar() {
     const cfg5 = wdt.config || {};
     const s5Mode = cfg5.stage5_mode === 'solo_split' ? '👤 Tách 1 Acc/Khu' : '🏰 Up Theo Bang';
     const s5Sq = (wdt.stage5_squads || []).filter((q) => !q.unknown_clan).length;
+    const s5Run = ws.station5_running || 0;
+    const totalWdtRun = ws.running || 0;
+    const maxWdt = ws.max_tabs || 10;
+    const runChipTxt = totalWdtRun > s5Run
+      ? `Đang chạy <b>${s5Run}/${maxWdt}</b> (Tổng WinDT <b>${totalWdtRun}/${maxWdt}</b>)`
+      : `Đang chạy <b>${s5Run}/${maxWdt}</b>`;
+    const runChipCls = totalWdtRun >= maxWdt && s5Run === 0 ? 'c-warn' : (s5Run > 0 ? 'c-ok' : '');
     title = 'Trạm 5 · Up Tự Do';
     chips = [
       chip(s5Mode, 'c-sky'),
       chip(`Trạm 5 <b>${ws.station5_count || 0}</b>`),
       ...(s5Sq > 0 ? [chip(`Bang <b>${s5Sq}</b>`, 'c-ok')] : []),
-      chip(`Đang chạy <b>${ws.station5_running || 0}/${ws.max_tabs || 10}</b>`, (ws.station5_running || 0) > 0 ? 'c-ok' : ''),
+      chip(runChipTxt, runChipCls),
       chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`),
     ];
   } else {
@@ -335,9 +342,61 @@ function renderAdaptiveTopbar() {
   chipsEl.innerHTML = chips.join('');
 }
 
+function fmtCountdownMMSS(totalSec) {
+  const s = Math.max(0, Math.floor(Number(totalSec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}h${String(m).padStart(2, '0')}p${String(r).padStart(2, '0')}s` : `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function renderMaintBanner() {
+  const bar = document.getElementById('maint-notify-bar');
+  if (!bar) return;
+  const s = window.MX.state.summary || {};
+  const now = Date.now();
+  const inMaint = Boolean(s.in_maintenance);
+  const noticeAt = Number(s.maint_notice_at_ms || 0);
+  const reloginAt = Number(s.maint_relogin_at_ms || 0);
+  const queued = Number(s.maint_queued_count || 0);
+
+  if (inMaint) {
+    const remSec = reloginAt > now ? Math.ceil((reloginAt - now) / 1000) : Number(s.maint_countdown_secs || 0);
+    const qTxt = queued > 0 ? ` · <b>${queued} acc</b> đang chờ tự vào lại` : '';
+    const cdTxt = remSec > 0 ? ` · Tự vào lại sau <b>${fmtCountdownMMSS(remSec)}</b> (dò server mỗi 20s)` : ' · Đang dò server mở lại mỗi 20s...';
+    bar.className = 'maint-banner';
+    bar.innerHTML = `
+      <span>🌙 <b>ĐANG BẢO TRÌ:</b> ${window.MX.esc(s.maint_reason || 'Server đang bảo trì')}${qTxt}${cdTxt}</span>
+      <div class="maint-banner-actions">
+        <button type="button" class="btn btn-xs btn-primary" id="btn-maint-resume-now">▶ Vào lại ngay</button>
+      </div>`;
+    const btn = document.getElementById('btn-maint-resume-now');
+    if (btn) {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          await window.MX.api.ResumeMaintenanceNow();
+          window.MX.toast('▶ Đã thoát chờ bảo trì & mở lại dàn acc!', 'ok');
+          await window.MX.refreshBootstrap();
+        } catch (err) { window.MX.toast(String(err), 'err'); btn.disabled = false; }
+      };
+    }
+  } else if (noticeAt > now) {
+    const remSec = Math.ceil((noticeAt - now) / 1000);
+    const cfg = window.MX.state.settings || {};
+    const exitMin = Number(cfg.maint_exit_before_min || 5);
+    bar.className = 'maint-banner is-countdown';
+    bar.innerHTML = `<span>⏳ <b>THÔNG BÁO BẢO TRÌ:</b> Server sẽ tắt sau <b>${fmtCountdownMMSS(remSec)}</b> — tool tự thoát sớm trước <b>${exitMin} phút</b> và tự đăng nhập lại khi mở server!</span>`;
+  } else {
+    bar.className = 'maint-banner hidden';
+    bar.innerHTML = '';
+  }
+}
+
 function renderGlobalChrome() {
   syncHeaderState();
   syncTopbarSizeSelector();
+  renderMaintBanner();
   const s = window.MX.state.summary || {};
   const wdt = window.MX.state.windt || {};
   const ws = wdt.summary || {};
@@ -652,7 +711,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // Cầu chì đồng bộ dự phòng mỗi 3s: đảm bảo kể cả khi thêm acc mới hoặc tắt/bật tab trên trình duyệt nền vẫn nhận đủ 100% data
+  // Cầu chì đồng bộ dự phòng mỗi 3s + cập nhật đếm ngược banner bảo trì mỗi 1s
+  setInterval(() => {
+    const s = window.MX.state.summary || {};
+    if (s.in_maintenance || Number(s.maint_notice_at_ms || 0) > Date.now()) {
+      renderMaintBanner();
+    }
+  }, 1000);
   setInterval(async () => {
     if (document.hidden) return;
     if (Date.now() - lastSseRecvAt < 2800) return;

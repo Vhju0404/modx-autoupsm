@@ -53,6 +53,8 @@ enum DaemonOp {
         #[serde(default)]
         clan_join_mode: String,
         #[serde(default)]
+        charm_expiries: HashMap<String, i64>,
+        #[serde(default)]
         profile: FarmProfile,
     },
     #[serde(rename = "stop")]
@@ -147,6 +149,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                 assigned_clan_id,
                 assigned_clan_name,
                 clan_join_mode,
+                charm_expiries,
                 profile,
             } => {
                 // Cancel any prior task for the same account_id
@@ -176,6 +179,10 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                     }
                 };
                 let ep_id = if server_id.trim().is_empty() { host.clone() } else { server_id };
+                let initial_charm_expiries: HashMap<i32, i64> = charm_expiries
+                    .into_iter()
+                    .filter_map(|(k, v)| k.parse::<i32>().ok().map(|id| (id, v)))
+                    .collect();
                 let cfg = SessionConfig {
                     account_id: account_id.clone(),
                     cred: AccountCred { username, password },
@@ -198,6 +205,7 @@ pub async fn run_daemon(world: Arc<SharedWorld>, graph: Arc<MapGraph>) {
                     assigned_clan_id,
                     assigned_clan_name,
                     clan_join_mode,
+                    initial_charm_expiries,
                 };
                 let my_gen = next_gen;
                 next_gen = next_gen.wrapping_add(1);

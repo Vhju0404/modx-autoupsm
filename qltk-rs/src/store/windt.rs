@@ -15,7 +15,7 @@ pub fn reconcile_windt_accounts_with_config(accs: &mut [Account], cfg: &WinDtCon
     let mut reopened = 0usize;
     let mut promoted = 0usize;
     for a in accs.iter_mut() {
-        if cfg.auto_advance_stage && cfg.try_advance_account_stage(a, true).is_some() {
+        if cfg.try_advance_account_stage(a, true).is_some() {
             promoted += 1;
             continue;
         }

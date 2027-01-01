@@ -100,7 +100,7 @@ impl Manager {
                 let mut rt = live.runtimes.get(&a.id).cloned().unwrap_or_else(|| AccountRuntime {
                     account_id: a.id.clone(),
                     fsm_state: if a.done { "DONE".into() } else { "IDLE".into() },
-                    status_text: if a.done { a.done_reason.clone() } else { "Sẵn sàng (NV#16+)".into() },
+                    status_text: if a.done { a.done_reason.clone() } else if eff_stage == "free_farm" { "Sẵn sàng (Up Tự Do)".into() } else { "Sẵn sàng (NV#16+)".into() },
                     char_name: a.last_char_name.clone(),
                     planet: a.last_planet.clone(),
                     has_clan: a.last_clan_id > 0 || !a.last_clan_name.is_empty(),
@@ -109,6 +109,7 @@ impl Manager {
                     power: a.reached_power,
                     task_id: a.reached_task,
                     task_index: a.reached_task_index,
+                    charm_expiries: a.charm_expiries.clone(),
                     dhvt_wins: a.dhvt_wins,
                     dhvt_losses: a.dhvt_losses,
                     dhvt_registered_slot: a.dhvt_registered_slot.clone(),
@@ -198,43 +199,55 @@ impl Manager {
         }
     }
 
-    pub async fn start_windt_accounts(self: &Arc<Self>, ids: &[String], visible: bool) {
-        self.start_windt_accounts_ex(ids, visible, true).await;
+    pub async fn start_windt_accounts(self: &Arc<Self>, ids: &[String], visible: bool) -> super::windt_stage5_ops::StartWinDtReport {
+        self.start_windt_accounts_ex(ids, visible, true).await
     }
 
-    pub async fn start_windt_accounts_ex(self: &Arc<Self>, ids: &[String], visible: bool, manual: bool) {
-        self.clear_dynamic_maintenance();
+    pub async fn start_windt_accounts_ex(
+        self: &Arc<Self>,
+        ids: &[String],
+        visible: bool,
+        manual: bool,
+    ) -> super::windt_stage5_ops::StartWinDtReport {
         let wcfg = self.store.get_windt_config();
+        let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
+        if self.try_queue_windt_for_maintenance(ids, visible) {
+            return super::windt_stage5_ops::StartWinDtReport {
+                requested: ids.len(),
+                maint_queued: ids.len(),
+                max_tabs,
+                ..Default::default()
+            };
+        }
+        self.clear_dynamic_maintenance();
         let tab1_profiles = self.store.get_profiles();
         let app_cfg = self.store.get_settings();
-        let max_tabs = wcfg.max_tabs.clamp(1, 500) as usize;
         let use_unified_swarm = self.shards.is_available();
         let mut launched_visible = 0usize;
+        let mut first_user = String::new();
+        let mut rep = super::windt_stage5_ops::StartWinDtReport { requested: ids.len(), max_tabs, ..Default::default() };
         for (idx, id) in ids.iter().enumerate() {
             let Some(acc) = self.store.get_windt_account_by_id(id) else { continue };
-            if acc.done {
-                continue;
-            }
-            if self.switch_active_swarm_mode(id, visible) {
-                continue;
-            }
+            if acc.done { rep.skipped_done += 1; continue; }
+            if self.switch_active_swarm_mode(id, visible) { rep.switched_mode += 1; continue; }
             let (slept_now, dhvt_managed) = self.precheck_windt_dhvt_sleep(&wcfg, &acc, visible);
-            if slept_now {
-                continue;
-            }
+            if slept_now { rep.slept += 1; continue; }
             let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
             {
                 let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-                let already_running = live.runtimes.get(id).map(|r| r.running).unwrap_or(false);
-                if already_running {
-                    continue;
-                }
+                if live.runtimes.get(id).map(|r| r.running).unwrap_or(false) { rep.already_running += 1; continue; }
                 let running_cnt = live.runtimes.values().filter(|r| r.running).count();
+                rep.total_running = running_cnt;
                 if running_cnt >= max_tabs {
+                    rep.capped_by_max_tabs = ids.len().saturating_sub(idx);
                     break;
                 }
             }
-            let Some(server) = self.store.get_server_by_id(&acc.server_id) else { continue };
+            let Some(server) = self.store.get_server_by_id(&acc.server_id) else {
+                rep.missing_server += 1;
+                self.add_log("ERROR", &acc.username, &format!("[Win DT] Không tìm thấy server '{}'", acc.server_id));
+                continue;
+            };
             let (proxy_str, proxy_type, proxy_label) = self.resolve_proxy_for_account(&acc, &app_cfg);
 
             // Mutual exclusion before launching
@@ -254,25 +267,13 @@ impl Manager {
                 if rt.planet.is_empty() { rt.planet = acc.last_planet.clone(); }
                 if rt.power == 0 { rt.power = acc.reached_power; }
                 if rt.task_id == 0 { rt.task_id = acc.reached_task; rt.task_index = acc.reached_task_index; }
-                rt.running = true;
-                rt.connected = false;
-                rt.sleeping = false;
-                rt.next_wake_at = 0;
-                rt.next_wake_slot.clear();
-                rt.headless = !visible;
-                rt.active_proxy = proxy_label;
-                rt.fsm_state = "LOGIN".into();
-                rt.status_text = if visible {
-                    "Đang vào game Win DT (tự mở cửa sổ)...".into()
-                } else {
-                    "Đang chạy ngầm Rust Swarm (Win DT)...".into()
-                };
-                rt.started_at = now_unix_ms();
-                rt.last_heartbeat = rt.started_at;
+                rt.running = true; rt.connected = false; rt.sleeping = false;
+                rt.next_wake_at = 0; rt.next_wake_slot.clear(); rt.headless = !visible;
+                rt.active_proxy = proxy_label; rt.fsm_state = "LOGIN".into(); rt.last_error.clear();
+                rt.status_text = if visible { "Đang vào game (tự mở cửa sổ)...".into() } else { "Đang chạy ngầm Rust Swarm...".into() };
+                rt.started_at = now_unix_ms(); rt.last_heartbeat = rt.started_at;
             }
 
-            // Resolved `(goal_task, goal_pow)` is already baked into `prof` via `to_farm_profile_for_account`,
-            // so zero out raw override fields on the wire to avoid clobbering stage-level SM gates in Swarm FSM.
             let mut wire_acc = acc.clone();
             wire_acc.target_task_override = 0;
             wire_acc.target_power_override = 0;
@@ -280,59 +281,46 @@ impl Manager {
             let res = if visible && !use_unified_swarm {
                 let title = self.build_windt_window_title(&acc, &server.name, app_cfg.privacy_mode, false);
                 let cspec = ClientLaunchSpec {
-                    account: wire_acc,
-                    server,
-                    profile: prof.clone(),
-                    proxy_str,
-                    proxy_type,
-                    hub_port: self.hub.port(),
-                    relay_port: 0,
-                    clan_join_mode: String::new(),
-                    window_title: title,
-                    privacy_mode: app_cfg.privacy_mode,
-                    eco_mode: "grid".into(),
+                    account: wire_acc, server, profile: prof.clone(), proxy_str, proxy_type,
+                    hub_port: self.hub.port(), relay_port: 0, clan_join_mode: String::new(),
+                    window_title: title, privacy_mode: app_cfg.privacy_mode, eco_mode: "grid".into(),
                 };
                 let mgr_w = Arc::downgrade(self);
                 let on_closed = Arc::new(move |aid: String, _pid: u32, _clean: bool| {
-                    if let Some(m) = mgr_w.upgrade() {
-                        m.handle_windt_exit(&aid, "Cửa sổ Win DT đã đóng");
-                    }
+                    if let Some(m) = mgr_w.upgrade() { m.handle_windt_exit(&aid, "Cửa sổ Win DT đã đóng"); }
                 });
                 self.viewers.open_client(&cspec, app_cfg.window_width, app_cfg.window_height, on_closed)
             } else {
                 let spec = SwarmLaunchSpec {
-                    account: wire_acc,
-                    server,
-                    profile: prof.clone(),
-                    proxy_str,
-                    proxy_type,
-                    hub_port: self.hub.port(),
-                    clan_join_mode: String::new(),
+                    account: wire_acc, server, profile: prof.clone(), proxy_str, proxy_type,
+                    hub_port: self.hub.port(), clan_join_mode: String::new(),
                 };
                 self.shards.start_account(spec).await
             };
 
             if let Err(e) = res {
+                rep.failed += 1;
                 self.clear_want_viewer(id);
                 self.add_log("ERROR", &acc.username, &format!("[Win DT] Mở tab lỗi: {}", e));
                 let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 live.desired_running.remove(id);
                 if let Some(rt) = live.runtimes.get_mut(id) {
-                    rt.running = false;
-                    rt.fsm_state = "ERROR".into();
-                    rt.status_text = e;
+                    rt.running = false; rt.fsm_state = "ERROR".into(); rt.status_text = e.clone(); rt.last_error = e;
                 }
-            } else if visible && !use_unified_swarm {
-                launched_visible += 1;
-                if idx + 1 < ids.len() {
-                    tokio::time::sleep(Duration::from_millis(120)).await;
+            } else {
+                rep.launched += 1;
+                if first_user.is_empty() { first_user = acc.username.clone(); }
+                if visible && !use_unified_swarm {
+                    launched_visible += 1;
+                    if idx + 1 < ids.len() { tokio::time::sleep(Duration::from_millis(120)).await; }
                 }
             }
         }
-        if launched_visible > 0 && app_cfg.auto_arrange_grid {
-            self.request_debounced_arrange(true, true, 700);
-        }
+        rep.total_running = self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.values().filter(|r| r.running).count();
+        self.log_start_windt_report(&rep, visible, &first_user);
+        if launched_visible > 0 && app_cfg.auto_arrange_grid { self.request_debounced_arrange(true, true, 700); }
         self.notify_ui();
+        rep
     }
 
     pub async fn stop_windt_accounts(self: &Arc<Self>, ids: &[String]) {
@@ -502,10 +490,10 @@ impl Manager {
     }
 
     pub fn handle_windt_hello(self: &Arc<Self>, account_id: &str, pid: u32) {
-        let prof = self
-            .store
-            .get_windt_account_by_id(account_id)
-            .map(|a| self.build_windt_farm_profile_for_account(&a))
+        let acc_opt = self.store.get_windt_account_by_id(account_id);
+        let prof = acc_opt
+            .as_ref()
+            .map(|a| self.build_windt_farm_profile_for_account(a))
             .unwrap_or_else(|| self.build_windt_farm_profile());
         let cfg = self.store.get_settings();
         {
@@ -527,6 +515,9 @@ impl Manager {
         );
         if let Ok(pval) = serde_json::to_value(&prof) {
             let _ = self.hub.send_to(account_id, "profile_update", Some(pval));
+        }
+        if let Some(ref acc) = acc_opt {
+            self.send_charm_sync_on_hello(acc);
         }
         let _ = self.hub.send_to(account_id, "set_privacy", Some(serde_json::json!({ "enabled": cfg.privacy_mode })));
         {
@@ -569,6 +560,8 @@ impl Manager {
             rt.hp_goc = t.hp_goc;
             rt.mp_goc = t.mp_goc;
             rt.sd_goc = t.sd_goc;
+            rt.stamina = t.stamina;
+            rt.max_stamina = t.max_stamina;
             rt.task_id = t.task_id;
             rt.task_index = t.task_index;
             rt.task_title = t.task_title;
@@ -581,6 +574,8 @@ impl Manager {
             rt.gem_lock = t.gem_lock;
             rt.tdlt_minutes = t.tdlt_minutes;
             rt.has_tdlt_active = t.has_tdlt_active;
+            if !t.charm_summary.is_empty() { rt.charm_summary = t.charm_summary.clone(); }
+            if !t.charm_expiries.is_empty() { rt.charm_expiries = t.charm_expiries.clone(); }
             rt.c_flag = t.c_flag;
             rt.hits_per_min = t.hits_per_min;
             rt.total_hits = t.total_hits;
@@ -638,6 +633,9 @@ impl Manager {
                 }
                 false
             });
+        }
+        if !t.charm_expiries.is_empty() {
+            self.persist_charm_expiries_if_changed(account_id, &t.charm_expiries);
         }
         if mark_done {
             let uname = self
@@ -722,12 +720,18 @@ impl Manager {
             "boss_zone" => {
                 self.handle_windt_stage5_boss_zone(account_id, &e.message);
             }
-            "quest_info" => {
-                self.add_log("INFO", &uname, &format!("[Win DT] {}", e.message));
+            "quest_info" => { self.add_log("INFO", &uname, &format!("[Win DT] {}", e.message)); }
+            "maint_notice" | "stuck" => { self.add_log("WARN", &uname, &format!("[Win DT] {}", e.message)); }
+            "maint_countdown" => {
+                let sv_id = self.store.get_windt_account_by_id(account_id).map(|a| a.server_id).unwrap_or_default();
+                self.on_maint_countdown_notice(&uname, &sv_id, &e.message);
             }
-            "maint_notice" | "stuck" => {
-                self.add_log("WARN", &uname, &format!("[Win DT] {}", e.message));
+            "server_maintenance" => {
+                let sv_id = self.store.get_windt_account_by_id(account_id).map(|a| a.server_id).unwrap_or_default();
+                self.handle_server_maintenance_event(&uname, &sv_id, &e.message);
             }
+            "server_unreachable" => { self.trigger_server_maintenance_probe_async(); }
+            "zero_stamina_stop" => { self.handle_zero_stamina_stop(account_id, &e.message); }
             "relay_ready" => {
                 if let Ok(port) = e.message.trim().parse::<u16>() {
                     self.open_live_relay_viewer(account_id, port);
@@ -757,7 +761,7 @@ impl Manager {
             rt.connected = false;
             if !alive {
                 rt.running = false;
-                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP") {
+                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
                     rt.fsm_state = "IDLE".into();
                     rt.status_text = "Đã ngắt kết nối".into();
                 }
@@ -775,7 +779,7 @@ impl Manager {
         if let Some(rt) = live.runtimes.get_mut(account_id) {
             rt.running = false;
             rt.connected = false;
-            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP") {
+            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
                 rt.fsm_state = "IDLE".into();
                 rt.status_text = if reason.is_empty() { "Đã thoát".into() } else { reason.to_string() };
             }

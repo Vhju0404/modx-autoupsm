@@ -201,6 +201,7 @@ pub struct SessionConfig {
     pub assigned_clan_id: i32,
     pub assigned_clan_name: String,
     pub clan_join_mode: String,
+    pub initial_charm_expiries: std::collections::HashMap<i32, i64>,
 }
 
 #[allow(dead_code)]

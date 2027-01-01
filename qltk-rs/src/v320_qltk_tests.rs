@@ -217,7 +217,7 @@ fn login_heartbeat_keeps_connected_true_so_watchdog_never_false_kills() {
     let store = Arc::new(Store::new(base.join("data")).expect("init store"));
     let acc = Account {
         id: "acc_hb".into(),
-        username: "0202013011".into(),
+        username: "0900000011".into(),
         server_id: "super3".into(),
         ..Default::default()
     };

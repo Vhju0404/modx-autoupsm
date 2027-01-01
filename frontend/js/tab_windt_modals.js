@@ -7,8 +7,32 @@ window.MX.WinDtModals = (function () {
     { id: 'nv20_15m', short: 'Trạm 2 · 15M', title: 'Xong NV #17–19 & đạt 15.000.000 SM (tới cửa ĐHVT)', badge: '✓ XONG 15M', dhvt: false, minPow: 15000000 },
     { id: 'nv20_dhvt', short: 'Trạm 3 · ĐHVT', title: 'Xong ĐHVT Vòng 2 & báo cáo NV #20.2 (lên NV #21)', badge: '✓ XONG ĐHVT', dhvt: true, minPow: 0 },
     { id: 'nv21_trung_uy', short: 'Trạm 4 · Tr.Úy', title: 'Up 25M SM & diệt Trung Úy Trắng Doanh Trại (lên NV #22)', badge: '✓ XONG TR.ÚY', dhvt: true, minPow: 0 },
-    { id: 'free_farm', short: 'Trạm 5 · Up Tự Do', title: 'Cày SM tự do theo Bang hoặc tách 1 acc / 1 khu (0% NV/ĐHVT/DT)', badge: '✓ XONG SM', dhvt: false, minPow: 0 },
+    { id: 'free_farm', short: 'Trạm 5 · Up Tự Do', title: 'Cày SM tự do theo Bang / tách 1 acc/khu (tắt NV/ĐHVT/DT)', badge: '✓ XONG SM', dhvt: false, minPow: 0 },
   ];
+
+  function pickDefaultServerId() {
+    const servers = (window.MX.state && window.MX.state.servers) || [];
+    const valid = new Set(servers.map((s) => s.id));
+    try {
+      const saved = localStorage.getItem('mx_windt_last_sv') || '';
+      if (saved && valid.has(saved)) return saved;
+    } catch (_) {}
+    const counts = new Map();
+    const bump = (rows) => {
+      for (const r of rows || []) {
+        const sv = r && r.account && r.account.server_id;
+        if (sv && valid.has(sv)) counts.set(sv, (counts.get(sv) || 0) + 1);
+      }
+    };
+    bump(window.MX.state && window.MX.state.windt && window.MX.state.windt.rows);
+    if (counts.size === 0) bump(window.MX.state && window.MX.state.rows);
+    let best = '';
+    let bestCnt = 0;
+    for (const [sv, cnt] of counts.entries()) {
+      if (cnt > bestCnt) { best = sv; bestCnt = cnt; }
+    }
+    return best || servers[0]?.id || 'sv1';
+  }
 
   function normStage(code) {
     if (code === 'nv19_done') return 'nv20_15m';
@@ -165,10 +189,10 @@ window.MX.WinDtModals = (function () {
   function openAddModal(opts) {
     const isS5 = Boolean(opts && opts.stageOverride === 'free_farm');
     const stageOv = (opts && opts.stageOverride) ? String(opts.stageOverride) : '';
-    const defSv = (window.MX.state.servers || [])[0]?.id || 'sv1';
+    const defSv = pickDefaultServerId();
     const noteHtml = isS5
       ? `<div class="small-sub" style="margin-bottom:8px;color:#a5f3fc;">
-           ⚡ <b>Trạm 5 · Up Tự Do</b>: Nhận mọi acc (<b>tk|mk|sv</b> lẫn <b>User|sv</b>), không chặn NV #16, tự quét tên Bang ngay khi vào game &amp; cày SM 24/7.
+           ⚡ <b>Trạm 5 · Up Tự Do</b>: Nhận mọi acc (<code>tk|mk|sv</code>, <code>tk mk sv</code>, <code>User|sv</code>). Nếu acc đã có ở Trạm 2–4 sẽ <b>tự chuyển thẳng sang Trạm 5</b>!
          </div>`
       : `<div class="small-sub" style="margin-bottom:8px;color:#fde68a;">
            ⚠️ Chỉ nhập acc <b>đã hoàn thành NV #16 (Thách Đấu thắng 10 người)</b>. Acc chưa xong NV #16 sẽ bị chặn an toàn khi chạy.
@@ -176,8 +200,8 @@ window.MX.WinDtModals = (function () {
     const body = `
       ${noteHtml}
       <div class="field">
-        <label>Dán danh sách acc (hỗ trợ <code>tk|mk|sv</code> · <code>User||sv</code> · <code>User|sv</code> · <code>User</code>)</label>
-        <textarea id="wdtm-raw" rows="6" placeholder="acc01|matkhau01|sv7&#10;User16325001||sv7&#10;User16325002|sv7"></textarea>
+        <label>Dán danh sách acc (hỗ trợ <code>tk|mk|sv</code> · <code>tk mk sv</code> · <code>User||sv</code> · <code>User|sv</code> · <code>User</code>)</label>
+        <textarea id="wdtm-raw" rows="6" placeholder="acc01|matkhau01|super3&#10;acc02 matkhau02 super3&#10;User16325001|super3"></textarea>
       </div>
       <div class="form-grid">
         <div class="field"><label>Server mặc định</label><select id="wdtm-sv">${serverOpts(defSv)}</select></div>
@@ -197,23 +221,38 @@ window.MX.WinDtModals = (function () {
         onClick: async () => {
           const raw = document.getElementById('wdtm-raw').value.trim();
           if (!raw) { window.MX.toast('Chưa nhập tài khoản nào!', 'info'); return; }
+          const svId = document.getElementById('wdtm-sv').value;
+          try { localStorage.setItem('mx_windt_last_sv', svId); } catch (_) {}
           const cprx = document.getElementById('wdtm-prx-custom').value.trim();
           try {
             const res = await window.MX.api.AddWinDtAccountsBulk({
               raw_text: raw,
               tag: document.getElementById('wdtm-tag').value.trim(),
-              server_id: document.getElementById('wdtm-sv').value,
+              server_id: svId,
               proxy_id: cprx ? 'custom' : document.getElementById('wdtm-prx').value,
               custom_proxy: cprx,
               stage_override: stageOv,
             });
             window.MX.modal.close();
-            window.MX.toast(`${isS5 ? '⚡' : '🏆'} Đã thêm ${res.added} acc${isS5 ? ' vào Trạm 5' : ' Win DT'} (bỏ qua ${res.skipped}).`, 'ok');
+            const added = Number(res.added || 0);
+            const moved = Number(res.moved || 0);
+            const skipped = Number(res.skipped || 0);
+            const invalid = Number(res.invalid || 0);
+            const dup = Math.max(0, skipped - invalid);
+            const parts = [];
+            if (added > 0) parts.push(`thêm mới ${added}`);
+            if (moved > 0) parts.push(`chuyển từ trạm khác ${moved}`);
+            if (dup > 0) parts.push(`trùng ${dup}`);
+            if (invalid > 0) parts.push(`sai định dạng ${invalid}`);
+            const kind = (added + moved > 0) ? 'ok' : (invalid > 0 ? 'err' : 'info');
+            window.MX.toast(`${isS5 ? '⚡' : '🏆'} Trạm ${isS5 ? '5' : 'Win DT'}: ${parts.join(' · ') || 'không có dòng hợp lệ'}.`, kind);
             await window.MX.refreshBootstrap();
           } catch (e) { window.MX.toast(String(e), 'err'); }
         },
       },
     ]);
+    const svEl = document.getElementById('wdtm-sv');
+    if (svEl) svEl.addEventListener('change', () => { try { localStorage.setItem('mx_windt_last_sv', svEl.value); } catch (_) {} });
     bindProxyCheckBox('wdtm-prx', 'wdtm-prx', () => document.getElementById('wdtm-sv')?.value || '');
   }
 

@@ -268,20 +268,27 @@ impl App {
             "StartWinDtStage4Squad" => {
                 let ids: Vec<String> = decode_arg(args, 0)?;
                 let visible: bool = decode_arg(args, 1)?;
-                let launched = self.mgr.promote_and_start_windt_stage4_accounts(&ids, visible).await?;
+                let rep = self.mgr.promote_and_start_windt_stage4_accounts(&ids, visible).await?;
                 self.bump_and_emit_now();
-                Ok(Some(serde_json::json!(launched)))
+                Ok(Some(serde_json::json!(rep.launched)))
             }
             "StartWinDtStation" => {
                 let station: u8 = decode_arg(args, 0)?;
                 let ids: Vec<String> = decode_arg(args, 1)?;
                 let visible: bool = decode_arg(args, 2)?;
-                let launched = self
+                let rep = self
                     .mgr
                     .promote_and_start_windt_station_accounts(station, &ids, visible)
                     .await?;
                 self.bump_and_emit_now();
-                Ok(Some(serde_json::json!(launched)))
+                Ok(Some(serde_json::to_value(rep).map_err(|e| e.to_string())?))
+            }
+            "StopWinDtStation" => {
+                let station: u8 = decode_arg(args, 0)?;
+                let ids: Vec<String> = decode_arg(args, 1).unwrap_or_default();
+                let rep = self.mgr.stop_windt_station_accounts(station, &ids).await;
+                self.bump_and_emit_now();
+                Ok(Some(serde_json::to_value(rep).map_err(|e| e.to_string())?))
             }
             "SetStage5ClanSpot" => {
                 let clan_name: String = decode_arg(args, 0)?;
@@ -332,6 +339,10 @@ impl App {
             "StopWinDtAccounts" => {
                 let ids: Vec<String> = decode_arg(args, 0)?;
                 self.mgr.stop_windt_accounts(&ids).await;
+                if !ids.is_empty() {
+                    self.mgr.add_log("INFO", "WinDT", &format!("⏹ Đã dừng {} acc", ids.len()));
+                }
+                self.bump_and_emit_now();
                 Ok(Some(Value::Bool(true)))
             }
             "StopAllWinDt" => {
@@ -342,9 +353,9 @@ impl App {
                 let on: bool = decode_arg(args, 0)?;
                 let mode: String = decode_arg(args, 1).unwrap_or_default();
                 let station: u8 = decode_arg(args, 2).unwrap_or(0);
-                self.mgr.set_windt_auto_running_station(on, &mode, station);
+                let res = self.mgr.set_windt_auto_running_station(on, &mode, station);
                 self.bump_and_emit_now();
-                Ok(Some(Value::Bool(on)))
+                Ok(Some(serde_json::to_value(res).map_err(|e| e.to_string())?))
             }
             "SetWinDtMaxTabs" => {
                 let n: i32 = decode_arg(args, 0)?;
@@ -499,59 +510,23 @@ impl App {
         Ok(BulkAddResult { added, skipped })
     }
 
-    fn api_add_windt_accounts_bulk(&self, req: BulkWinDtAddReq) -> Result<BulkAddResult, String> {
-        let servers = self.store.get_servers();
-        let def_sv = self.store.get_server_by_id(&req.server_id).map(|s| s.id).unwrap_or_else(|| "sv1".into());
+    fn api_add_windt_accounts_bulk(
+        &self,
+        req: BulkWinDtAddReq,
+    ) -> Result<crate::manager::windt_stage5_ops::BulkWinDtAddResult, String> {
         let (def_pid, def_cprx) = self.resolve_bulk_proxy(&req.proxy_id, &req.custom_proxy)?;
-        let norm_stage_ov = normalize_windt_stage_override(&req.stage_override);
-
-        let mut list = self.store.get_windt_accounts();
-        let mut seen: HashSet<String> = list
-            .iter()
-            .map(|a| format!("{}@{}", a.username.to_lowercase(), a.server_id))
-            .collect();
-        let (mut added, mut skipped) = (0usize, 0usize);
-        for line in req.raw_text.replace("\r\n", "\n").lines() {
-            if line.trim().is_empty() || line.trim().starts_with('#') { continue; }
-            let Some(p) = parse_account_line(line, &def_sv, &servers) else {
-                skipped += 1;
-                continue;
-            };
-            let key = format!("{}@{}", p.username.to_lowercase(), p.server_id);
-            if !seen.insert(key) {
-                skipped += 1;
-                continue;
-            }
-            let (pid, cprx) = if let Some(cp) = p.custom_proxy {
-                ("custom".into(), cp)
-            } else {
-                (def_pid.clone(), def_cprx.clone())
-            };
-            list.push(Account {
-                id: new_id("wdt"),
-                tag: p.tag.unwrap_or_else(|| req.tag.clone()),
-                username: p.username,
-                password: p.password,
-                server_id: p.server_id,
-                profile_id: "windt_profile".into(),
-                windt_stage_override: norm_stage_ov.clone(),
-                map_id: p.map_id.unwrap_or(-1),
-                zone_mode: if p.zone_id.map(|z| z > 0).unwrap_or(false) { "fixed".into() } else { "profile".into() },
-                zone_id: p.zone_id.unwrap_or(-1),
-                preferred_gender: -1,
-                proxy_id: pid,
-                custom_proxy: cprx,
-                is_guest_user: p.is_guest_user,
-                created_at: now_unix_ms() + (added as i64),
-                ..Default::default()
-            });
-            added += 1;
-        }
-        if added > 0 {
-            self.store.save_windt_accounts(list)?;
+        let res = self.mgr.add_or_move_windt_accounts_bulk(
+            &req.raw_text,
+            &req.tag,
+            &req.server_id,
+            &def_pid,
+            &def_cprx,
+            &req.stage_override,
+        )?;
+        if res.added > 0 || res.moved > 0 {
             self.bump_and_emit_now();
         }
-        Ok(BulkAddResult { added, skipped })
+        Ok(res)
     }
 
     fn api_update_windt_account(self: &Arc<Self>, mut acc: Account) -> Result<(), String> {

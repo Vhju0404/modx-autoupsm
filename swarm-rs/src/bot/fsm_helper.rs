@@ -10,6 +10,29 @@ use crate::world::graph::MapGraph;
 use crate::world::shared::SharedWorld;
 
 impl BotFsm {
+    /// Apply launch-time `SessionConfig` overrides + pre-hydrate persisted charm expiries at 0ms
+    /// (BEFORE tick #1 so the bot never travels to Bà Hạt Mít just to re-check active charms).
+    pub fn apply_session_config(&mut self, cfg: &crate::session_conn::SessionConfig) {
+        self.override_map_id = cfg.override_map_id;
+        self.override_zone_mode = cfg.override_zone_mode.clone();
+        self.override_zone_id = cfg.override_zone_id;
+        self.target_task_override = cfg.target_task_override;
+        self.target_power_override = cfg.target_power_override;
+        self.configure_clan_roles(
+            &cfg.account_role,
+            cfg.assigned_clan_id,
+            &cfg.assigned_clan_name,
+            &cfg.clan_join_mode,
+        );
+        self.challenge.configure_pvp_dummy(cfg.account_role == "pvp_dummy", cfg.preferred_gender);
+        if !cfg.initial_charm_expiries.is_empty() {
+            self.charm.apply_synced_expiries(
+                &cfg.initial_charm_expiries,
+                crate::bot::charm::now_unix_ms(),
+            );
+        }
+    }
+
     /// Home-first recovery & support dispatch:
     /// - On Home Map (21/22/23): runs `handle_zero_gem_home_recovery` FIRST so free Home Chicken Leg is eaten
     ///   BEFORE spending a Magic Bean or casting TTNL!
@@ -459,5 +482,74 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, BotEvent::RequestExit)));
         // And NV #21.5 ("Đến đại hội võ thuật") must NOT trigger DhvtEngine!
         assert!(!crate::bot::dhvt_rules::is_on_task20_dhvt(21, 5, "Đến đại hội võ thuật"));
+    }
+
+    #[test]
+    fn stage5_free_farm_never_hijacked_by_nv16_challenge_and_emits_boss_zone_in_solo_split() {
+        let mut prof = FarmProfile::default();
+        prof.id = "windt_profile".into();
+        prof.milestone_mode = "free_farm".into();
+        prof.do_main_quest = false;
+        prof.dynamic_power_map = false;
+        prof.target_task_id = 0;
+        prof.target_power = 0;
+        prof.farm_map_id = 37;
+        prof.group_farm_enabled = true;
+        prof.group_by_clan = false;
+        // Even if challenge_quest_mode is empty/default ("auto_guest_user"), free_farm MUST NEVER enter ChallengeEngine!
+        prof.challenge_quest_mode = String::new();
+
+        let mut fsm = BotFsm::new(prof);
+        fsm.group_drop.apply_group_farm_sync(true, 37, 3, false, 343, 3, false, false);
+        let graph = MapGraph::nro_default();
+        let world = SharedWorld::empty();
+        let mut st = SessionState::default();
+        st.phase = crate::state::ScreenPhase::InWorld;
+        st.char_id = 1001;
+        st.char_name = "TestS5".into();
+        st.gender = 2;
+        st.map_id = 37;
+        st.zone_id = 3;
+        st.cx = 400;
+        st.cy = 336;
+        st.hp = 5000;
+        st.hp_max = 5000;
+        st.mp = 2000;
+        st.mp_max = 2000;
+        st.power = 2_500_000;
+        st.task.task_id = 16;
+        st.task.index = 0;
+        st.task.sub_names = vec!["Thách đấu thắng 10 người".into()];
+
+        assert!(!fsm.quest.should_run_quest_now(&st, &fsm.profile));
+        assert!(!fsm.quest.is_active_main_quest_step(&st, &fsm.profile, &fsm.survival, 0, false));
+        let (_out1, ev1) = fsm.tick(&mut st, &graph, &world, 10_000);
+        assert_ne!(fsm.fsm_state, "QUEST", "free_farm must NOT be hijacked into NV#16 QUEST: {}", fsm.status_text);
+        assert!(
+            !ev1.iter().any(|e| matches!(e, BotEvent::Custom(k, _) if k == "challenge_need")),
+            "free_farm must NEVER request challenge dummy"
+        );
+
+        // Now spawn a wild boss (Broly) in solo_split zone K3 (zone_pinned=false):
+        // FSM MUST emit `boss_zone:37:3` so QLTK bans K3 and reassigns a clean zone immediately!
+        st.others.push(crate::state::OtherCharState {
+            char_id: -99,
+            clan_id: 0,
+            name: "Broly".into(),
+            gender: 2,
+            type_pk: 5,
+            c_flag: 0,
+            hp: 500_000,
+            max_hp: 500_000,
+            x: 420,
+            y: 336,
+            is_die: false,
+        });
+        let (_out2, ev2) = fsm.tick(&mut st, &graph, &world, 15_000);
+        assert!(
+            ev2.iter().any(|e| matches!(e, BotEvent::Custom(k, m) if k == "boss_zone" && m == "37:3")),
+            "solo_split wild boss must emit boss_zone=37:3, got {:?}",
+            ev2
+        );
     }
 }

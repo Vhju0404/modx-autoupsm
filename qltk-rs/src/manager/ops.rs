@@ -108,7 +108,7 @@ impl Manager {
                 rt.pid = 0;
                 rt.hwnd = 0;
                 rt.launch_seq = 0;
-                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
+                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "OFFLINE" | "MAINT") {
                     rt.fsm_state = "IDLE".into();
                     rt.status_text = reason.to_string();
                 }
@@ -528,6 +528,8 @@ impl Manager {
         let maint = self.maint.lock().unwrap();
         let (in_maint, out_sched, maint_reason) = (maint.in_maintenance, maint.outside_schedule, maint.reason.clone());
         drop(maint);
+        let (maint_notice_at_ms, maint_relogin_at_ms, maint_countdown_secs, maint_queued_count) =
+            self.maint_summary_fields();
 
         let mut rows = Vec::with_capacity(accounts.len());
         let mut running_tabs = 0usize;
@@ -620,6 +622,10 @@ impl Manager {
             in_maintenance: in_maint,
             outside_schedule: out_sched,
             maint_reason,
+            maint_notice_at_ms,
+            maint_relogin_at_ms,
+            maint_countdown_secs,
+            maint_queued_count,
             ui_port: cfg.ui_port,
             sync_locked: false,
             privacy_mode: cfg.privacy_mode,
