@@ -73,6 +73,7 @@ pub struct BotFsm {
     pub captcha_active_since_ms: i64,
     pub captcha_clear_hold_until_ms: i64,
     pub last_equip_ms: i64,
+    pub acc_equip: crate::bot::accessory::AccessoryEquipState,
     pub session_start_power: i64,
     pub session_start_ms: i64,
     pub power_per_min: i64,
@@ -105,7 +106,7 @@ impl BotFsm {
             milestone_sent: false, last_task_sig: String::new(),
             last_pot_ms: 0, pot_backoff_until_ms: 0,
             pot_pending: PotentialPending { stat: -1, prev_val: 0, prev_tn: 0, sent_at_ms: 0 },
-            captcha_active_since_ms: 0, captcha_clear_hold_until_ms: 0, last_equip_ms: 0,
+            captcha_active_since_ms: 0, captcha_clear_hold_until_ms: 0, last_equip_ms: 0, acc_equip: Default::default(),
             session_start_power: -1, session_start_ms: 0, power_per_min: 0, world_entered_ms: 0,
             stats: Default::default(), pending_stats_reset: false,
         }
@@ -320,6 +321,9 @@ impl BotFsm {
         if wild_boss_kill {
             events.push(BotEvent::Custom("boss_zone".into(), format!("{}:{}", st.map_id, st.zone_id)));
         }
+        if let Some((fm, fz)) = self.group_drop.pending_full_zone_evac.take() {
+            events.push(BotEvent::Custom("boss_zone".into(), format!("{}:{}", fm, fz)));
+        }
         if let Some(fmsg) = self.survival.track_flag_death(st, now_ms, pvp_or_boss) {
             events.push(BotEvent::QuestInfo(fmsg));
         }
@@ -433,7 +437,7 @@ impl BotFsm {
                     } else { self.combat.request_zone_switch(-1); }
                 }
                 self.combat.in_quest_combat = false;
-                if let Some(zmsg) = self.combat.process_zone_switch(st, &self.profile, &mut self.survival, &eff_zm_top, eff_zid_top, is_group_top, group_zone_pinned, now_ms, &mut out) {
+                if let Some(zmsg) = self.combat.process_zone_switch(st, &self.profile, &mut self.survival, &eff_zm_top, eff_zid_top, is_group_top, group_zone_pinned, &self.group_drop.avoid_zones, now_ms, &mut out) {
                     self.set_state("ZONE", &zmsg); return (out, events);
                 }
                 self.set_state("ZONE", &label); return (out, events);
@@ -458,10 +462,10 @@ impl BotFsm {
             self.tick_smart_potential(st, now_ms, &mut out);
         }
         self.quest.lock_pay_pay_armor_if_staging(st, self.nav.target_map, self.nav.is_busy(), self.survival.boss_power_gate);
-        if self.profile.auto_equip_gear || self.profile.auto_use_punch_book || self.profile.auto_use_blast_book {
+        if self.profile.auto_equip_gear || self.profile.auto_equip_accessories || self.profile.auto_use_punch_book || self.profile.auto_use_blast_book {
             tick_auto_equip(
-                st, world, self.profile.auto_equip_gear, self.quest.hold_armor_off_for_pay_pay,
-                self.profile.auto_use_punch_book, self.profile.auto_use_blast_book, now_ms, &mut self.last_equip_ms, &mut out,
+                st, world, &self.profile, self.quest.hold_armor_off_for_pay_pay,
+                now_ms, &mut self.last_equip_ms, &mut self.acc_equip, &mut out,
             );
         }
         self.shop_gear.tick_post_purchase_equip(st, world, self.quest.hold_armor_off_for_pay_pay, now_ms, &mut out);
@@ -675,7 +679,7 @@ impl BotFsm {
                         self.combat.in_quest_combat = want_combat;
                         let (q_zm, q_zid, q_grp) = self.resolve_effective_zone_config(st);
                         if let Some(zmsg) = self.combat.process_zone_switch(
-                            st, &self.profile, &mut self.survival, &q_zm, q_zid, q_grp, group_zone_pinned, now_ms, &mut out
+                            st, &self.profile, &mut self.survival, &q_zm, q_zid, q_grp, group_zone_pinned, &self.group_drop.avoid_zones, now_ms, &mut out
                         ) {
                             self.set_state("ZONE", &zmsg);
                             return (out, events);
@@ -744,7 +748,7 @@ impl BotFsm {
         self.combat.in_quest_combat = false;
         let (eff_zm, eff_zid, is_group) = self.resolve_effective_zone_config(st);
         if let Some(zmsg) = self.combat.process_zone_switch(
-            st, &self.profile, &mut self.survival, &eff_zm, eff_zid, is_group, group_zone_pinned, now_ms, &mut out
+            st, &self.profile, &mut self.survival, &eff_zm, eff_zid, is_group, group_zone_pinned, &self.group_drop.avoid_zones, now_ms, &mut out
         ) {
             self.set_state("ZONE", &zmsg);
             return (out, events);

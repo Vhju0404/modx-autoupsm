@@ -157,6 +157,8 @@ window.MX.WinDtStage5Cards = (function () {
     }
 
     const fmt = (n) => (window.MX.fmtPower ? window.MX.fmtPower(n) : String(n || 0));
+    const rUI = window.MX.WinDtStage5Rows;
+    const cfg = (snap && snap.config) || {};
     const cardsHtml = squads.map((sq, sqIdx) => {
       const col = s4UI ? s4UI.getColor(sq.color_idx, sq.unknown_clan) : { hex: '#22d3ee', bg: 'rgba(34,211,238,0.12)', border: 'rgba(34,211,238,0.45)' };
       const dispClan = sq.unknown_clan
@@ -169,21 +171,31 @@ window.MX.WinDtStage5Cards = (function () {
         const a = r.account;
         const rt = r.runtime;
         const idx = rowIdxById.get(id) || 0;
-        if (rt.running) runningIds.push(id);
+        const kind = rUI ? rUI.borrowKindOf(cfg, r) : 'native';
+        const isS5Run = Boolean(rt.running && (kind === 'native' || kind === 'borrowing'));
+        if (isS5Run) runningIds.push(id);
         const nameDisp = priv.isOn()
           ? `Acc #${idx}${a.last_planet ? ` (${a.last_planet})` : ''}`
           : `${a.username}${rt.char_name ? ` · ${rt.char_name}` : ''}`;
         const pow = Math.max(Number(rt.power || 0), Number(a.reached_power || 0));
-        const loc = rt.running && rt.map_id >= 0
-          ? `<span class="badge b-farm" style="font-size:10px;padding:1px 5px;">M${rt.map_id} K${rt.zone_id}</span>`
-          : (a.done ? `<span class="badge b-done" style="font-size:10px;padding:1px 5px;">✓ XONG</span>`
-            : `<span class="badge b-idle" style="font-size:10px;padding:1px 5px;">${fmt(pow)}</span>`);
-        const liveTxt = rt.running
-          ? priv.maskText(rt.status_text || `${rt.map_name || ''} K${rt.zone_id}`)
-          : (a.done ? 'Đạt mốc SM' : (a.map_id > 0 ? `Map riêng M${a.map_id}` : `M${sq.assigned_map_id} · ${sq.assigned_zone_id >= 0 ? `K${sq.assigned_zone_id}` : 'K trống'}`));
+        const originTag = rUI ? rUI.renderOriginBadgeHtml(cfg, r, true) : '';
+        const loc = kind === 'yielded'
+          ? originTag
+          : (isS5Run && rt.map_id >= 0
+            ? `<span class="badge b-farm" style="font-size:10px;padding:1px 5px;">M${rt.map_id} K${rt.zone_id}</span>`
+            : (kind === 'native' && a.done
+              ? `<span class="badge b-done" style="font-size:10px;padding:1px 5px;">✓ XONG</span>`
+              : `<span class="badge b-idle" style="font-size:10px;padding:1px 5px;">${fmt(pow)}</span>`));
+        const liveTxt = kind === 'yielded'
+          ? (rt.s5_yield_reason || 'Đang chạy mốc gốc')
+          : (isS5Run
+            ? priv.maskText((kind === 'borrowing' && rt.s5_yield_reason ? `${rt.s5_yield_reason} · ` : '') + (rt.status_text || `${rt.map_name || ''} K${rt.zone_id}`))
+            : (kind !== 'native' && rt.s5_yield_reason
+              ? rt.s5_yield_reason
+              : (a.done ? 'Đạt mốc SM' : (a.map_id > 0 ? `Map riêng M${a.map_id}` : `M${sq.assigned_map_id} · ${sq.assigned_zone_id >= 0 ? `K${sq.assigned_zone_id}` : 'K trống'}`))));
         return `
           <div class="s4-member-row">
-            <div class="s4-member-name" title="${esc(nameDisp)}">${esc(nameDisp)}</div>
+            <div class="s4-member-name" title="${esc(nameDisp)}">${esc(nameDisp)}${kind !== 'yielded' && originTag ? ` ${originTag}` : ''}</div>
             <div>${loc}</div>
             <div class="s4-member-st" title="${esc(liveTxt)}">${esc(liveTxt)}</div>
           </div>`;
@@ -215,6 +227,8 @@ window.MX.WinDtStage5Cards = (function () {
             </div>
             <div style="display:flex;align-items:center;gap:5px;">
               ${spotBadge}
+              ${Number(sq.borrowed_count || 0) > 0 ? `<span class="badge b-sky" style="font-size:10px;" title="Số acc mượn từ Trạm 2/3/4 trong Bang này">+${sq.borrowed_count} ké</span>` : ''}
+              ${Number(sq.yielded_count || 0) > 0 ? `<span class="badge b-warn" style="font-size:10px;" title="Số acc đang chạy mốc gốc (Trạm 5 tự nhường)">⏸ ${sq.yielded_count}</span>` : ''}
               <span class="badge" style="background:${col.bg};color:${col.hex};border:1px solid ${col.border};font-weight:700;">${sq.total} acc</span>
             </div>
           </div>

@@ -180,6 +180,8 @@ struct TelemetryBody {
     loot_ready: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     loot: Vec<LootDto>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    accessories: Vec<crate::bot::accessory::AccessoryTelemetryDto>,
     train_stats: crate::bot::stats::TrainStatsWire,
 }
 
@@ -518,6 +520,11 @@ pub fn build_telemetry_json(
             active_proxy: proxy_label.to_string(),
             loot_ready: in_game,
             loot,
+            accessories: if in_game {
+                crate::bot::accessory::collect_account_accessories(st, world)
+            } else {
+                Vec::new()
+            },
             train_stats: if in_game {
                 fsm.stats.snapshot(now_ms, &st.analytics)
             } else {

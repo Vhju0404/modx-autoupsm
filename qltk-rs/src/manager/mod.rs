@@ -1,3 +1,4 @@
+pub mod accessories;
 pub mod captcha_charm;
 pub mod challenge;
 pub mod challenge_pool;
@@ -18,6 +19,7 @@ pub mod windt_group;
 pub mod windt_stage4;
 pub mod windt_stage4_sleep;
 pub mod windt_stage5;
+pub mod windt_stage5_borrow;
 pub mod windt_stage5_ops;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -188,6 +190,7 @@ pub struct Manager {
     pub windt_state: Mutex<WinDtLiveState>,
     pub skill_state: Mutex<SkillToolLiveState>,
     pub relay: Mutex<RelayViewerState>,
+    pub live_accessories: Mutex<HashMap<String, Vec<crate::model::AccessoryTelemetryItem>>>,
     pub clan_coord_lock: AsyncMutex<()>,
     pub group_farm: Mutex<GroupFarmEngine>,
     pub challenge: Mutex<ChallengeCoordinator>,
@@ -236,6 +239,7 @@ impl Manager {
             windt_state: Mutex::new(WinDtLiveState::default()),
             skill_state: Mutex::new(SkillToolLiveState::default()),
             relay: Mutex::new(RelayViewerState::default()),
+            live_accessories: Mutex::new(HashMap::new()),
             clan_coord_lock: AsyncMutex::new(()),
             group_farm: Mutex::new(GroupFarmEngine::default()),
             challenge: Mutex::new(ChallengeCoordinator::default()),
@@ -451,7 +455,8 @@ impl Manager {
             return Ok(());
         }
         let server = self.store.get_server_by_id(&acc.server_id).ok_or("chưa cấu hình máy chủ")?;
-        let prof = self.store.get_profile_by_id(&acc.profile_id).unwrap_or_default();
+        let mut prof = self.store.get_profile_by_id(&acc.profile_id).unwrap_or_default();
+        self.apply_global_accessories(&mut prof);
         let cfg = self.store.get_settings();
         let clan_cfg = self.store.get_clan_config();
 
@@ -493,6 +498,7 @@ impl Manager {
             let _ = self.hub.send_to(account_id, "exit", None);
             self.viewers.close_viewer(account_id);
             self.hub.disconnect(account_id);
+            self.clear_account_accessories(account_id);
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         let _ = is_peek;
@@ -670,6 +676,7 @@ impl Manager {
             return;
         }
         self.hub.disconnect(account_id);
+        self.clear_account_accessories(account_id);
         {
             let mut st = self.state.lock().unwrap();
             let same_proc = st

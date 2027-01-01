@@ -75,7 +75,7 @@ impl Manager {
             return;
         }
 
-        let (wait_before, replaced_wrong) = {
+        let (wait_before, replaced_wrong, cached_ans) = {
             let mut g = self.captcha_gate.lock().unwrap();
             let mut wrong_prev: Option<SolvedCaptchaRecord> = None;
             let new_sha = captcha::sha256_base64_bytes(&req.image_b64);
@@ -106,29 +106,57 @@ impl Manager {
                 return;
             }
             let img_hash = short_img_hash(&req.image_b64);
-            let mut wait = Duration::ZERO;
-            if let Some(prev_at) = g.last_at.get(account_id) {
-                let elapsed = prev_at.elapsed();
-                let same = g.last_img_hash.get(account_id).map(|h| h == &img_hash).unwrap_or(false);
-                if same && elapsed < CAPTCHA_MIN_GAP_SAME_IMG {
-                    drop(g);
-                    if let Some(rec) = wrong_prev {
-                        Self::spawn_captcha_feedback(rec, false);
+            // Zero-quota-burn RAM cache: if we ALREADY solved this exact PNG within 45s
+            // and TeaMobi did NOT report "wrong" (which removes `last_solved`), replay the
+            // answer locally in 0ms instead of paying a 2nd Captcha API call!
+            let cached_same = g
+                .last_solved
+                .get(account_id)
+                .filter(|prev| {
+                    !prev.answer.is_empty()
+                        && prev.solved_at.elapsed() <= CAPTCHA_FEEDBACK_TTL
+                        && prev.image_b64 == req.image_b64
+                })
+                .map(|prev| prev.answer.clone());
+            if let Some(ans) = cached_same {
+                g.last_at.insert(account_id.to_string(), Instant::now());
+                g.last_req_id.insert(account_id.to_string(), req.request_id.clone());
+                g.last_img_hash.insert(account_id.to_string(), img_hash);
+                (Duration::ZERO, wrong_prev, Some(ans))
+            } else {
+                let mut wait = Duration::ZERO;
+                if let Some(prev_at) = g.last_at.get(account_id) {
+                    let elapsed = prev_at.elapsed();
+                    let same = g.last_img_hash.get(account_id).map(|h| h == &img_hash).unwrap_or(false);
+                    if same && elapsed < CAPTCHA_MIN_GAP_SAME_IMG {
+                        drop(g);
+                        if let Some(rec) = wrong_prev {
+                            Self::spawn_captcha_feedback(rec, false);
+                        }
+                        return;
                     }
-                    return;
+                    if !same && elapsed < CAPTCHA_MIN_GAP_NEW_IMG {
+                        wait = CAPTCHA_MIN_GAP_NEW_IMG - elapsed;
+                    }
                 }
-                if !same && elapsed < CAPTCHA_MIN_GAP_NEW_IMG {
-                    wait = CAPTCHA_MIN_GAP_NEW_IMG - elapsed;
-                }
+                g.in_flight.insert(account_id.to_string());
+                g.last_at.insert(account_id.to_string(), Instant::now());
+                g.last_req_id.insert(account_id.to_string(), req.request_id.clone());
+                g.last_img_hash.insert(account_id.to_string(), img_hash);
+                (wait, wrong_prev, None)
             }
-            g.in_flight.insert(account_id.to_string());
-            g.last_at.insert(account_id.to_string(), Instant::now());
-            g.last_req_id.insert(account_id.to_string(), req.request_id.clone());
-            g.last_img_hash.insert(account_id.to_string(), img_hash);
-            (wait, wrong_prev)
         };
         if let Some(rec) = replaced_wrong {
             Self::spawn_captcha_feedback(rec, false);
+        }
+        if let Some(ans) = cached_ans {
+            let _ = self.hub.send_to(
+                account_id,
+                "captcha_answer",
+                Some(serde_json::json!({ "request_id": req.request_id, "answer": ans })),
+            );
+            self.add_log("INFO", account_id, &format!("Tái dùng Captcha RAM (0 API): {}", ans));
+            return;
         }
 
         let mgr = self.clone();
@@ -416,5 +444,68 @@ impl Manager {
                 self.notify_ui();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod captcha_cache_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn same_image_captcha_replays_from_ram_cache_without_second_api_call_and_evicts_on_wrong() {
+        let dir = std::env::temp_dir().join(format!(
+            "upsm_cap_cache_{}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let store = Arc::new(crate::store::Store::new(dir.clone()).unwrap());
+        let mut cfg = store.get_settings();
+        cfg.captcha_auto_solve = true;
+        cfg.captcha_api_key = "test_key".into();
+        store.save_settings(cfg).unwrap();
+        let mgr = Manager::new(dir.clone(), store, Arc::new(|| {}));
+
+        // Seed solved record for exact image_b64
+        let img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB".to_string();
+        {
+            let mut g = mgr.captcha_gate.lock().unwrap();
+            g.last_solved.insert(
+                "wdt_cap_1".into(),
+                SolvedCaptchaRecord {
+                    sample_id: captcha::sha256_base64_bytes(&img),
+                    answer: "37111".into(),
+                    image_b64: img.clone(),
+                    api_url: String::new(),
+                    api_key: "test_key".into(),
+                    solved_at: Instant::now(),
+                },
+            );
+        }
+
+        // Duplicate request for the EXACT same image_b64 MUST replay from RAM (NOT insert into in_flight!)
+        mgr.handle_captcha_request(
+            "wdt_cap_1",
+            CaptchaPayload {
+                request_id: "req_2".into(),
+                image_b64: img.clone(),
+                hint: String::new(),
+            },
+        );
+        assert!(
+            !mgr.captcha_gate.lock().unwrap().in_flight.contains("wdt_cap_1"),
+            "same-image retry must replay cached RAM answer without spawning a 2nd paid HTTP API worker!"
+        );
+        let logs = mgr.get_logs();
+        assert!(
+            logs.iter().any(|l| l.message.contains("Tái dùng Captcha RAM (0 API): 37111")),
+            "expected RAM cache log entry, got {:?}",
+            logs
+        );
+
+        // Wrong verdict MUST evict RAM cache so subsequent request does NOT replay wrong answer
+        mgr.handle_captcha_result_event("wdt_cap_1", "wrong");
+        assert!(!mgr.captcha_gate.lock().unwrap().last_solved.contains_key("wdt_cap_1"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

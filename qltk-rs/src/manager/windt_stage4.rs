@@ -205,14 +205,14 @@ impl Manager {
     pub fn tick_windt_stage4_clans(&self) {
         let wcfg = self.store.get_windt_config();
         let accs = self.store.get_windt_accounts();
-        let (runtimes, skipped_openers) = {
+        let (runtimes, skipped_openers, borrowed_set) = {
             let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-            (live.runtimes.clone(), live.s4_skipped_openers.clone())
+            (live.runtimes.clone(), live.s4_skipped_openers.clone(), live.s5.borrowed_active.clone())
         };
 
         let mut clans: HashMap<(String, i32), Vec<(&Account, &AccountRuntime)>> = HashMap::new();
         for a in &accs {
-            if a.done || wcfg.effective_stage_for_account(Some(a)) != "nv21_trung_uy" {
+            if a.done || wcfg.effective_stage_for_account(Some(a)) != "nv21_trung_uy" || borrowed_set.contains(&a.id) {
                 continue;
             }
             let Some(rt) = runtimes.get(&a.id) else { continue };
@@ -325,6 +325,7 @@ impl Manager {
         if ids.is_empty() {
             return Ok(rep);
         }
+        let hot_reclaimed = self.reclaim_ids_for_native_station(ids, 4);
         let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
         let mut launch_ids: Vec<String> = Vec::new();
         self.store.mutate_windt_accounts(|list| {
@@ -391,9 +392,15 @@ impl Manager {
         for id in &launch_ids {
             self.push_windt_account_update(id);
         }
-        if !launch_ids.is_empty() {
-            rep = self.start_windt_accounts(&launch_ids, visible).await;
+        let need_start: Vec<String> = launch_ids
+            .iter()
+            .filter(|id| !hot_reclaimed.contains(*id))
+            .cloned()
+            .collect();
+        if !need_start.is_empty() {
+            rep = self.start_windt_accounts(&need_start, visible).await;
         }
+        rep.switched_mode += hot_reclaimed.len();
         self.tick_windt_stage4_clans();
         self.notify_ui();
         Ok(rep)
@@ -452,6 +459,9 @@ impl Manager {
         if station == 4 {
             return self.promote_and_start_windt_stage4_accounts(ids, visible).await;
         }
+        if station == 5 {
+            return self.start_stage5_station_accounts(ids, visible).await;
+        }
         let mut rep = super::windt_stage5_ops::StartWinDtReport {
             max_tabs: self.store.get_windt_config().max_tabs.clamp(1, 500) as usize,
             ..Default::default()
@@ -459,9 +469,9 @@ impl Manager {
         if ids.is_empty() {
             return Ok(rep);
         }
+        let hot_reclaimed = self.reclaim_ids_for_native_station(ids, station);
         let target_stage = match station {
             3 => "nv20_dhvt",
-            5 => "free_farm",
             _ => "nv20_15m",
         };
         let id_set: std::collections::HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
@@ -488,11 +498,12 @@ impl Manager {
             dirty
         })?;
         {
+            let wcfg = self.store.get_windt_config();
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             for id in &launch_ids {
-                if station == 5 {
-                    live.s5.scan_only.remove(id);
-                    live.s5.scan_queue.retain(|x| x != id);
+                if station == 3 && wcfg.dhvt_wait_mode == "sleep" && hot_reclaimed.contains(id) {
+                    live.dhvt_scheduled.insert(id.clone(), visible);
+                    live.manual_override.remove(id);
                 }
                 if let Some(rt) = live.runtimes.get_mut(id) {
                     if !rt.running && matches!(rt.fsm_state.as_str(), "DONE" | "ERROR") {
@@ -505,9 +516,15 @@ impl Manager {
         for id in &launch_ids {
             self.push_windt_account_update(id);
         }
-        if !launch_ids.is_empty() {
-            rep = self.start_windt_accounts(&launch_ids, visible).await;
+        let need_start: Vec<String> = launch_ids
+            .iter()
+            .filter(|id| !hot_reclaimed.contains(*id))
+            .cloned()
+            .collect();
+        if !need_start.is_empty() {
+            rep = self.start_windt_accounts(&need_start, visible).await;
         }
+        rep.switched_mode += hot_reclaimed.len();
         self.notify_ui();
         Ok(rep)
     }

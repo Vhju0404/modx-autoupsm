@@ -44,17 +44,21 @@ pub struct WinDtLiveState {
 }
 
 impl Manager {
-    /// SSOT builder for Win DT runtime profile (resolves shared drop settings from Tab 1 + per-account ĐHVT role/state).
     pub fn build_windt_farm_profile(&self) -> FarmProfile {
-        let wcfg = self.store.get_windt_config();
-        let tab1_profiles = self.store.get_profiles();
-        wcfg.to_farm_profile_for_account(&tab1_profiles, None)
+        let mut p = self.store.get_windt_config().to_farm_profile_for_account(&self.store.get_profiles(), None);
+        self.apply_global_accessories(&mut p);
+        p
     }
-
     pub fn build_windt_farm_profile_for_account(&self, acc: &Account) -> FarmProfile {
         let wcfg = self.store.get_windt_config();
-        let tab1_profiles = self.store.get_profiles();
-        wcfg.to_farm_profile_for_account(&tab1_profiles, Some(acc))
+        let tab1 = self.store.get_profiles();
+        let mut p = if self.is_windt_s5_borrowed(&acc.id) {
+            crate::model::windt_stage5_cfg::to_stage5_farm_profile(&wcfg, &tab1, Some(acc))
+        } else {
+            wcfg.to_farm_profile_for_account(&tab1, Some(acc))
+        };
+        self.apply_global_accessories(&mut p);
+        p
     }
 
     pub fn get_windt_snapshot(&self) -> WinDtSnapshot {
@@ -73,6 +77,7 @@ impl Manager {
             .map(|p| (p.id, (format!("{}:{}", p.host, p.port), p.status)))
             .collect();
         let shared_drop_source = resolve_shared_drop_source(&self.store.get_profiles());
+        let now_secs = now_unix_ms() / 1000;
         let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut sum = WinDtSummary {
@@ -127,6 +132,7 @@ impl Manager {
                 if rt.dhvt_in_ring { sum.in_ring += 1; }
                 if a.done { sum.done += 1; }
                 if rt.fsm_state == "ERROR" { sum.error += 1; }
+                super::windt_stage5_borrow::decorate_windt_row_borrow_state(&cfg, &a, &mut rt, &live, now_secs);
                 super::windt_stage5::tally_windt_station_summary(&mut sum, &cfg, &a, &rt);
                 if a.note.contains("Tab 1") {
                     sum.auto_fed += 1;
@@ -153,7 +159,6 @@ impl Manager {
             .collect();
 
         drop(live);
-        let now_secs = now_unix_ms() / 1000;
         let dhvt_schedule = super::windt_dhvt::compute_dhvt_schedule_info(&cfg, now_secs);
         let stage4_squads = super::windt_stage4::build_stage4_squads(&cfg, &rows);
         let stage5_squads = super::windt_stage5::build_stage5_squads(&cfg, &rows);
@@ -228,11 +233,17 @@ impl Manager {
         let mut rep = super::windt_stage5_ops::StartWinDtReport { requested: ids.len(), max_tabs, ..Default::default() };
         for (idx, id) in ids.iter().enumerate() {
             let Some(acc) = self.store.get_windt_account_by_id(id) else { continue };
-            if acc.done { rep.skipped_done += 1; continue; }
+            let is_s5_bor = self.is_windt_s5_borrowed(id);
+            if is_s5_bor {
+                if super::windt_stage5_borrow::is_s5_borrow_goal_met(&wcfg, &acc, None) { rep.skipped_done += 1; continue; }
+            } else if acc.done { rep.skipped_done += 1; continue; }
             if self.switch_active_swarm_mode(id, visible) { rep.switched_mode += 1; continue; }
-            let (slept_now, dhvt_managed) = self.precheck_windt_dhvt_sleep(&wcfg, &acc, visible);
+            let (slept_now, dhvt_managed) = if is_s5_bor { (false, false) } else { self.precheck_windt_dhvt_sleep(&wcfg, &acc, visible) };
             if slept_now { rep.slept += 1; continue; }
-            let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
+            let mut prof = if is_s5_bor {
+                crate::model::windt_stage5_cfg::to_stage5_farm_profile(&wcfg, &tab1_profiles, Some(&acc))
+            } else { wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc)) };
+            self.apply_global_accessories(&mut prof);
             {
                 let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 if live.runtimes.get(id).map(|r| r.running).unwrap_or(false) { rep.already_running += 1; continue; }
@@ -260,7 +271,7 @@ impl Manager {
                 let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                 live.desired_running.insert(id.clone());
                 live.sleep_grace_until.remove(id);
-                if manual && !dhvt_managed { live.manual_override.insert(id.clone()); } else { live.manual_override.remove(id); }
+                if manual && !dhvt_managed && !is_s5_bor { live.manual_override.insert(id.clone()); } else { live.manual_override.remove(id); }
                 let rt = live.runtimes.entry(id.clone()).or_default();
                 rt.account_id = id.clone();
                 if rt.char_name.is_empty() { rt.char_name = acc.last_char_name.clone(); }
@@ -350,7 +361,7 @@ impl Manager {
         }
         let mut closed_any = false;
         for id in ids {
-            self.clear_want_viewer(id);
+            self.clear_want_viewer(id); self.clear_account_accessories(id);
             closed_any |= self.viewers.close_viewer(id);
             let _ = self.hub.send_to(id, "exit", None);
             self.shards.stop_account(id);
@@ -404,9 +415,7 @@ impl Manager {
 
     pub fn push_windt_account_update(&self, id: &str) {
         let Some(acc) = self.store.get_windt_account_by_id(id) else { return };
-        let wcfg = self.store.get_windt_config();
-        let tab1_profiles = self.store.get_profiles();
-        let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
+        let prof = self.build_windt_farm_profile_for_account(&acc);
         if let Ok(pval) = serde_json::to_value(&prof) {
             let _ = self.hub.send_to(id, "profile_update", Some(pval));
         }
@@ -460,8 +469,12 @@ impl Manager {
     pub fn push_windt_config_update(&self) {
         let wcfg = self.store.get_windt_config();
         let tab1_profiles = self.store.get_profiles();
+        let borrowed = self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).s5.borrowed_active.clone();
         for acc in self.store.get_windt_accounts() {
-            let prof = wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc));
+            let mut prof = if borrowed.contains(&acc.id) {
+                crate::model::windt_stage5_cfg::to_stage5_farm_profile(&wcfg, &tab1_profiles, Some(&acc))
+            } else { wcfg.to_farm_profile_for_account(&tab1_profiles, Some(&acc)) };
+            self.apply_global_accessories(&mut prof);
             if let Ok(pval) = serde_json::to_value(&prof) {
                 let _ = self.hub.send_to(&acc.id, "profile_update", Some(pval));
             }
@@ -592,6 +605,7 @@ impl Manager {
                 mark_done = true;
             }
         }
+        if t.map_id >= 0 { self.record_account_accessories(account_id, t.accessories); }
         if !t.char_name.is_empty() || t.power > 0 || t.task_id > 0 || (t.has_clan && t.clan_id > 0) {
             let _ = self.store.mutate_windt_accounts(|list| {
                 if let Some(a) = list.iter_mut().find(|x| x.id == account_id) {
@@ -742,50 +756,5 @@ impl Manager {
             "relay_reconnecting" => self.mark_relay_reconnecting(account_id),
             _ => {}
         }
-    }
-
-    pub fn build_windt_window_title(&self, acc: &Account, server_name: &str, privacy: bool, is_peek: bool) -> String {
-        let label = if privacy { "Acc ***".to_string() } else { acc.username.clone() };
-        let tag = if is_peek { "WinDT [SOI]" } else { "WinDT" };
-        let stt = self.store.get_windt_accounts().iter().position(|a| a.id == acc.id).map(|i| i + 1);
-        match stt {
-            Some(n) => format!("{} | {} | {} | {}", n, label, server_name, tag),
-            None => format!("{} | {} | {}", label, server_name, tag),
-        }
-    }
-
-    pub fn handle_windt_disconnect(&self, account_id: &str) {
-        let alive = self.shards.is_account_active(account_id) || self.viewers.is_open(account_id);
-        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(rt) = live.runtimes.get_mut(account_id) {
-            rt.connected = false;
-            if !alive {
-                rt.running = false;
-                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
-                    rt.fsm_state = "IDLE".into();
-                    rt.status_text = "Đã ngắt kết nối".into();
-                }
-            }
-        }
-        drop(live);
-        self.notify_ui();
-    }
-
-    pub fn handle_windt_exit(&self, account_id: &str, reason: &str) {
-        self.clear_want_viewer(account_id);
-        let _ = self.viewers.close_viewer(account_id);
-        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-        live.desired_running.remove(account_id);
-        if let Some(rt) = live.runtimes.get_mut(account_id) {
-            rt.running = false;
-            rt.connected = false;
-            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
-                rt.fsm_state = "IDLE".into();
-                rt.status_text = if reason.is_empty() { "Đã thoát".into() } else { reason.to_string() };
-            }
-        }
-        drop(live);
-        self.auto_arrange_if_enabled(true);
-        self.notify_ui();
     }
 }

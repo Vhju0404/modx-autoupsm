@@ -213,6 +213,9 @@ impl SurvivalEngine {
                     self.map_penalty_reset_ms = now_ms + 300_000;
                 }
                 msg = self.record_zone_death_and_check_blacklist(st.map_id, st.zone_id, st.gender as u16 + 21, now_ms);
+                if msg.is_some() {
+                    killed_by_wild_boss = true;
+                }
             }
         }
         self.was_dead_last_tick = dead_now;

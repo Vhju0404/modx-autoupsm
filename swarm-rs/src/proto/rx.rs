@@ -423,7 +423,7 @@ fn dispatch_inner(
             if sub == 0 {
                 let len = rd.read_u16()? as usize; let png = rd.read_bytes(len)?.to_vec();
                 st.captcha_seq = st.captcha_seq.wrapping_add(1).max(1);
-                st.captcha = Some(CaptchaState { png_bytes: png, challenge: rd.read_utf().unwrap_or_default(), seq: st.captcha_seq });
+                st.captcha = Some(CaptchaState { png_bytes: png, challenge: rd.read_utf().unwrap_or_default(), seq: st.captcha_seq, received_at_ms: now_ms });
                 st.captcha_verdict = None; st.captcha_answer_started_seq = 0; st.captcha_answer_sent_seq = 0;
             } else if sub == 1 || sub == 2 {
                 if st.captcha.is_some() { st.captcha_verdict = Some((sub, now_ms)); } if sub == 2 { st.captcha = None; }

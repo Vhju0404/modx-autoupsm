@@ -114,6 +114,13 @@ impl App {
         match method {
             "GetBootstrap" => Ok(Some(serde_json::to_value(self.get_bootstrap()).map_err(|e| e.to_string())?)),
             "GetLiveSnapshot" => Ok(Some(serde_json::to_value(self.get_live_snapshot()).map_err(|e| e.to_string())?)),
+            "GetAccessoryPanel" => Ok(Some(serde_json::to_value(self.mgr.get_accessory_panel_snapshot()).map_err(|e| e.to_string())?)),
+            "SaveAccessoryConfig" => {
+                let req: crate::model::SaveAccessoryConfigReq = decode_arg(args, 0)?;
+                let snap = self.mgr.save_and_push_accessory_config(req.enabled, req.selected_ids)?;
+                self.bump_and_emit_now();
+                Ok(Some(serde_json::to_value(snap).map_err(|e| e.to_string())?))
+            }
             "CheckProxyString" => {
                 let raw: String = decode_arg(args, 0)?;
                 let sv_id: String = decode_arg(args, 1)?;
@@ -313,8 +320,10 @@ impl App {
                 Ok(Some(serde_json::to_value(defs).map_err(|e| e.to_string())?))
             }
             "SaveSettings" => {
-                let cfg: AppSettings = decode_arg(args, 0)?;
+                let mut cfg: AppSettings = decode_arg(args, 0)?;
                 let prev = self.store.get_settings();
+                // Preserve global accessory selections managed via dedicated `SaveAccessoryConfig` API.
+                cfg.accessories = prev.accessories.clone();
                 self.store.save_settings(cfg)?;
                 let saved = self.store.get_settings();
                 if saved.window_width != prev.window_width || saved.window_height != prev.window_height {

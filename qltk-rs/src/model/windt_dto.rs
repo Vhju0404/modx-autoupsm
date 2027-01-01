@@ -38,6 +38,26 @@ pub struct WinDtSummary {
     pub station5_running: usize,
     #[serde(default)]
     pub station4_done_count: usize,
+    #[serde(default)]
+    pub station5_borrowed_count: usize,
+    #[serde(default)]
+    pub station5_borrowed_running: usize,
+    #[serde(default)]
+    pub station5_yielded_count: usize,
+}
+
+fn is_zero_u8(v: &u8) -> bool { *v == 0 }
+fn is_false_b(v: &bool) -> bool { !*v }
+
+/// Per-account Stage 5 idle-borrow & native-station preemption status flattened into `AccountRuntime`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Stage5BorrowRuntime {
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub native_station: u8,
+    #[serde(default, skip_serializing_if = "is_false_b")]
+    pub s5_borrowed: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub s5_yield_reason: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,6 +77,8 @@ pub struct WinDtDhvtScheduleInfo {
 pub struct SharedDropSource {
     pub profile_name: String,
     pub auto_drop_items: bool,
+    #[serde(default, deserialize_with = "null_default")]
+    pub auto_drop_timed_disguise: bool,
     pub drop_speed_ms: i32,
     #[serde(default, deserialize_with = "null_default")]
     pub drop_item_ids: Vec<i32>,
@@ -77,12 +99,14 @@ pub fn resolve_shared_drop_source(profiles: &[FarmProfile]) -> SharedDropSource 
         Some(src) => SharedDropSource {
             profile_name: src.name.clone(),
             auto_drop_items: src.auto_drop_items,
+            auto_drop_timed_disguise: src.accessories.auto_drop_timed_disguise,
             drop_speed_ms: src.drop_speed_ms.clamp(300, 60_000),
             drop_item_ids: src.drop_item_ids.clone(),
         },
         None => SharedDropSource {
             profile_name: String::new(),
             auto_drop_items: false,
+            auto_drop_timed_disguise: false,
             drop_speed_ms: 1000,
             drop_item_ids: Vec::new(),
         },
@@ -125,6 +149,10 @@ pub struct WinDtStage5Squad {
     pub total: usize,
     pub running_count: usize,
     pub done_count: usize,
+    #[serde(default)]
+    pub borrowed_count: usize,
+    #[serde(default)]
+    pub yielded_count: usize,
     pub account_ids: Vec<String>,
 }
 

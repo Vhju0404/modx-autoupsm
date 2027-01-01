@@ -94,6 +94,21 @@ impl Manager {
         from_event: bool,
     ) {
         let wcfg = self.store.get_windt_config();
+        // Guard: if this account is currently borrowed into Stage 5, NEVER overwrite its native
+        // Station 2/3/4 `done` flag or advance its native stage — simply finish its Stage 5 borrow!
+        if self.is_windt_s5_borrowed(account_id) {
+            if from_event {
+                self.add_log("LOOT", uname, &format!("[Trạm 5 · Up ké] Đạt mốc SM Trạm 5 — trả về mốc gốc ({})", reason));
+                let mgr = self.clone();
+                let aid = account_id.to_string();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                    mgr.stop_windt_s5_borrowed_clean(&[aid]).await;
+                });
+            }
+            self.notify_ui();
+            return;
+        }
         let mut promoted: Option<(&'static str, &'static str)> = None;
         let mut marked_done = false;
         let mut acc_after: Option<Account> = None;
@@ -251,7 +266,11 @@ impl Manager {
             if st_scope > 0 {
                 self.ensure_station_accounts_promoted(st_scope);
             }
+            if st_scope != 5 {
+                let _ = self.reclaim_ids_for_native_station(&[], st_scope);
+            }
         }
+        let now_secs = now_unix_ms() / 1000;
         let all_accs = self.store.get_windt_accounts();
         let (eligible, total_running) = {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -267,8 +286,19 @@ impl Manager {
                 // Revive previously errored accounts in this station so manual Xoay always retries cleanly
                 for a in &all_accs {
                     let st = super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
-                    let in_scope = if st_scope == 0 { st != 5 } else { st == st_scope };
-                    if in_scope && !a.done {
+                    let in_scope = if st_scope == 0 {
+                        st != 5
+                    } else if st_scope == 5 {
+                        st == 5 || wcfg.drop_extra.stage5_borrow_all_idle
+                    } else {
+                        st == st_scope
+                    };
+                    let not_done = if st_scope == 5 && st != 5 {
+                        !super::windt_stage5_borrow::is_s5_borrow_goal_met(&wcfg, a, live.runtimes.get(&a.id))
+                    } else {
+                        !a.done
+                    };
+                    if in_scope && not_done {
                         if let Some(rt) = live.runtimes.get_mut(&a.id) {
                             if !rt.running && matches!(rt.fsm_state.as_str(), "ERROR" | "OFFLINE") {
                                 rt.fsm_state = "IDLE".into();
@@ -282,9 +312,21 @@ impl Manager {
             let elig = all_accs
                 .iter()
                 .filter(|a| {
-                    let st = super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
-                    let in_scope = if st_scope == 0 { st != 5 } else { st == st_scope };
-                    in_scope && !a.done && !live.runtimes.get(&a.id).map(|r| r.running).unwrap_or(false)
+                    let rt = live.runtimes.get(&a.id);
+                    let st = super::windt_stage4::windt_station_of(&wcfg, a, rt);
+                    let running = rt.map(|r| r.running).unwrap_or(false);
+                    if running { return false; }
+                    if st_scope == 5 {
+                        if st == 5 {
+                            !a.done
+                        } else {
+                            wcfg.drop_extra.stage5_borrow_all_idle
+                                && super::windt_stage5_borrow::can_borrow_for_stage5_now(&wcfg, a, rt, &live, now_secs).is_ok()
+                        }
+                    } else {
+                        let in_scope = if st_scope == 0 { st != 5 } else { st == st_scope };
+                        in_scope && !a.done
+                    }
                 })
                 .count();
             let running = live.runtimes.values().filter(|r| r.running).count();
@@ -456,6 +498,7 @@ impl Manager {
             && (wcfg.is_dhvt_stage() || all_accs.iter().any(|a| wcfg.is_dhvt_stage_for_account(Some(a))));
         let mut to_sleep: Vec<(String, super::windt_dhvt::DhvtSlotDecision)> = Vec::new();
         let mut wake_scheduled: Vec<(String, bool)> = Vec::new();
+        let mut yield_dhvt_from_s5: Vec<String> = Vec::new();
         let mut skip_launch: HashSet<String> = s4_skip_launch;
         if sleep_mode {
             let max_tabs_cap = wcfg.max_tabs.clamp(1, 500) as usize;
@@ -469,8 +512,9 @@ impl Manager {
                     continue;
                 }
                 let is_manual = live.manual_override.contains(&acc.id);
+                let is_s5_bor = live.s5.borrowed_active.contains(&acc.id);
                 let sched_vis = live.dhvt_scheduled.get(&acc.id).copied();
-                let is_managed = live.auto_running || sched_vis.is_some();
+                let is_managed = (live.auto_running && live.auto_run_station != 5) || sched_vis.is_some();
                 let live_reg = rt_snap.as_ref().map(|r| r.dhvt_registered_slot.as_str()).unwrap_or("");
                 let in_ring = rt_snap.as_ref().map(|r| r.dhvt_in_ring || r.map_id == 51).unwrap_or(false);
                 let is_running = rt_snap.as_ref().map(|r| r.running).unwrap_or(false);
@@ -481,9 +525,14 @@ impl Manager {
                 if !dec.should_be_online {
                     skip_launch.insert(acc.id.clone());
                     let grace_due = live.sleep_grace_until.get(&acc.id).map(|&t| now >= t).unwrap_or(false);
-                    if is_running && !is_manual && (is_managed || grace_due) {
+                    if is_running && !is_s5_bor && !is_manual && (is_managed || grace_due) {
                         live.sleep_grace_until.remove(&acc.id);
                         to_sleep.push((acc.id.clone(), dec));
+                    } else if is_running && is_s5_bor {
+                        if let Some(rt) = live.runtimes.get_mut(&acc.id) {
+                            rt.next_wake_at = dec.next_wake_at_ms;
+                            rt.next_wake_slot = dec.next_wake_label.clone();
+                        }
                     } else if !is_running && is_managed && !is_err {
                         let rt = live.runtimes.entry(acc.id.clone()).or_default();
                         rt.account_id = acc.id.clone();
@@ -511,7 +560,10 @@ impl Manager {
                             ui_dirty = true;
                         }
                     }
-                    if !live.auto_running
+                    // Preempt borrowed Stage 5 account immediately when its ĐHVT pre-wake window opens!
+                    if is_running && is_s5_bor && (sched_vis.is_some() || (live.auto_running && matches!(live.auto_run_station, 0 | 3))) {
+                        yield_dhvt_from_s5.push(acc.id.clone());
+                    } else if !(live.auto_running && live.auto_run_station != 5)
                         && !is_running
                         && !is_err
                         && !live.launching.contains(&acc.id)
@@ -550,8 +602,31 @@ impl Manager {
                 }
             }
         }
+        for id in yield_dhvt_from_s5 {
+            self.yield_s5_borrowed_to_native(&id, "Tới khung ĐHVT — tự ngưng Trạm 5, chuyển thẳng Trạm 3 (0ms)", false);
+            ui_dirty = true;
+        }
         if !to_sleep.is_empty() {
-            self.stop_windt_accounts_for_sleep(to_sleep).await;
+            // If Stage 5 Borrow-All is enabled for this ĐHVT account, seamlessly return it to Stage 5
+            // farming while keeping `dhvt_scheduled` armed for the next tournament!
+            let mut still_sleep = Vec::with_capacity(to_sleep.len());
+            for (id, dec) in to_sleep {
+                let vis = {
+                    let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                    live.dhvt_scheduled.get(&id).copied()
+                        .or_else(|| live.runtimes.get(&id).map(|r| !r.headless))
+                        .unwrap_or(false)
+                };
+                if self.reborrow_to_stage5_live(&id, &format!("Xong khung ĐHVT -> tự quay lại up ké Trạm 5 (nhường {})", dec.next_wake_label)) {
+                    let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                    live.dhvt_scheduled.insert(id, vis);
+                } else {
+                    still_sleep.push((id, dec));
+                }
+            }
+            if !still_sleep.is_empty() {
+                self.stop_windt_accounts_for_sleep(still_sleep).await;
+            }
             ui_dirty = true;
         }
         if !wake_scheduled.is_empty() {
@@ -571,28 +646,49 @@ impl Manager {
             ui_dirty = true;
         }
 
-        // Auto-rotation: fill up to `wcfg.max_tabs` while `auto_running` is ON (skip sleeping NV#20.1 accs,
-        // respect optional `auto_run_station` scope 2/3/4 or 0=all, and keep same-clan Stage 4 squads grouped!).
-        let (st_scope, rt_snap_for_scope) = {
-            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
-            (live.auto_run_station, live.runtimes.clone())
-        };
-        let eligible_raw: Vec<Account> = self
-            .store
-            .get_windt_accounts()
-            .into_iter()
-            .filter(|a| {
-                let st = super::windt_stage4::windt_station_of(&wcfg, a, rt_snap_for_scope.get(&a.id));
-                !skip_launch.contains(&a.id)
-                    && if st_scope == 0 { st != 5 } else { st == st_scope }
-            })
-            .collect();
-        let eligible_accs = super::windt_stage4::sort_accounts_for_stage4_clans(&wcfg, &eligible_raw);
+        // Auto-rotation: fill up to `wcfg.max_tabs` while `auto_running` is ON (skip sleeping NV#20.1 accs
+        // on native runs, include idle/sleeping 2/3/4 accs when `st_scope == 5 && stage5_borrow_all_idle`,
+        // and keep same-clan Stage 4 squads grouped!).
         let (batch, visible) = {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
             if !live.auto_running {
                 (Vec::new(), false)
             } else {
+                let st_scope = live.auto_run_station;
+                let mut eligible_raw: Vec<Account> = self
+                    .store
+                    .get_windt_accounts()
+                    .into_iter()
+                    .filter(|a| {
+                        let rt = live.runtimes.get(&a.id);
+                        let st = super::windt_stage4::windt_station_of(&wcfg, a, rt);
+                        if st_scope == 5 {
+                            if st == 5 {
+                                !a.done
+                            } else {
+                                wcfg.drop_extra.stage5_borrow_all_idle
+                                    && super::windt_stage5_borrow::can_borrow_for_stage5_now(&wcfg, a, rt, &live, now_secs).is_ok()
+                            }
+                        } else {
+                            !skip_launch.contains(&a.id)
+                                && if st_scope == 0 { st != 5 } else { st == st_scope }
+                        }
+                    })
+                    .collect();
+                if st_scope == 5 {
+                    // Prioritize native Station 5 accounts first, then borrowed idle accounts; reset temp `done`
+                    // in-memory so `select_next_windt_rotation_batch` picks completed Stage 4 accounts too!
+                    eligible_raw.sort_by_key(|a| {
+                        let st = super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
+                        if st == 5 { 0u8 } else { 1u8 }
+                    });
+                    for a in &mut eligible_raw {
+                        if super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(&a.id)) != 5 {
+                            a.done = false;
+                        }
+                    }
+                }
+                let eligible_accs = super::windt_stage4::sort_accounts_for_stage4_clans(&wcfg, &eligible_raw);
                 let picks = select_next_windt_rotation_batch(
                     &eligible_accs,
                     &live.runtimes,
@@ -600,10 +696,20 @@ impl Manager {
                     wcfg.max_tabs.clamp(1, 500) as usize,
                     6,
                 );
+                let vis = live.auto_run_mode == "visible";
                 for id in &picks {
                     live.launching.insert(id.clone());
+                    if st_scope == 5 {
+                        if let Some(a) = eligible_accs.iter().find(|x| &x.id == id) {
+                            if super::windt_stage4::windt_station_of(&wcfg, a, live.runtimes.get(id)) != 5 {
+                                live.s5.borrowed_active.insert(id.clone());
+                                live.s5.borrowed_return.insert(id.clone());
+                                live.s5.borrowed_visible.insert(id.clone(), vis);
+                            }
+                        }
+                    }
                 }
-                (picks, live.auto_run_mode == "visible")
+                (picks, vis)
             }
         };
 
@@ -615,6 +721,9 @@ impl Manager {
                     let mut live = mgr.windt_state.lock().unwrap_or_else(|e| e.into_inner());
                     for id in &batch {
                         live.launching.remove(id);
+                        if !live.runtimes.get(id).map(|r| r.running).unwrap_or(false) {
+                            live.s5.borrowed_active.remove(id);
+                        }
                     }
                 }
                 if visible {

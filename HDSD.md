@@ -1,36 +1,27 @@
-# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN (`v3.2.2-beta Full Rust`)
+# HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN · 1 CLICK TẠO ACC → QUA NAPPA (`v3.2.5 Full Rust`)
 
-1. **Mở phần mềm (Giải nén chạy ngay — Windows Server 2012 R2 → Windows 11):**
+1. **Mở phần mềm & Tự Cập Nhật Nhanh Không Mất Data (Windows Server 2012 R2 → Windows 11):**
    - Giải nén ZIP ra thư mục riêng (ví dụ `C:\ModX_AutoUpSM\`) → chạy thẳng `ModX_HTeam_AutoUpSM.exe`.
-   - **100% Pure Rust (`qltk-rs` + `client-rs` + `swarm-rs`, `msvcrt.dll` sạch)** — không cần `.NET`, không cần Go, không cần Edge WebView2.
+   - **100% Pure Rust (`qltk-rs` + `client-rs` + `swarm-rs` + `updater-rs`, `msvcrt.dll` sạch)** — không cần `.NET`, không cần Go, không cần Edge WebView2.
    - Mở bảng QLTK Web tại `http://127.0.0.1:20279` (có thể thu về khay hệ thống để xả RAM trình duyệt, tool vẫn chạy ngầm 24/7).
+   - **Cập nhật bản mới 1 Click:** Khi có bản mới, bấm nút **`⬆ Cập nhật`** trên QLTK hoặc bấm đúp chạy `update.exe` — tự tải và cập nhật cả QLTK + Client + Swarm trong vài giây, **bảo toàn 100% thư mục `data/` và `reg_backup/`**.
 
-2. **Nhập tài khoản (Hỗ trợ đầy đủ acc thường & acc User ở cả 3 khu vực):**
-   - Hỗ trợ đồng nhất mọi định dạng như bản Mod PC: `tk|mk`, `tk|mk|sv7`, `User16325...||sv7`, `User16325...|sv7`, `User16325...` (và thêm acc lẻ bỏ trống mật khẩu cho acc User).
+2. **Nhập tài khoản & Proxy:**
+   - Hỗ trợ đầy đủ acc thường & acc `User` ở tất cả các Trạm: `tk|mk`, `tk|mk|sv7`, `User16325...||sv7`, `User16325...|sv7`, `User16325...`.
    - Nhập Proxy tại tab **🌐 Proxy Manager** (HTTP/SOCKS5, hỗ trợ Sticky `-session-`, **Fail-Closed** tuyệt đối không lộ IP gốc khi proxy lỗi).
 
-3. **Khu vực 1 — `📋 Dàn Clone` & `🎯 Profile Theo Mốc` (`data/accounts.json`, `data/profiles.json`):**
-   - **Cộng tiềm năng 3 giai đoạn cố định (không xung đột):**
-     1. *Tạo acc → hết Thần Mèo / Tàu 77 / Vào Bang (`NV #0 → #12`):* HP gốc `200`, giữ nguyên KI, dồn hết Sức Đánh.
-     2. *Bắt đầu NV Heo rừng (`NV #13 → #14`):* HP `1.000` · KI `400` · SĐ `300`.
-     3. *Trước Bulon / Ukulele / Quỷ mập (`NV #15+`):* Cả đội gom bãi up tới `HP 10.000 · KI 1.000 · SĐ 300` rồi đi làm tiếp tới hết **NV #16 (Thách Đấu thắng 10 người)**.
-   - **Dừng sạch khi xong NV #16 & Tự nạp sang Win DT:** Hoàn thành NV #16 (`task_id >= 17`) là chốt Xong (không ép cày 20Tr SM) và tự động nạp acc (chống trùng theo `user@sv`) sang Tab **`🏆 Setup Tới Win DT`**.
-   - **Lấy Bang đang chạy (`📡`):** Chỉ lấy các Bang thực sự đang có acc online, tự xóa Bang 0 acc online khỏi bảng.
+3. **Dây Chuyền 5 Trạm Khép Kín (1 Click Tạo Acc → Qua Nappa → Up Tự Do):**
+   - **Trạm 1 — Reg & Up NV #16:** Tự tạo acc User (`-101`), cộng tiềm năng 3 giai đoạn (`NV#0..12` HP `200`→SĐ · `NV#13..14` `1K/400/300` · `NV#15+` `10K/1K/300`), qua Thách Đấu 10 người → tự đẩy sang Trạm 2.
+   - **Trạm 2 — Tiền ĐHVT · 15M SM:** Làm NV #17–19 (Tambourine · Drum · Akkuman) và cày `15.000.000 SM` → tự đẩy sang Trạm 3.
+   - **Trạm 3 — Auto ĐHVT:** Canh giờ VN tự ngủ ngoài giờ giải (`0` RAM), tự bật trước `2` phút đi ĐHVT thắng Vòng 2 & báo cáo NV #20.2 → tự đẩy sang Trạm 4.
+   - **Trạm 4 — Trung Úy Trắng · Doanh Trại:** Up `25M SM` → gom đội theo khung màu Bang ra Rừng Bamboo M27 đi Doanh Trại hạ Trung Úy Trắng → xong NV #22 (Qua Nappa) → tự đẩy sang Trạm 5.
+   - **Trạm 5 — Up Tự Do (Nâng cấp lớn `v3.2.5`):**
+     - Tự nhận acc từ Trạm 4, nhập danh sách riêng hoặc bật **`☑ Gộp all acc rảnh (Tr.2–4)`** để mượn toàn bộ acc rảnh/đang ngủ từ Trạm 2–4 đi up ké mà **không làm mất mốc gốc hay lịch ĐHVT/DT**.
+     - Khi mốc gốc tới giờ hoặc được bấm chạy, acc **tự nhường khỏi Trạm 5 trong `0ms`** về đúng mốc gốc và tự quay lại Trạm 5 khi mốc gốc ngủ lại.
+     - Cấu hình riêng **Mua Bùa nhớ hạn bền vững `0ms`**, **Cộng Chỉ Số riêng**, **Vứt Rác theo ID riêng** (có sẵn bộ 35 ID rác chuẩn `+1755/1756` Hộp quà Cađíc), **Tự Mặc Phụ Kiện động** & **Vứt Cải Trang HSD giữ vĩnh viễn**.
 
-4. **Khu vực 2 — `🏰 Tự Tham Gia Bang` (Tool mini tách riêng 100% data `data/clan_join_*.json`):**
-   - Nhập danh sách **Chủ Bang** (đặt riêng **Chỉ tiêu** số acc nhận cho từng Bang) và danh sách **Acc Cần Vào Bang**.
-   - Tùy chọn **`☑ Rời bang cũ nếu đã có bang khác`** (gửi lệnh rời bang cũ, tự bỏ qua nếu đã ở đúng bang đích, tự báo lỗi an toàn nếu là chủ bang chỉ còn 1 mình).
-   - Khi đủ chỉ tiêu hoặc hết acc chờ → tự chốt **Xong** và đóng sạch tab xả RAM.
-
-5. **Khu vực 3 — `🏆 Setup Tới Win DT` (Dưới cùng sidebar, tách riêng 100% data `data/windt_*.json`):**
-   - **Chỉ áp dụng cho acc đã xong NV #16 (Thách Đấu thắng 10 người)** — acc chưa xong NV #16 bị chặn an toàn.
-   - Gồm 2 màn gọn: **Dàn Acc Win DT** (acc tự nạp từ Tab 1 hoặc nhập tay) và **Cài Đặt Win DT** (bảng chọn bãi up + tách khu theo từng Bang riêng biệt, **Chiến thuật Cộng Tiềm Năng 5 chế độ** và **Tự Học Kỹ Năng Tuần Tự 0 Ngọc**).
-   - Nếu không tùy chỉnh gì, mặc định up tới **`HP 10.000 · KI 1.000 · SĐ 300`** rồi đi hoàn thành **NV #19 (Tambourine Map 6 · Drum Map 10 · Akkuman Map 19 → xong lên NV #20)** theo chế độ ai đủ chỉ số trước làm trước hoặc chờ cả nhóm.
-
-6. **Nâng cấp Lõi & Đồ họa `v3.2.2-beta`:**
-   - **Tối ưu Up lâu dài mượt + nhanh:** Khóa chuẩn `AutoPacer` chống trôi nhịp về `+125ms` khi chạy dài ngày, lọc chuẩn gói `cmd=-9` regen `dmg=1` & echo 1-HP, hạ chu kỳ tick chiến đấu xuống `16ms/20ms`.
-   - **Sửa sạch `[Soi]` Relay & Full Icon Hành Trang/Quái:** Đồng bộ trực tiếp trạng thái quái sống, vàng, túi, thời gian buff & tự lưu cache hình ảnh công khai (`rms_cache`), tự nối lại `Session_ME2` không rớt icon.
-   - **Đồ họa Map Lưới Siêu Nhẹ mặc định:** Loại bỏ cây cối, hiệu ứng tuyết rơi, tia nắng, hào quang sức mạnh để treo nhiều tab siêu nhẹ; hiển thị rõ **Cờ PK** (Cờ Đen / Cờ màu) trên cả Client trực tiếp, tab `[SOI]` và bảng QLTK.
-   - **Di chuyển & Bay tàu tức thì:** Khi có TĐLT lướt 1 nhịp êm mượt tới cổng, bay tàu vũ trụ qua hành tinh bấm bỏ qua hoạt ảnh ngay lập tức.
-   - **Chiến đấu bắt nhịp Server:** Đồng bộ nhịp đánh theo phản hồi server (`AIMD`) giảm nuốt dame khi lag, tuyệt đối không bỏ sót quái 1 máu.
-   - **Cửa hàng làng thông minh, Tự đeo Ván bay ô 10, Auto vứt đồ 2 bước:** Tự kiểm tra đồ đang mặc + giá vàng cached trước khi chạy về làng; tự dùng/đeo Ván bay ở ô số 10; xác nhận vứt đồ 2 bước dứt điểm; hỗ trợ mua Bùa/TĐLT bằng cả Ngọc Xanh và Hồng Ngọc.
+4. **Tính Năng & Vá Lỗi Nổi Bật Ở `v3.2.5`:**
+   - **Tự Mặc Phụ Kiện Động Gom Trùng 1 Ô:** Quét hành trang toàn bộ acc online, mỗi món phụ kiện/cải trang/ván bay/pet chỉ hiện 1 ô tích duy nhất — tích chọn là mọi acc có món đó tự mặc ngay lập tức.
+   - **Chặn Tự Mở Hộp Quà Sự Kiện & Vứt Cải Trang HSD:** Khóa mở hộp tân thủ chỉ dành cho hộp `ID 963` ở Mốc 1 (`<1.5M SM && NV<=16`); vứt sạch cải trang có hạn sử dụng nhưng giữ nguyên 100% cải trang vĩnh viễn và món đang tích mặc.
+   - **Vá 3 Lỗi Lõi:** Chặn gọi đúp 2x API Captcha (cache RAM ảnh trùng + gõ chuẩn Mod PC `200ms/ký tự`), làm sạch `online_accounts` khi tắt acc, chống trùng khu Bang ở Trạm 5 & tự đổi khu khi chết `2` lần liên tiếp hoặc khu đầy `2` lần (dò khu trống tới `K120+`).
+   - **Bảo Trì Chuẩn Mod PC · Hết Thể Lực Tự Off · Fresh DNS Super 3 · Combat AIMD 16-Slot:** Nhận đếm ngược bảo trì tự dừng & tự vào lại, tùy chọn hết thể lực (`0/10000`) tự Offline, Fresh DNS `1.1.1.1`/`8.8.8.8` (`<=15s`) đẩy IPv4 tươi qua Proxy, Combat AIMD `415–560ms` + đón quái hồi sinh `0ms`.

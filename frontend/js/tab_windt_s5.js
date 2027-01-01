@@ -47,14 +47,16 @@ window.MX.WinDtStage5UI = (function () {
     const missing = Number(rep.missing_server || 0);
     const failed = Number(rep.failed || 0);
     const already = Number(rep.already_running || 0);
+    const busyNative = Number(rep.skipped_native_busy || 0);
     const maxT = Number(rep.max_tabs || 1);
     const runT = Number(rep.total_running || 0);
+    const busyNote = busyNative > 0 ? ` · bỏ qua ${busyNative} acc đang chạy mốc gốc` : '';
     if (maintQ > 0) {
       window.MX.toast(`🌙 Đang bảo trì — đã xếp ${maintQ} acc chờ tự đăng nhập ngay khi server mở lại!`, 'info');
     } else if (started > 0 && capped > 0) {
-      window.MX.toast(`${icon} Đã mở ${started} acc · còn ${capped} acc chờ vì đầy trần Luồng (${runT}/${maxT}) — tăng ô Luồng để mở thêm!`, 'info');
+      window.MX.toast(`${icon} Đã mở ${started} acc · còn ${capped} acc chờ vì đầy trần Luồng (${runT}/${maxT})${busyNote}!`, 'info');
     } else if (started > 0) {
-      window.MX.toast(`${icon} Đang ${modeTxt} ${started} acc Trạm 5 · Up Tự Do.`, 'ok');
+      window.MX.toast(`${icon} Đang ${modeTxt} ${started} acc Trạm 5 · Up Tự Do${busyNote}.`, 'ok');
     } else if (capped > 0) {
       window.MX.toast(`⚠ Đầy trần Luồng (${runT}/${maxT}) — không thể mở thêm! Tăng ô Luồng hoặc bấm ⏹ Dừng bớt tab ở Trạm 2–5.`, 'err');
     } else if (missing > 0) {
@@ -62,7 +64,9 @@ window.MX.WinDtStage5UI = (function () {
     } else if (failed > 0) {
       window.MX.toast(`❌ Mở tab thất bại (${failed} acc) — mở mục Log góc trên để xem lỗi chi tiết!`, 'err');
     } else if (already > 0) {
-      window.MX.toast(`Các acc này đang chạy rồi (${already} acc).`, 'info');
+      window.MX.toast(`Các acc này đang chạy rồi (${already} acc)${busyNote}.`, 'info');
+    } else if (busyNative > 0) {
+      window.MX.toast(`⏸ ${busyNative} acc đang chạy mốc gốc (Trạm 2/3/4) — Trạm 5 tự nhường, không cướp!`, 'info');
     } else {
       window.MX.toast('Không có acc nào đủ điều kiện để khởi chạy.', 'info');
     }
@@ -75,9 +79,13 @@ window.MX.WinDtStage5UI = (function () {
   function rowsForS5() {
     const snap = getSnap();
     const cfg = snap.config || {};
-    const stOf = window.MX.WinDtStationUI && window.MX.WinDtStationUI.stationOf;
+    if (cfg.stage5_borrow_all_idle) {
+      return snap.rows || [];
+    }
+    const rUI = window.MX.WinDtStage5Rows;
     return (snap.rows || []).filter((r) => {
-      if (stOf) return stOf(cfg, r) === 5;
+      if (r.runtime && r.runtime.s5_borrowed) return true;
+      if (rUI) return rUI.nativeStationOf(cfg, r) === 5;
       const ov = String((r.account && r.account.windt_stage_override) || '').trim();
       return ov === 'free_farm' || ov === 'st5';
     });
@@ -100,21 +108,27 @@ window.MX.WinDtStage5UI = (function () {
 
   function filterRows(baseRows) {
     const q = ui.search.trim().toLowerCase();
+    const cfg = getSnap().config || {};
+    const rUI = window.MX.WinDtStage5Rows;
     return baseRows.filter((r) => {
       const a = r.account;
       const rt = r.runtime;
+      const kind = rUI ? rUI.borrowKindOf(cfg, r) : 'native';
       if (ui.clanKey) {
         const cid = Number(rt.clan_id || a.last_clan_id || 0);
         const cname = String(rt.clan_name || a.last_clan_name || '').trim().toLowerCase();
         const key = cid > 0 ? `${a.server_id}|c${cid}` : (cname ? `${a.server_id}|n:${cname}` : `${a.server_id}|__unknown__`);
         if (key !== ui.clanKey) return false;
       }
-      if (ui.filter === 'running' && !rt.running) return false;
-      if (ui.filter === 'pending' && a.done) return false;
-      if (ui.filter === 'done' && !a.done) return false;
+      if (ui.filter === 'native5' && kind !== 'native') return false;
+      if (ui.filter === 'borrowed' && kind === 'native') return false;
+      if (ui.filter === 'yielded' && kind !== 'yielded') return false;
+      if (ui.filter === 'running' && !(rt.running && (kind === 'native' || kind === 'borrowing'))) return false;
+      if (ui.filter === 'pending' && (kind === 'native' && a.done)) return false;
+      if (ui.filter === 'done' && !(kind === 'native' && a.done)) return false;
       if (ui.filter === 'error' && rt.fsm_state !== 'ERROR' && !rt.last_error) return false;
       if (q) {
-        const hay = `${a.username} ${a.tag || ''} ${r.server_name} ${rt.char_name || ''} ${rt.clan_name || a.last_clan_name || ''} ${rt.map_name || ''} ${rt.status_text || ''}`.toLowerCase();
+        const hay = `${a.username} ${a.tag || ''} ${r.server_name} ${rt.char_name || ''} ${rt.clan_name || a.last_clan_name || ''} ${rt.map_name || ''} ${rt.status_text || ''} ${rt.s5_yield_reason || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -136,6 +150,9 @@ window.MX.WinDtStage5UI = (function () {
           <span class="text-dim" id="st5-desc">Treo cày SM tự do (tắt cứng NV / ĐHVT / DT) · nhận mọi acc tk|mk và User.</span>
         </div>
         <div class="st-strip-controls" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label class="check-row" style="margin:0;font-size:11.5px;color:#67e8f9;font-weight:600;" title="Gộp toàn bộ acc đang rảnh/ngủ ở Trạm 2, 3 (ĐHVT), 4 (DT) vào Trạm 5 để up ké; tự động ngưng nhường ngay khi mốc gốc chạy!">
+            <input type="checkbox" id="st5-q-borrow-all" /> Gộp all acc rảnh (Tr.2–4)
+          </label>
           <label class="check-row" style="margin:0;font-size:11.5px;" title="Tự đẩy acc vừa xong Trạm 4 (NV #21.3 / #22) vào Trạm 5; bỏ tích nếu chỉ tự nhập acc riêng">
             <input type="checkbox" id="st5-q-accept-s4" /> Tự nhận Tr.4
           </label>
@@ -181,6 +198,9 @@ window.MX.WinDtStage5UI = (function () {
           <input type="text" id="st5-search" placeholder="Tìm tài khoản, nhân vật, bang..." style="width:188px;" />
           <div class="chip-bar" id="st5-chips">
             <button class="chip active" data-f="all">Tất cả</button>
+            <button class="chip" data-f="native5">Thuần Tr.5</button>
+            <button class="chip" data-f="borrowed">Mượn Tr.2–4</button>
+            <button class="chip" data-f="yielded">⏸ Nhường</button>
             <button class="chip" data-f="running">Đang chạy</button>
             <button class="chip" data-f="pending">Chưa xong</button>
             <button class="chip" data-f="done">✓ Đạt SM</button>
@@ -314,6 +334,20 @@ window.MX.WinDtStage5UI = (function () {
   function bindEvents() {
     const targetIds = () => (ui.selected.size > 0 ? Array.from(ui.selected) : filterRows(rowsForS5()).map((r) => r.account.id));
     document.getElementById('st5-open-cfg').onclick = () => { if (window.MX.navigateToConfig) window.MX.navigateToConfig('s5'); };
+    document.getElementById('st5-q-borrow-all').onchange = async (e) => {
+      const on = e.target.checked;
+      try {
+        await window.MX.api.SetStage5QuickConfig({ stage5_borrow_all_idle: on });
+        ui.lastTableSig = '';
+        await window.MX.refreshBootstrap();
+        window.MX.toast(
+          on
+            ? '⚡ Đã BẬT Gộp All Acc Rảnh (Tr.2–4) — acc ngủ/rảnh hiện đủ ở Trạm 5 và tự nhường ngay khi mốc gốc chạy!'
+            : '⏹ Đã TẮT Gộp All Acc Rảnh — đã trả toàn bộ acc mượn về đúng mốc gốc.',
+          'ok'
+        );
+      } catch (err) { window.MX.toast(String(err), 'err'); }
+    };
     document.getElementById('st5-q-accept-s4').onchange = async (e) => {
       const on = e.target.checked;
       try {
@@ -618,6 +652,8 @@ window.MX.WinDtStage5UI = (function () {
 
     const maxEl = document.getElementById('st5-max-tabs');
     if (maxEl && document.activeElement !== maxEl) maxEl.value = String(sum.max_tabs || cfg.max_tabs || 10);
+    const borEl = document.getElementById('st5-q-borrow-all');
+    if (borEl && document.activeElement !== borEl) borEl.checked = Boolean(cfg.stage5_borrow_all_idle);
     const accS4El = document.getElementById('st5-q-accept-s4');
     if (accS4El && document.activeElement !== accS4El) accS4El.checked = Boolean(cfg.stage5_auto_accept_from_s4);
     const zStamEl = document.getElementById('st5-q-zero-stam');
@@ -684,7 +720,6 @@ window.MX.WinDtStage5UI = (function () {
       return;
     }
 
-    const fmt = (n) => (window.MX.fmtPower ? window.MX.fmtPower(n) : Number(n || 0).toLocaleString('vi-VN'));
     const s4UI = window.MX.WinDtStage4UI;
     const clanColorMap = new Map();
     for (const sq of snap.stage5_squads || []) {
@@ -695,79 +730,9 @@ window.MX.WinDtStage5UI = (function () {
       if (sq.clan_name) clanColorMap.set(`${sq.server_id}|n:${sq.clan_name.toLowerCase()}`, col);
     }
 
-    const nextHtml = rows.map((r, idx) => {
-      const a = r.account;
-      const rt = r.runtime;
-      const chk = ui.selected.has(a.id);
-      const inGame = rt.running && rt.connected && Boolean(rt.char_name);
-      const userDisp = priv.isOn() ? `Acc #${idx + 1}` : a.username;
-      const charDisp = priv.isOn() ? (rt.char_name ? 'Nhân vật •••' : '—') : (rt.char_name || '—');
-      const rawClan = rt.clan_name || a.last_clan_name || '';
-      const col = s4UI ? s4UI.resolveRowColor(r, clanColorMap) : null;
-      const clanHtml = s4UI ? s4UI.renderClanPillHtml(rawClan, col, priv.isOn(), a.last_clan_id || rt.clan_id || '') : `<span class="small-sub">${esc(rawClan || '—')}</span>`;
-      const pow = Math.max(Number(rt.power || 0), Number(a.reached_power || 0));
-      const statsTxt = inGame ? `HP:${fmt(rt.hp_goc)} · KI:${fmt(rt.mp_goc)} · SĐ:${rt.sd_goc || 0}${rt.max_stamina > 0 ? ` · TL:${rt.stamina}/${rt.max_stamina}` : ''}` : 'Chưa vào game';
-      const nowMs = Date.now();
-      const charmCnt = Object.values(rt.charm_expiries || a.charm_expiries || {}).filter((e) => Number(e) > nowMs + 30000).length;
-      const charmLine = rt.charm_summary
-        ? `<div class="small-sub" style="color:#67e8f9;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(rt.charm_summary)}">🔮 ${esc(rt.charm_summary)}</div>`
-        : (charmCnt > 0 ? `<div class="small-sub" style="color:#67e8f9;">🔮 Nhớ ${charmCnt} bùa còn hạn</div>` : '');
-      const goalPow = a.target_power_override > 0 ? a.target_power_override : tPow;
-      const goalTxt = goalPow > 0 ? fmt(goalPow) : '∞ 24/7';
-      const mapLine = rt.map_name || (a.map_id > 0 ? formatMapName(a.map_id) : formatMapName(defMap));
-      const zoneLine = rt.running && rt.map_id >= 0
-        ? `K${rt.zone_id}`
-        : (a.zone_mode === 'fixed' && a.zone_id >= 0 ? `Cố định K${a.zone_id}` : (mode === 'solo_split' ? 'Tự tách khu' : 'Theo Bang'));
-
-      let stBadge = `<span class="badge b-idle">Chờ</span>`;
-      if (a.done) stBadge = `<span class="badge b-done">✓ ĐẠT SM</span>`;
-      else if (rt.fsm_state === 'OFFLINE') stBadge = `<span class="badge b-idle" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">🔋 HẾT TL</span>`;
-      else if (rt.fsm_state === 'MAINT') stBadge = `<span class="badge b-warn">🌙 CHỜ BT</span>`;
-      else if (rt.fsm_state === 'ERROR') stBadge = `<span class="badge b-err">LỖI</span>`;
-      else if (rt.running) stBadge = `<span class="badge b-farm">${esc(rt.fsm_state || 'FARM')}</span>`;
-
-      const rowStyle = col ? `--s4-color:${col.hex};` : '';
-      return `
-        <tr data-id="${esc(a.id)}" class="${chk ? 'row-sel' : ''} ${col ? 'wdt-row-clan-tint' : ''}" style="${rowStyle}">
-          <td><input type="checkbox" class="s5-row-chk" data-id="${esc(a.id)}" ${chk ? 'checked' : ''} /></td>
-          <td class="text-dim">${idx + 1}</td>
-          <td>
-            <div style="font-weight:600;">${esc(userDisp)}${a.is_guest_user ? ` <span class="badge b-sky" style="font-size:9.5px;padding:1px 4px;">User</span>` : ''}</div>
-            <div class="small-sub text-dim">${esc(charDisp)}${a.last_planet ? ` · ${esc(a.last_planet)}` : ''}</div>
-          </td>
-          <td>
-            <div style="font-weight:500;">${esc(r.server_name)}</div>
-            <div>${clanHtml}</div>
-          </td>
-          <td>
-            <div>${esc(mapLine)}</div>
-            <div class="small-sub text-dim">${esc(zoneLine)}</div>
-          </td>
-          <td>
-            <div style="font-weight:600;color:var(--accent-hover);">${fmt(pow)}</div>
-            <div class="small-sub text-dim">${statsTxt}</div>
-            ${charmLine}
-          </td>
-          <td>
-            <div style="font-weight:600;">${esc(goalTxt)}</div>
-            <div class="small-sub text-dim">${mode === 'solo_split' ? '👤 Tách khu' : '🏰 Theo Bang'}</div>
-          </td>
-          <td>
-            ${stBadge}
-            <div class="small-sub text-dim" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(priv.maskText(rt.status_text || ''))}">${esc(priv.maskText(rt.status_text || ''))}</div>
-          </td>
-          <td>
-            <div class="act-row">
-              ${rt.running
-                ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng">⏹</button>
-                   <button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="Soi / Ẩn 0ms">👁</button>`
-                : `<button class="btn btn-xs btn-secondary" data-act="hl" data-id="${esc(a.id)}" title="Chạy Ẩn">👻</button>
-                   <button class="btn btn-xs btn-primary" data-act="vis" data-id="${esc(a.id)}" title="Chạy Hiện">▶</button>`}
-              <button class="btn btn-xs btn-secondary" data-act="edit" data-id="${esc(a.id)}" title="Sửa acc">✎</button>
-            </div>
-          </td>
-        </tr>`;
-    }).join('');
+    const rUI = window.MX.WinDtStage5Rows;
+    const ctx = { cfg, mode, defMap, tPow, selected: ui.selected, clanColorMap, formatMapName };
+    const nextHtml = rows.map((r, idx) => rUI.renderTableRowHtml(r, idx, ctx)).join('');
     if (force || nextHtml !== ui.lastTableSig) {
       ui.lastTableSig = nextHtml;
       tbody.innerHTML = nextHtml;

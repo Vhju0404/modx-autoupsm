@@ -1,4 +1,4 @@
-﻿HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN · 1 CLICK TẠO ACC → QUA NAPPA (v3.2.4 Full Rust)
+﻿HƯỚNG DẪN SỬ DỤNG — MOD X · H TEAM AUTO UP ZIN · 1 CLICK TẠO ACC → QUA NAPPA (v3.2.5 Full Rust)
 
 1. Mở phần mềm & Tự Cập Nhật Nhanh Không Mất Data (Windows Server 2012 R2 → Windows 11):
    - Giải nén ZIP ra thư mục riêng (ví dụ C:\ModX_AutoUpSM\) → chạy thẳng ModX_HTeam_AutoUpSM.exe.
@@ -15,9 +15,10 @@
    - Trạm 2 — Tiền ĐHVT · 15M SM: Làm NV #17–19 (Tambourine · Drum · Akkuman) và cày 15.000.000 SM, xong tự đẩy sang Trạm 3.
    - Trạm 3 — Auto ĐHVT: Canh giờ VN tự ngủ ngoài giờ giải (0 tốn RAM), tự bật trước 2 phút đi ĐHVT thắng Vòng 2 & báo cáo NV #20.2, xong tự đẩy sang Trạm 4.
    - Trạm 4 — Trung Úy Trắng · Doanh Trại: Up 25M SM → gom đội theo khung màu Bang ra Rừng Bamboo M27 đi Doanh Trại hạ Trung Úy Trắng → xong NV #22 (Qua Nappa) → tự đẩy sang Trạm 5.
-   - Trạm 5 — Up Tự Do (Nâng cấp lớn v3.2.4): Tự nhận acc từ Trạm 4 hoặc nhập danh sách riêng; Quét Bang 1 chạm, chia Map + Khu theo từng Bang hoặc tách 1 acc/1 khu; cấu hình riêng Mua Bùa (nhớ hạn bền vững xuống đĩa 0ms — bật lại tool không chạy ra Bà Hạt Mít kiểm tra lại), Cộng Chỉ Số riêng & Vứt Rác theo ID riêng.
+   - Trạm 5 — Up Tự Do (Nâng cấp lớn v3.2.5): Tự nhận acc từ Trạm 4, nhập danh sách riêng hoặc bật "Gộp all acc rảnh (Tr.2–4)" để mượn toàn bộ acc đang rảnh/ngủ từ Trạm 2–4 đi up ké (giữ nguyên mốc gốc & lịch ĐHVT/DT; khi mốc gốc chạy acc tự nhường khỏi Trạm 5 trong 0ms không relog, xong việc tự quay lại up tiếp); cấu hình riêng Mua Bùa nhớ hạn 0ms, Cộng Chỉ Số riêng, Vứt Rác ID riêng & Tự Mặc Phụ Kiện động.
 
-4. Nâng Cấp Lõi v3.2.4 (Nhớ Bùa 0ms · Bảo Trì Chuẩn Mod PC · Hết Thể Lực Tự Off · Fresh DNS · AIMD):
-   - Bảo trì thông minh chuẩn Mod PC: Tự nhận thông báo đếm ngược bảo trì của máy chủ, tạm dừng an toàn và tự đăng nhập lại khi mở cửa (hỗ trợ tích chọn cho phép đăng nhập khi bảo trì).
-   - Hết thể lực tự Offline: Khi bật tùy chọn, acc hết sạch thể lực (0/10000) sẽ tự ngắt gọn không treo tốn RAM/Proxy.
-   - Kết nối Fresh DNS Super 3 (1.1.1.1 / 8.8.8.8, cache <=15s) đẩy IPv4 tươi qua Proxy + Combat AIMD sàn động 415–560ms FIFO 16-slot + nhảy đón quái hồi sinh 0ms.
+4. Nâng Cấp Mới v3.2.5 (Phụ Kiện Động · Chặn Mở Hộp Quà · Vứt Cải Trang HSD · Vá 3 Lỗi Lõi):
+   - Tự Mặc Phụ Kiện Động gom trùng 1 ô: Quét toàn bộ acc online, gom món trùng ID thành 1 ô tích duy nhất — tích chọn là mọi acc có phụ kiện/cải trang/ván bay/pet đó đều tự mặc ngay.
+   - Chặn tự mở hộp quà sự kiện (chỉ mở hộp tân thủ ID 963 ở Mốc 1) + Vứt cải trang có Hạn Sử Dụng nhưng giữ nguyên 100% cải trang vĩnh viễn + Bộ 35 ID rác chuẩn (+1755/1756 Hộp quà Cađíc).
+   - Vá sạch 3 lỗi lõi: Chặn gọi đúp 2x API Captcha (cache RAM ảnh trùng + gõ 200ms/ký tự chuẩn Mod PC), làm sạch danh sách phụ kiện khi dừng acc, chống trùng khu Bang Trạm 5 & tự đổi khu khi chết 2 lần liên tiếp hoặc khu đầy 2 lần (dò khu trống tới K120+).
+   - Giữ trọn Bảo trì thông minh chuẩn Mod PC, Hết thể lực tự Offline, Fresh DNS Super 3 (1.1.1.1 / 8.8.8.8, cache <=15s) & Combat AIMD 415–560ms FIFO 16-slot + đón quái hồi sinh 0ms.

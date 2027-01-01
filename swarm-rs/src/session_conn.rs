@@ -373,9 +373,11 @@ pub fn apply_fsm_server_cmd(
         }
         "profile_update" => {
             if let Ok(p) = serde_json::from_value::<FarmProfile>(cmd.data.clone()) {
+                let prev_mode = fsm.profile.milestone_mode.clone();
                 let prev_en = fsm.profile.group_farm_target_power_enabled && fsm.profile.group_farm_target_power > 0;
                 let prev_pow = fsm.profile.group_farm_target_power;
                 fsm.profile = p;
+                fsm.acc_equip.reset();
                 fsm.charm.on_profile_changed(&fsm.profile);
                 fsm.shop_gear.on_profile_changed(&fsm.profile);
                 fsm.dhvt.sync_from_profile(&fsm.profile);
@@ -383,7 +385,12 @@ pub fn apply_fsm_server_cmd(
                 let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
                     || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
                     || fsm.charm.buy_active || fsm.skill_learn.active_session || fsm.shop_gear.active_session || fsm.survival.need_home_recovery;
-                if next_en && (!prev_en || fsm.profile.group_farm_target_power > prev_pow) && !svc_busy {
+                if prev_mode != fsm.profile.milestone_mode {
+                    fsm.nav.cancel();
+                    fsm.combat.pending_zone = None;
+                    fsm.group_drop.apply_group_farm_sync(false, -1, -1, false, 343, 3, false, false);
+                    fsm.group_drop.avoid_zones.clear();
+                } else if next_en && (!prev_en || fsm.profile.group_farm_target_power > prev_pow) && !svc_busy {
                     fsm.nav.cancel();
                 }
                 fsm.milestone_sent = false;
@@ -570,8 +577,11 @@ pub fn apply_fsm_server_cmd(
             let sat_item_id = cmd.data.get("sat_item_id").and_then(|v| v.as_i64()).unwrap_or(343) as i32;
             let sat_target = cmd.data.get("sat_target").and_then(|v| v.as_i64()).unwrap_or(3) as i32;
             let hold_quest = cmd.data.get("hold_quest").and_then(|v| v.as_bool()).unwrap_or(false);
+            let avoid_zones: Vec<i8> = cmd.data.get("avoid_zones").and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_i64().map(|n| n as i8)).collect())
+                .unwrap_or_default();
             fsm.group_drop
-                .apply_group_farm_sync(enabled, map_id, zone_id, sat_turn, sat_item_id, sat_target, hold_quest, zone_pinned);
+                .apply_group_farm_sync_ex(enabled, map_id, zone_id, sat_turn, sat_item_id, sat_target, hold_quest, zone_pinned, avoid_zones);
             let svc_busy = fsm.quest.was_fighting_quest_boss || fsm.clan_create.auto_create_active
                 || fsm.daily.is_pvp_active() || fsm.survival.tdlt_travel_started_ms > 0
                 || fsm.charm.buy_active || fsm.skill_learn.active_session || fsm.shop_gear.active_session || fsm.survival.need_home_recovery;
@@ -625,6 +635,7 @@ pub async fn apply_server_cmd(
     pending_reg_ack_user: &mut Option<String>,
     live_is_guest: &mut bool,
     viewer: &mut ViewerControl,
+    captcha_typer: &mut crate::bot::captcha_typer::CaptchaTyper,
 ) -> bool {
     let outcome = apply_fsm_server_cmd(&cmd, fsm, now_ms, pending_reg_ack_user, live_is_guest);
     if let Some(en) = outcome.set_privacy {
@@ -639,17 +650,7 @@ pub async fn apply_server_cmd(
         return false;
     }
     if let Some(ans) = outcome.captcha_answer {
-        let seq = st.captcha_seq;
-        if seq > 0 && !ans.is_empty() {
-            st.captcha_answer_started_seq = seq;
-        }
-        for ch in ans.chars() {
-            let _ = conn.send(&tx::mob_captcha_char(ch)).await;
-            sleep(Duration::from_millis(150)).await;
-        }
-        if seq > 0 && st.captcha_seq == seq && !ans.is_empty() {
-            st.captcha_answer_sent_seq = seq;
-        }
+        captcha_typer.on_answer_received(st, &ans, now_ms);
         return false;
     }
     match cmd.cmd.as_str() {

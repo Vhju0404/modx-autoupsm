@@ -201,8 +201,12 @@ impl App {
                 serde_json::to_value(self.mgr.get_windt_snapshot()).map_err(|e| e.to_string())?,
             )),
             "SaveWinDtConfig" => {
+                let prev_borrow = self.store.get_windt_config().drop_extra.stage5_borrow_all_idle;
                 let cfg: WinDtConfig = decode_arg(args, 0)?;
                 let saved = self.store.save_windt_config(cfg)?;
+                if prev_borrow && !saved.drop_extra.stage5_borrow_all_idle {
+                    self.mgr.stop_s5_borrowed_on_disable().await;
+                }
                 let (reopened, promoted) = self.store.reconcile_windt_done_flags(&saved)?;
                 if promoted > 0 {
                     self.mgr.add_log(
@@ -299,8 +303,12 @@ impl App {
                 Ok(Some(serde_json::to_value(saved).map_err(|e| e.to_string())?))
             }
             "SetStage5QuickConfig" => {
+                let prev_borrow = self.store.get_windt_config().drop_extra.stage5_borrow_all_idle;
                 let req: crate::manager::windt_stage5::Stage5QuickConfigReq = decode_arg(args, 0)?;
                 let saved = self.mgr.set_stage5_quick_config(req)?;
+                if prev_borrow && !saved.drop_extra.stage5_borrow_all_idle {
+                    self.mgr.stop_s5_borrowed_on_disable().await;
+                }
                 self.bump_and_emit_now();
                 Ok(Some(serde_json::to_value(saved).map_err(|e| e.to_string())?))
             }

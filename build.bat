@@ -47,5 +47,5 @@ if %ERRORLEVEL%==0 (
     )
 )
 
-echo === HOAN TAT FULL RUST v3.2.4 (1 Click Tao Acc - Qua Nappa + Tram 5 + Bao Tri ModPC + update.exe)! ===
+echo === HOAN TAT FULL RUST v3.2.5 (1 Click Tao Acc - Qua Nappa + Phu Kien Dong + Tram 5 Gop All Acc Ranh + update.exe)! ===
 exit /b 0

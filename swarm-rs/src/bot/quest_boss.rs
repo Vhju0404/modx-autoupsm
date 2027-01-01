@@ -329,12 +329,17 @@ impl QuestEngine {
         force_manual: bool,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
+        let starter_prof = crate::bot::profile::FarmProfile {
+            auto_equip_gear: true,
+            ..Default::default()
+        };
+        let mut dummy_acc = crate::bot::accessory::AccessoryEquipState::default();
         if find_gift_capsule(st, world).is_some() && st.free_bag_slots() >= 1 {
-            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
+            tick_auto_equip(st, world, &starter_prof, self.hold_armor_off_for_pay_pay, now_ms, &mut self.last_equip_ms, &mut dummy_acc, out);
             return Some("Đang mở Cap thời trang lấy Cải trang...".into());
         }
         if self.giftcode_submitted_ms > 0 && now_ms - self.giftcode_submitted_ms < 3500 {
-            tick_auto_equip(st, world, true, self.hold_armor_off_for_pay_pay, false, false, now_ms, &mut self.last_equip_ms, out);
+            tick_auto_equip(st, world, &starter_prof, self.hold_armor_off_for_pay_pay, now_ms, &mut self.last_equip_ms, &mut dummy_acc, out);
             return Some("Chờ nhận và mặc quà mã tân thủ...".into());
         }
         if self.giftcode_done {

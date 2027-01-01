@@ -187,6 +187,7 @@ pub struct CaptchaState {
     pub png_bytes: Vec<u8>,
     pub challenge: String,
     pub seq: u64,
+    pub received_at_ms: i64,
 }
 
 #[derive(Clone, Debug)]

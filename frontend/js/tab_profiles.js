@@ -387,10 +387,11 @@ window.MX.ProfilesTab = (function () {
           <div class="form-grid">
             <div class="field" style="grid-column:span 2;">
               <label class="check-row"><input type="checkbox" id="p-autodrop" ${p.auto_drop_items ? 'checked' : ''} /> 🗑 <b>Auto vứt đồ rác theo ID ngay tại bãi</b> (nhập ID nào vứt thẳng ID đó — xác nhận 2 bước, chạy cả khi làm NV &amp; up bãi)</label>
+              <label class="check-row" style="margin-top:4px;"><input type="checkbox" id="p-drop-timed-ct" ${p.auto_drop_timed_disguise ? 'checked' : ''} /> 🎭 <b>Tự vứt Cải trang có HSD (chỉ giữ Vĩnh Viễn &amp; Cải trang tích mặc)</b></label>
             </div>
             <div class="field">
-              <label>Danh sách ID đồ cần vứt (ngăn cách dấu phẩy, vd: 74, 225, 441)</label>
-              <input type="text" id="p-dropids" value="${esc((p.drop_item_ids || []).join(', '))}" placeholder="Vd: 225, 441, 442, 443" />
+              <label>Danh sách ID đồ cần vứt ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderPresetDropBtn('p-dropids') : ''}</label>
+              <input type="text" id="p-dropids" value="${esc((p.drop_item_ids || []).join(', '))}" placeholder="Vd: 225, 441, 1755" />
             </div>
             <div class="field">
               <label>⏱ Tốc độ vứt đồ (ms giữa 2 món · 300–60000ms)</label>
@@ -510,6 +511,7 @@ window.MX.ProfilesTab = (function () {
           </div>
         </div>
       </details>
+      ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderHostHtml('tab1') : ''}
     `;
   }
 
@@ -526,6 +528,7 @@ window.MX.ProfilesTab = (function () {
       zoneInputId: 'p-farmzone',
     });
     window.MX.ChallengeUI.bindEvents();
+    if (window.MX.AccessoryPanel) window.MX.AccessoryPanel.mount();
 
     // Auto-hide Danh sách Tên Bang khi không chọn chế độ join_list + cập nhật nhãn sĩ số Bang
     const clanModeSel = document.getElementById('p-profclanmode');
@@ -702,6 +705,7 @@ window.MX.ProfilesTab = (function () {
           satellite_item_id: intInput('p-satid', 343),
           satellite_target_count: Math.max(1, Math.min(3, intInput('p-satcnt', 3))),
           auto_drop_items: document.getElementById('p-autodrop').checked,
+          auto_drop_timed_disguise: Boolean(document.getElementById('p-drop-timed-ct')?.checked),
           drop_item_ids: parseIntIdList(document.getElementById('p-dropids').value),
           drop_speed_ms: Math.max(300, Math.min(60000, intInput('p-dropspd', 1000))),
           auto_shop_gear_enabled: document.getElementById('p-shopgear-on') ? document.getElementById('p-shopgear-on').checked : false,

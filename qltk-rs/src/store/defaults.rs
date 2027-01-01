@@ -380,6 +380,7 @@ pub fn default_app_settings() -> AppSettings {
         captcha_auto_solve: true,
         captcha_url: String::new(),
         captcha_api_key: String::new(),
+        accessories: Default::default(),
     }
 }
 
@@ -418,4 +419,5 @@ pub fn normalize_settings(cfg: &mut AppSettings) {
     } else if cfg.maint_relogin_after_min > 240 {
         cfg.maint_relogin_after_min = 240;
     }
+    cfg.accessories.normalize();
 }

@@ -289,35 +289,17 @@ pub fn get_gear_score(slot: &ItemSlot, world: &SharedWorld) -> i32 {
     score.clamp((i32::MIN / 2) as i64, (i32::MAX / 2) as i64) as i32
 }
 
-pub fn find_gift_capsule(st: &SessionState, world: &SharedWorld) -> Option<i8> {
-    for it in st.bag.iter().flatten() {
-        let tid = it.template_id;
-        if matches!(tid, 193 | 194 | 521 | 1523 | 1524 | 1825 | 1635) {
-            continue;
-        }
-        let tp = world.item_type(tid);
-        if (0..=6).contains(&tp) || tp == 12 {
-            continue;
-        }
-        if tid == 963 {
-            return Some(it.index_ui);
-        }
-        let fnm = fold_vi(&world.item_name(tid));
-        if fnm.contains("kibi") || fnm.contains("kybi") || fnm.contains("dacbiet") {
-            continue;
-        }
-        if fnm.contains("capthoitrang")
-            || fnm.contains("cap7")
-            || fnm.contains("capsule")
-            || fnm.contains("hopqua")
-            || fnm.contains("tuiqua")
-            || fnm.contains("quatanthu")
-            || fnm.contains("ruongqua")
-        {
-            return Some(it.index_ui);
-        }
+/// Strictly newbie-only starter capsule (`ID 963`) during Stage 1 (`power < 1.5M && task <= 16`).
+/// NEVER auto-opens event/giftcode boxes (`1755`, `1947`, `1948`, `2011`, etc.) or matches by name!
+pub fn find_gift_capsule(st: &SessionState, _world: &SharedWorld) -> Option<i8> {
+    if st.power >= 1_500_000 || st.task.task_id > 16 {
+        return None;
     }
-    None
+    st.bag
+        .iter()
+        .flatten()
+        .find(|it| it.template_id == 963)
+        .map(|it| it.index_ui)
 }
 
 /// Phân loại sách kỹ năng trong hành trang: 1=Đấm, 2=Chưởng, 3=Skill3, 0=Khác.
@@ -396,19 +378,24 @@ fn learned_skill_level(st: &SessionState, meta: &crate::world::shared::StaticMet
     best
 }
 
-/// Equip better armor/pants/gloves/boots/radar/disguise + open gift capsule + optionally read punch/blast skill books.
+/// Equip user-selected accessories first, then better armor/pants/gloves/boots/radar/disguise +
+/// newbie capsule [963] (Stage 1 only) + optionally read punch/blast skill books.
+#[allow(clippy::too_many_arguments)]
 pub fn tick_auto_equip(
     st: &SessionState,
     world: &SharedWorld,
-    want_gear: bool,
+    prof: &FarmProfile,
     hold_armor_off_at_karin: bool,
-    auto_use_punch_book: bool,
-    auto_use_blast_book: bool,
     now_ms: i64,
     last_equip_ms: &mut i64,
+    acc_equip: &mut crate::bot::accessory::AccessoryEquipState,
     out: &mut Vec<Packet>,
 ) {
-    if !want_gear && !auto_use_punch_book && !auto_use_blast_book {
+    let want_gear = prof.auto_equip_gear;
+    let want_acc = prof.auto_equip_accessories && !prof.equip_accessory_ids.is_empty();
+    let auto_use_punch_book = prof.auto_use_punch_book;
+    let auto_use_blast_book = prof.auto_use_blast_book;
+    if !want_gear && !want_acc && !auto_use_punch_book && !auto_use_blast_book {
         return;
     }
     if now_ms - *last_equip_ms < 1400 {
@@ -416,21 +403,27 @@ pub fn tick_auto_equip(
     }
     *last_equip_ms = now_ms;
 
+    // 0. Priority: User-selected accessories (Cải trang, Đeo lưng, Ván bay, Pet, Danh hiệu, Bóng mờ...)
+    if want_acc && acc_equip.tick_auto_equip(st, world, prof, now_ms, out) {
+        return;
+    }
+
     let meta = match world.meta.read() {
         Ok(m) => m,
         Err(_) => return,
     };
 
     if want_gear {
-        // 1. Open gift capsule [963]
-        if st.free_bag_slots() >= 1 {
+        // 1. Open ONLY starter newbie capsule [963] on Stage 1 (NEVER on free_farm / >=1.5M SM)
+        if prof.milestone_mode != "free_farm" && st.free_bag_slots() >= 1 {
             if let Some(idx) = find_gift_capsule(st, world) {
                 out.push(tx::use_item(0, 1, idx, -1));
                 return;
             }
         }
 
-        // 2. Equip hoverboard / mount (Slot 10, Item.cs:47,49,384: type 23 = getItem(4), type 24 = useItem(0,1))
+        // 2. Equip hoverboard / mount (Slot 10, skip if user pinned a specific mount in equip_accessory_ids)
+        let mount_claimed = crate::bot::accessory::is_slot_claimed_by_accessory_pref(st, world, prof, 23);
         let has_mount_equipped = st.body.get(9).and_then(|o| o.as_ref()).is_some()
             || st.body.iter().flatten().any(|b| {
                 meta.items
@@ -438,7 +431,7 @@ pub fn tick_auto_equip(
                     .map(|t| t.item_type == 23 || t.item_type == 24)
                     .unwrap_or(false)
             });
-        if !has_mount_equipped {
+        if !mount_claimed && !has_mount_equipped {
             for it in st.bag.iter().flatten() {
                 let Some(tpl) = meta.items.get(&it.template_id) else { continue };
                 if tpl.item_type != 23 && tpl.item_type != 24 {
@@ -460,10 +453,14 @@ pub fn tick_auto_equip(
         }
 
         // 3. Equip disguise (slot 5) or standard gear (slots 0..=4)
+        let disguise_claimed = crate::bot::accessory::is_slot_claimed_by_accessory_pref(st, world, prof, 5);
         for it in st.bag.iter().flatten() {
             let Some(tpl) = meta.items.get(&it.template_id) else { continue };
             let tp = tpl.item_type;
             if !(0..=5).contains(&tp) {
+                continue;
+            }
+            if tp == 5 && (disguise_claimed || crate::bot::accessory::should_drop_timed_disguise(prof, tp, it)) {
                 continue;
             }
             if tp == 0 && hold_armor_off_at_karin && (st.map_id == 46 || st.map_id == 47) {
@@ -641,5 +638,39 @@ mod tests {
         p.milestone_mode = "moc_1_karin".into();
         p.target_hp = 0;
         assert_eq!(resolve_effective_potential_config(&p), ("default_400_sd", 0, 0, 0));
+    }
+
+    #[test]
+    fn gift_capsule_never_opens_event_boxes_or_post_stage1() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        if let Ok(mut m) = world.meta.write() {
+            for (id, name) in [
+                (963i16, "Capsule thời trang"),
+                (1755, "Hộp quà Cađíc"),
+                (1948, "Capsule cải trang HSD"),
+                (2011, "Hộp quà đầu tháng"),
+            ] {
+                m.items.insert(id, crate::world::shared::ItemTemplateMeta {
+                    id, item_type: 27, gender: 3, name: name.into(), str_require: 0,
+                });
+            }
+        }
+        let mut st = SessionState::default();
+        st.power = 50_000;
+        st.task.task_id = 5;
+        st.bag = vec![
+            Some(ItemSlot { index_ui: 0, template_id: 1755, quantity: 2, options: vec![] }),
+            Some(ItemSlot { index_ui: 1, template_id: 1948, quantity: 16, options: vec![] }),
+            Some(ItemSlot { index_ui: 2, template_id: 2011, quantity: 1, options: vec![] }),
+        ];
+        // Event/gift boxes MUST NEVER be auto-opened!
+        assert_eq!(find_gift_capsule(&st, &world), None);
+        // Only starter [963] on newbie Stage 1 (<1.5M SM, task <= 16)
+        st.bag.push(Some(ItemSlot { index_ui: 3, template_id: 963, quantity: 1, options: vec![] }));
+        assert_eq!(find_gift_capsule(&st, &world), Some(3));
+        // Once past Stage 1 (e.g. 26M SM / NV#21), even [963] is untouched
+        st.power = 26_000_000;
+        st.task.task_id = 21;
+        assert_eq!(find_gift_capsule(&st, &world), None);
     }
 }

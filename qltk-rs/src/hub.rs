@@ -188,6 +188,8 @@ pub struct TelemetryPayload {
     #[serde(default, deserialize_with = "null_default")]
     pub loot: Vec<LootItem>,
     #[serde(default, deserialize_with = "null_default")]
+    pub accessories: Vec<crate::model::AccessoryTelemetryItem>,
+    #[serde(default, deserialize_with = "null_default")]
     pub train_stats: TrainStats,
 }
 

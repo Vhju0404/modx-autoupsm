@@ -196,6 +196,7 @@ impl Manager {
         let mut skip_launch: HashSet<String> = HashSet::new();
         let mut to_sleep: Vec<(String, i64, String, String)> = Vec::new();
         let mut to_wake: Vec<(String, bool)> = Vec::new();
+        let mut to_yield_s5: Vec<String> = Vec::new();
 
         {
             let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -287,6 +288,7 @@ impl Manager {
                 }
                 let is_running = rt_snap.as_ref().map(|r| r.running).unwrap_or(false);
                 let is_err = rt_snap.as_ref().map(|r| r.fsm_state == "ERROR").unwrap_or(false);
+                let is_s5_bor = live.s5.borrowed_active.contains(&acc.id);
 
                 if let Some(rec) = live.s4_clan_sleep.get(&key).cloned() {
                     skip_launch.insert(acc.id.clone());
@@ -295,9 +297,9 @@ impl Manager {
                     } else {
                         "Reset DT 04:05 VN".to_string()
                     };
-                    if is_running {
+                    if is_running && !is_s5_bor {
                         to_sleep.push((acc.id.clone(), rec.wake_at_ms, slot_lbl, rec.reason));
-                    } else if live.s4_scheduled.contains_key(&acc.id) && !is_err {
+                    } else if !is_running && live.s4_scheduled.contains_key(&acc.id) && !is_err {
                         let rt = live.runtimes.entry(acc.id.clone()).or_default();
                         if !rt.sleeping || rt.fsm_state != "SLEEP" || rt.status_text != rec.reason {
                             rt.account_id = acc.id.clone();
@@ -316,7 +318,10 @@ impl Manager {
                         rt.next_wake_at = 0;
                         rt.next_wake_slot.clear();
                     }
-                    if !is_running && !is_err && !live.launching.contains(&acc.id) && active_slots < max_tabs_cap {
+                    if is_running && is_s5_bor {
+                        // Currently borrowed in Stage 5 -> 0ms hot-handoff straight back to Stage 4 DT!
+                        to_yield_s5.push(acc.id.clone());
+                    } else if !is_running && !is_err && !live.launching.contains(&acc.id) && active_slots < max_tabs_cap {
                         live.launching.insert(acc.id.clone());
                         to_wake.push((acc.id.clone(), vis));
                         active_slots += 1;
@@ -326,8 +331,31 @@ impl Manager {
             }
         }
 
+        for id in to_yield_s5 {
+            self.yield_s5_borrowed_to_native(&id, "Hết ngủ chờ DT (04:05 VN / đủ đồng đội) — nhường về Trạm 4", false);
+            ui_dirty = true;
+        }
         if !to_sleep.is_empty() {
-            self.stop_windt_stage4_accounts_for_sleep(to_sleep).await;
+            // If Stage 5 Borrow-All is active for this account, seamlessly hot-switch into Stage 5 farming
+            // while keeping `s4_scheduled` armed for 04:05 VN reset instead of disconnecting!
+            let mut still_sleep = Vec::with_capacity(to_sleep.len());
+            for item in to_sleep {
+                let vis = {
+                    let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                    live.s4_scheduled.get(&item.0).copied()
+                        .or_else(|| live.runtimes.get(&item.0).map(|r| !r.headless))
+                        .unwrap_or(false)
+                };
+                if self.reborrow_to_stage5_live(&item.0, "Trạm 4 DT tạm nghỉ -> tự quay lại up ké Trạm 5") {
+                    let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+                    live.s4_scheduled.insert(item.0, vis);
+                } else {
+                    still_sleep.push(item);
+                }
+            }
+            if !still_sleep.is_empty() {
+                self.stop_windt_stage4_accounts_for_sleep(still_sleep).await;
+            }
             ui_dirty = true;
         }
         if !to_wake.is_empty() {

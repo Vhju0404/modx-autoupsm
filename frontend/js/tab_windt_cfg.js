@@ -448,10 +448,11 @@ window.MX.WinDtCfgUI = (function () {
             <div id="wdt-drop-wrap" class="form-grid" style="${shareDrop ? 'opacity:0.65;' : ''}">
               <div class="field" style="grid-column:span 2;">
                 <label class="check-row" style="margin:0;"><input type="checkbox" id="wdt-autodrop" ${dispDropOn ? 'checked' : ''} ${shareDrop ? 'disabled' : ''} /> 🗑 <b>Auto vứt đồ rác theo ID ngay tại bãi</b></label>
+                <label class="check-row" style="margin:6px 0 0;"><input type="checkbox" id="wdt-drop-timed-ct" ${(shareDrop ? Boolean(sharedSrc.auto_drop_timed_disguise) : Boolean(cfg.auto_drop_timed_disguise)) ? 'checked' : ''} ${shareDrop ? 'disabled' : ''} /> 🎭 <b>Tự vứt Cải trang có HSD (chỉ giữ Vĩnh Viễn &amp; Cải trang tích mặc)</b></label>
               </div>
               <div class="field">
-                <label>ID đồ rác cần vứt (ngăn cách phẩy)</label>
-                <input type="text" id="wdt-dropids" value="${esc(dispDropIds.join(', '))}" placeholder="Vd: 18, 19, 20, 225, 441" ${shareDrop ? 'disabled' : ''} />
+                <label>ID đồ rác cần vứt ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderPresetDropBtn('wdt-dropids', shareDrop) : ''}</label>
+                <input type="text" id="wdt-dropids" value="${esc(dispDropIds.join(', '))}" placeholder="Vd: 18, 19, 20, 225, 1755" ${shareDrop ? 'disabled' : ''} />
               </div>
               <div class="field">
                 <label>⏱ Tốc độ vứt đồ (ms · 300–60000)</label>
@@ -495,10 +496,12 @@ window.MX.WinDtCfgUI = (function () {
             📚 Muốn tự học kỹ năng tại Sư Phụ? Đã tách thành tool riêng tại tab <b>📚 Auto Học Skill</b> ở cuối menu trái (mặc định tắt, không lẫn vào Win DT).
           </div>
         </div>
+        ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderHostHtml('wdt-common') : ''}
       </div>
     `;
 
     bindEvents(box, cfg, sharedSrc);
+    if (window.MX.AccessoryPanel) window.MX.AccessoryPanel.mount();
   }
 
   function bindEvents(box, cfg, sharedSrc) {
@@ -513,6 +516,7 @@ window.MX.WinDtCfgUI = (function () {
           const pane = document.getElementById(`wdt-pane-${k}`);
           if (pane) pane.style.display = k === activeStep ? 'flex' : 'none';
         });
+        if (window.MX.AccessoryPanel) window.MX.AccessoryPanel.mount();
       });
     }
 
@@ -578,38 +582,47 @@ window.MX.WinDtCfgUI = (function () {
 
     const customDrop = {
       on: Boolean(cfg.auto_drop_items),
+      timedCt: Boolean(cfg.auto_drop_timed_disguise),
       ids: (cfg.drop_item_ids || []).join(', '),
       spd: String(cfg.drop_speed_ms || 1000),
     };
     const shEl = document.getElementById('wdt-sharedrop');
     const drWrap = document.getElementById('wdt-drop-wrap');
     const drOn = document.getElementById('wdt-autodrop');
+    const drTimed = document.getElementById('wdt-drop-timed-ct');
     const drIds = document.getElementById('wdt-dropids');
     const drSpd = document.getElementById('wdt-dropspd');
+    const drPreset = drWrap ? drWrap.querySelector('.btn-preset-trash') : null;
     const drBadge = document.getElementById('wdt-sharedrop-badge');
     if (shEl && drWrap && drOn && drIds && drSpd) {
       const saveDraft = () => {
         if (!shEl.checked) {
           customDrop.on = drOn.checked;
+          if (drTimed) customDrop.timedCt = drTimed.checked;
           customDrop.ids = drIds.value;
           customDrop.spd = drSpd.value;
         }
       };
       drOn.onchange = saveDraft;
+      if (drTimed) drTimed.onchange = saveDraft;
       drIds.oninput = saveDraft;
       drSpd.oninput = saveDraft;
       shEl.onchange = () => {
         const sharedOn = shEl.checked;
         drWrap.style.opacity = sharedOn ? '0.65' : '1';
         drOn.disabled = sharedOn;
+        if (drTimed) drTimed.disabled = sharedOn;
         drIds.disabled = sharedOn;
         drSpd.disabled = sharedOn;
+        if (drPreset) drPreset.disabled = sharedOn;
         if (sharedOn) {
           drOn.checked = Boolean(sharedSrc.auto_drop_items);
+          if (drTimed) drTimed.checked = Boolean(sharedSrc.auto_drop_timed_disguise);
           drIds.value = (sharedSrc.drop_item_ids || []).join(', ');
           drSpd.value = String(sharedSrc.drop_speed_ms || 1000);
         } else {
           drOn.checked = customDrop.on;
+          if (drTimed) drTimed.checked = customDrop.timedCt;
           drIds.value = customDrop.ids;
           drSpd.value = customDrop.spd;
         }
@@ -656,6 +669,7 @@ window.MX.WinDtCfgUI = (function () {
         auto_equip_gear: chk('wdt-equip'), auto_sell_trash: chk('wdt-sell'), auto_store_house: chk('wdt-store'),
         share_drop_with_tab1: shareDropOn,
         auto_drop_items: shareDropOn ? customDrop.on : chk('wdt-autodrop'),
+        auto_drop_timed_disguise: shareDropOn ? customDrop.timedCt : chk('wdt-drop-timed-ct'),
         drop_item_ids: parseIntList(shareDropOn ? customDrop.ids : val('wdt-dropids')),
         drop_speed_ms: effCustomSpd,
         auto_shop_gear_enabled: chk('wdt-shopgear'), auto_shop_gear_milestones: parsePowList(val('wdt-sgmiles')),

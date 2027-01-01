@@ -673,7 +673,8 @@ window.MX.WinDtStationUI = (function () {
         : '';
 
       let stBadge = `<span class="badge b-idle">Chờ</span>`;
-      if (isS4Done(tid, tidx) && stNum === 4) stBadge = `<span class="badge b-done">✓ XONG TR.ÚY</span>`;
+      if (rt.running && rt.s5_borrowed) stBadge = `<span class="badge b-sky">⚡ UP KÉ TR.5</span>`;
+      else if (isS4Done(tid, tidx) && stNum === 4) stBadge = `<span class="badge b-done">✓ XONG TR.ÚY</span>`;
       else if (rt.fsm_state === 'OFFLINE') stBadge = `<span class="badge b-idle" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">🔋 HẾT TL</span>`;
       else if (rt.fsm_state === 'MAINT') stBadge = `<span class="badge b-warn">🌙 CHỜ BT</span>`;
       else if (rt.fsm_state === 'ERROR') stBadge = `<span class="badge b-err">LỖI</span>`;
@@ -712,9 +713,12 @@ window.MX.WinDtStationUI = (function () {
           </td>
           <td>
             <div class="act-row">
-              ${rt.running
+              ${rt.running && !rt.s5_borrowed
                 ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Dừng">⏹</button>
                    <button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="Soi / Ẩn 0ms">👁</button>`
+                : rt.running && rt.s5_borrowed
+                  ? `<button class="btn btn-xs btn-primary" data-act="hl" data-id="${esc(a.id)}" title="Thu hồi từ Trạm 5 về chạy Trạm ${stNum} ngay (0ms)">⚡ Về Tr.${stNum}</button>
+                     <button class="btn btn-xs btn-sky" data-act="peek" data-id="${esc(a.id)}" title="Soi / Ẩn 0ms">👁</button>`
                 : rt.sleeping
                   ? `<button class="btn btn-xs btn-danger-ghost" data-act="stop" data-id="${esc(a.id)}" title="Hủy hẹn giờ ngủ ĐHVT">⏹</button>
                      <button class="btn btn-xs btn-secondary" data-act="hl" data-id="${esc(a.id)}" title="Cập nhật hẹn giờ Ẩn">👻</button>`

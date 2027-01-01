@@ -200,6 +200,7 @@ impl Manager {
             return;
         };
         let prof = self.store.get_profile_by_id(&acc.profile_id).unwrap_or_default();
+        if t.map_id >= 0 { self.record_account_accessories(account_id, t.accessories); }
         let norm_loot = loot::normalize_items(&t.loot);
         let skh_count = norm_loot.iter().filter(|i| i.is_skh && !i.set_name.is_empty()).count() as i32;
         let star_count = norm_loot.iter().filter(|i| !i.is_skh && i.stars > 0).count() as i32;
@@ -724,6 +725,7 @@ impl Manager {
 
     pub fn handle_disconnect(self: &Arc<Self>, account_id: &str) {
         self.clear_captcha_feedback(account_id);
+        self.clear_account_accessories(account_id);
         if super::clan_join::is_cj_session_id(account_id) { self.handle_cj_exit(account_id, ""); return; }
         if super::windt::is_windt_session_id(account_id) { self.handle_windt_disconnect(account_id); return; }
         if super::skill_tool::is_skill_session_id(account_id) { self.handle_skill_disconnect(account_id); return; }

@@ -1,36 +1,15 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use super::null_default;
+use super::{
+    default_maint_exit_min, default_maint_relogin_min, default_neg_one, default_true, null_default,
+    null_default_maint_exit, null_default_maint_relogin, null_default_true,
+    AccessoryGlobalConfig, ProfileAccessoryFields,
+};
 
 fn is_zero_i32(v: &i32) -> bool { *v == 0 }
 fn is_zero_i64(v: &i64) -> bool { *v == 0 }
 fn is_zero_usize(v: &usize) -> bool { *v == 0 }
 fn is_false(v: &bool) -> bool { !*v }
-fn default_true() -> bool { true }
-fn default_neg_one() -> i32 { -1 }
-fn default_maint_exit_min() -> i32 { 5 }
-fn default_maint_relogin_min() -> i32 { 30 }
-
-fn null_default_true<'de, D>(deserializer: D) -> Result<bool, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(<Option<bool> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(true))
-}
-
-fn null_default_maint_exit<'de, D>(deserializer: D) -> Result<i32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(<Option<i32> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(5))
-}
-
-fn null_default_maint_relogin<'de, D>(deserializer: D) -> Result<i32, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Ok(<Option<i32> as serde::Deserialize>::deserialize(deserializer)?.unwrap_or(30))
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ServerConfig {
@@ -352,6 +331,8 @@ pub struct FarmProfile {
     pub sell_item_ids: Vec<i32>,
     #[serde(default, deserialize_with = "null_default")]
     pub drop_item_ids: Vec<i32>,
+    #[serde(flatten, default)]
+    pub accessories: ProfileAccessoryFields,
 
     #[serde(default, deserialize_with = "null_default")]
     pub game_speed: f64,
@@ -642,6 +623,8 @@ pub struct AccountRuntime {
     pub recent_events: Vec<String>,
     #[serde(default)]
     pub train_stats: super::TrainStats,
+    #[serde(flatten, default)]
+    pub s5_borrow: super::Stage5BorrowRuntime,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -742,6 +725,8 @@ pub struct AppSettings {
     pub captcha_url: String,
     #[serde(default, deserialize_with = "null_default")]
     pub captcha_api_key: String,
+    #[serde(flatten, default)]
+    pub accessories: AccessoryGlobalConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

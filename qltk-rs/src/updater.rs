@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::winhttp::http_request;
 
-pub const APP_VERSION: &str = "3.2.4";
+pub const APP_VERSION: &str = "3.2.5";
 pub const PORTAL_ORIGIN: &str = "https://antibug.online";
 pub const PORTAL_BOOTSTRAP_URL: &str = "https://antibug.online/api/bootstrap";
 pub const GITHUB_RELEASES_API_URL: &str =
@@ -346,15 +346,15 @@ mod tests {
     #[test]
     fn semver_and_v3_track_never_downgrade() {
         assert!(is_newer_version("3.2.2-beta", "v3.2.3"));
-        assert!(is_newer_version("3.2.3", "v3.2.4"));
-        assert!(!is_newer_version("3.2.3", "v3.2.3"));
-        assert!(!is_newer_version("3.2.3", "v2.6.2"));
+        assert!(is_newer_version("3.2.4", "v3.2.5"));
+        assert!(!is_newer_version("3.2.5", "v3.2.5"));
+        assert!(!is_newer_version("3.2.5", "v2.6.2"));
 
-        let portal = br#"{"tools":[{"id":"auto-up-sm","latestVersion":"v2.6.2","betaRelease":{"tag":"v3.2.4","note":"Moi nhat","sizeMB":36.1,"downloadPath":"/dl/auto-up-sm/v3.2.4","locked":false},"releases":[{"tag":"v3.2.4","asset":{"downloadUrl":"https://github.com/Vhju0404/modx-autoupsm/releases/download/v3.2.4/ModX_HTeam_AutoUpSM_v324_FullRust_Public.zip","sizeMB":36.2}}]}]}"#;
+        let portal = br#"{"tools":[{"id":"auto-up-sm","latestVersion":"v2.6.2","betaRelease":{"tag":"v3.2.5","note":"Moi nhat","sizeMB":36.6,"downloadPath":"/dl/auto-up-sm/v3.2.5","locked":false},"releases":[{"tag":"v3.2.5","asset":{"downloadUrl":"https://github.com/Vhju0404/modx-autoupsm/releases/download/v3.2.5/ModX_HTeam_AutoUpSM_v325_FullRust_Public.zip","sizeMB":36.7}}]}]}"#;
         let info = parse_portal_bootstrap_update(portal).expect("portal v3");
-        assert_eq!(info.latest_tag, "v3.2.4");
-        assert!(info.download_url.contains("v3.2.4"));
-        assert_eq!(info.size_mb, "36.2 MB");
+        assert_eq!(info.latest_tag, "v3.2.5");
+        assert!(info.download_url.contains("v3.2.5"));
+        assert_eq!(info.size_mb, "36.7 MB");
     }
 
     #[test]

@@ -80,11 +80,7 @@ pub struct UpSmBridge {
     create_busy_streak: u32,
     choose_sent: bool,
 
-    captcha_sent_seq: u64,
-    captcha_sent_at: Option<Instant>,
-    captcha_retries: u8,
-    pending_captcha_chars: VecDeque<char>,
-    last_captcha_char_at: Instant,
+    captcha_typer: nro_swarm::bot::captcha_typer::CaptchaTyper,
     ever_connected_relay: bool,
     last_relay_hits: u32,
     disconnect_streak: u8,
@@ -164,8 +160,7 @@ impl UpSmBridge {
             login_sent: false, login_sent_at: None, handshake_ready_at: None, next_connect_at: None,
             pending_reg_ack_user: None, last_reg_ack_emit: Instant::now(), kyc_sent_at: None,
             create_sent_at: None, next_create_at: None, create_attempts: 0, create_busy_streak: 0,
-            choose_sent: false, captcha_sent_seq: 0, captcha_sent_at: None, captcha_retries: 0,
-            pending_captcha_chars: VecDeque::new(), last_captcha_char_at: Instant::now(),
+            choose_sent: false, captcha_typer: Default::default(),
             ever_connected_relay: false, last_relay_hits: 0, disconnect_streak: 0,
             next_sec_reconnect_at: None,
         }
@@ -196,9 +191,7 @@ impl UpSmBridge {
         self.kyc_sent_at = None;
         self.create_sent_at = None;
         self.choose_sent = false;
-        self.captcha_sent_seq = 0;
-        self.captcha_sent_at = None;
-        self.pending_captcha_chars.clear();
+        self.captcha_typer.reset();
     }
 
     /// Close both sockets AND reset `SessionState` immediately (`Session_ME::close` clears
@@ -322,28 +315,15 @@ impl UpSmBridge {
                     set_mask_credentials(en);
                 }
                 if let Some(ans) = outcome.captcha_answer {
-                    if self.st.captcha_seq > 0 && !ans.is_empty() {
-                        self.st.captcha_answer_started_seq = self.st.captcha_seq;
-                    }
-                    for ch in ans.chars() {
-                        self.pending_captcha_chars.push_back(ch);
-                    }
+                    self.captcha_typer.on_answer_received(&mut self.st, &ans, now_ms);
                 }
             }
         }
 
-        // 4. Emit paced captcha answer chars (150ms apart, never blocks main UI thread)
-        if !self.pending_captcha_chars.is_empty()
-            && self.last_captcha_char_at.elapsed() >= Duration::from_millis(150)
-        {
-            if let Some(ch) = self.pending_captcha_chars.pop_front() {
-                self.last_captcha_char_at = Instant::now();
-                let pkt = tx::mob_captcha_char(ch);
-                send_raw_packet(true, pkt.cmd, pkt.data);
-                if self.pending_captcha_chars.is_empty() && self.st.captcha_seq > 0 {
-                    self.st.captcha_answer_sent_seq = self.st.captcha_seq;
-                }
-            }
+        // 4. Emit paced captcha answer chars (2600ms spawn settle + 200ms/char Mod PC cadence, non-blocking)
+        if let Some(ch) = self.captcha_typer.poll_next_char(&mut self.st, now_ms) {
+            let pkt = tx::mob_captcha_char(ch);
+            send_raw_packet(true, pkt.cmd, pkt.data);
         }
 
         // 5. Re-emit pending guest `user_registered` ACK every 3s until QLTK acknowledges
@@ -427,23 +407,9 @@ impl UpSmBridge {
                 }
             }
 
-            // Captcha auto-solve forwarding
+            // Captcha auto-solve forwarding (SSOT anti-double-API)
             if let Some(cap) = self.st.captcha.as_ref() {
-                let is_new = cap.seq != self.captcha_sent_seq;
-                let need_retry = !is_new
-                    && self.captcha_retries < 4
-                    && self
-                        .captcha_sent_at
-                        .map(|t| t.elapsed() >= Duration::from_secs(7))
-                        .unwrap_or(false);
-                if is_new || need_retry {
-                    if is_new {
-                        self.captcha_sent_seq = cap.seq;
-                        self.captcha_retries = 0;
-                    } else {
-                        self.captcha_retries += 1;
-                    }
-                    self.captcha_sent_at = Some(Instant::now());
+                if self.captcha_typer.should_request_solve(cap, now_ms) {
                     let png = cap.png_bytes.clone();
                     let hint = cap.challenge.clone();
                     if let Some(ref mut h) = self.hub {
@@ -451,9 +417,7 @@ impl UpSmBridge {
                     }
                 }
             } else {
-                self.captcha_sent_seq = 0;
-                self.captcha_sent_at = None;
-                self.captcha_retries = 0;
+                self.captcha_typer.on_captcha_cleared();
             }
 
             if self.last_bot_tick_at.elapsed() >= Duration::from_millis(20) {

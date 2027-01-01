@@ -16,9 +16,10 @@ use tokio::sync::broadcast;
 use crate::loot::{self, LootReport, SetMeta};
 use crate::manager::Manager;
 use crate::model::{
-    now_unix_ms, AccountRow, AppSettings, ClanJoinSnapshot, ClanPipelineConfig, ClanPipelineSummary,
-    ClanTargetRow, DashboardSummary, FarmProfile, GoldMuleRow, LogEntry, LootHistoryEntry,
-    ProxyItem, ServerConfig, SkillToolSnapshot, WinDtSnapshot,
+    now_unix_ms, AccessoryPanelSnapshot, AccountRow, AppSettings, ClanJoinSnapshot,
+    ClanPipelineConfig, ClanPipelineSummary, ClanTargetRow, DashboardSummary, FarmProfile,
+    GoldMuleRow, LogEntry, LootHistoryEntry, ProxyItem, ServerConfig, SkillToolSnapshot,
+    WinDtSnapshot,
 };
 use crate::store::layout::{self, LayoutMeta};
 use crate::store::presets::{self, MapPreset};
@@ -36,6 +37,7 @@ pub struct BootstrapPayload {
     pub clan_config: ClanPipelineConfig,
     pub clan_join: ClanJoinSnapshot,
     pub windt: WinDtSnapshot,
+    pub accessories: AccessoryPanelSnapshot,
     pub skill_tool: SkillToolSnapshot,
     pub gold_mules: Vec<GoldMuleRow>,
     pub profiles: Vec<FarmProfile>,
@@ -59,6 +61,7 @@ pub struct LiveSnapshot {
     pub clan_config: ClanPipelineConfig,
     pub clan_join: ClanJoinSnapshot,
     pub windt: WinDtSnapshot,
+    pub accessories: AccessoryPanelSnapshot,
     pub skill_tool: SkillToolSnapshot,
     pub gold_mules: Vec<GoldMuleRow>,
     pub loot_report: LootReport,
@@ -192,6 +195,7 @@ impl App {
             clan_config,
             clan_join: self.mgr.get_clan_join_snapshot(),
             windt: self.mgr.get_windt_snapshot(),
+            accessories: self.mgr.get_accessory_panel_snapshot(),
             skill_tool: self.mgr.get_skill_tool_snapshot(),
             gold_mules: self.mgr.get_gold_mule_rows(),
             profiles: self.store.get_profiles(),
@@ -223,6 +227,7 @@ impl App {
             clan_config,
             clan_join: self.mgr.get_clan_join_snapshot(),
             windt: self.mgr.get_windt_snapshot(),
+            accessories: self.mgr.get_accessory_panel_snapshot(),
             skill_tool: self.mgr.get_skill_tool_snapshot(),
             gold_mules: self.mgr.get_gold_mule_rows(),
             loot_report: report,

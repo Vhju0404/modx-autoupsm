@@ -198,12 +198,14 @@ function applyLiveSnapshot(snap, forceAccept) {
   if (snap.clan_config) window.MX.state.clan_config = snap.clan_config;
   if (snap.clan_join) window.MX.state.clan_join = snap.clan_join;
   if (snap.windt) window.MX.state.windt = snap.windt;
+  if (snap.accessories) window.MX.state.accessories = snap.accessories;
   if (snap.skill_tool) window.MX.state.skill_tool = snap.skill_tool;
   if (Array.isArray(snap.gold_mules)) window.MX.state.gold_mules = snap.gold_mules;
   window.MX.state.loot_report = snap.loot_report || {};
   window.MX.state.loot_history = snap.loot_history || [];
   window.MX.state.logs = snap.logs || [];
   renderGlobalChrome();
+  if (window.MX.AccessoryPanel) window.MX.AccessoryPanel.syncLive();
   const privChanged = prevPriv !== window.MX.privacy.isOn();
   const liveTabs = ['accounts', 'st2', 'st3', 'st4', 'st5', 'loot', 'clan', 'skill'];
   if (privChanged || liveTabs.includes(window.MX.state.activeTab)) {
@@ -308,6 +310,9 @@ function renderAdaptiveTopbar() {
     const s5Mode = cfg5.stage5_mode === 'solo_split' ? '👤 Tách 1 Acc/Khu' : '🏰 Up Theo Bang';
     const s5Sq = (wdt.stage5_squads || []).filter((q) => !q.unknown_clan).length;
     const s5Run = ws.station5_running || 0;
+    const s5BorCnt = ws.station5_borrowed_count || 0;
+    const s5BorRun = ws.station5_borrowed_running || 0;
+    const s5Yield = ws.station5_yielded_count || 0;
     const totalWdtRun = ws.running || 0;
     const maxWdt = ws.max_tabs || 10;
     const runChipTxt = totalWdtRun > s5Run
@@ -317,7 +322,8 @@ function renderAdaptiveTopbar() {
     title = 'Trạm 5 · Up Tự Do';
     chips = [
       chip(s5Mode, 'c-sky'),
-      chip(`Trạm 5 <b>${ws.station5_count || 0}</b>`),
+      chip(s5BorCnt > 0 ? `Trạm 5 <b>${ws.station5_count || 0}</b> (+${s5BorCnt} mượn · ${s5BorRun} ké)` : `Trạm 5 <b>${ws.station5_count || 0}</b>`),
+      ...(s5Yield > 0 ? [chip(`Nhường <b>${s5Yield}</b>`, 'c-warn')] : []),
       ...(s5Sq > 0 ? [chip(`Bang <b>${s5Sq}</b>`, 'c-ok')] : []),
       chip(runChipTxt, runChipCls),
       chip(`Proxy <b>${s.live_proxies || 0}/${s.total_proxies || 0}</b>`),
@@ -405,7 +411,7 @@ function renderGlobalChrome() {
   setBadge('badge-st2', ws.station2_count || 0);
   setBadge('badge-st3', ws.station3_count || 0);
   setBadge('badge-st4', ws.station4_count || 0);
-  setBadge('badge-st5', ws.station5_count || 0);
+  setBadge('badge-st5', (ws.station5_count || 0) + (ws.station5_borrowed_count || 0));
   const cj = window.MX.state.clan_join || {};
   setBadge('badge-clan', Array.isArray(cj.leaders) ? cj.leaders.length : 0);
   const skl = window.MX.state.skill_tool || {};

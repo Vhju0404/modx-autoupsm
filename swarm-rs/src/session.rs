@@ -187,9 +187,7 @@ async fn run_session_inner(
         let mut last_viewer_at = Instant::now();
         let mut viewer_last_map_seq: u64 = u64::MAX;
         let mut last_log_at = Instant::now();
-        let mut captcha_sent_seq: u64 = 0;
-        let mut captcha_sent_at: Option<Instant> = None;
-        let mut captcha_retries: u8 = 0;
+        let mut captcha_typer = crate::bot::captcha_typer::CaptchaTyper::default();
         let mut last_map_id: u16 = u16::MAX;
         let mut world_entered_at: Option<Instant> = None;
         let mut relay_cache = SessionRelayCache::default();
@@ -212,7 +210,7 @@ async fn run_session_inner(
 
             if let Some(b) = bridge.as_mut() {
                 while let Ok(cmd) = b.in_rx.try_recv() {
-                    if apply_server_cmd(cmd, &mut fsm, &mut st, &world, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest, &mut viewer).await {
+                    if apply_server_cmd(cmd, &mut fsm, &mut st, &world, &mut conn, now_ms(), &mut pending_reg_ack_user, &mut live_is_guest, &mut viewer, &mut captcha_typer).await {
                         conn.shutdown().await;
                         return SessionOutcome::StoppedByControl;
                     }
@@ -598,27 +596,18 @@ async fn run_session_inner(
                         }
                         continue;
                     }
+                    let cap_now = now_ms();
+                    if let Some(ch) = captcha_typer.poll_next_char(&mut st, cap_now) {
+                        let _ = conn.send(&tx::mob_captcha_char(ch)).await;
+                    }
                     if let Some(cap) = st.captcha.as_ref() {
-                        let is_new = cap.seq != captcha_sent_seq;
-                        let need_retry = !is_new
-                            && captcha_retries < 4
-                            && captcha_sent_at.map(|t| t.elapsed() >= Duration::from_secs(7)).unwrap_or(false);
-                        if is_new || need_retry {
-                            if is_new {
-                                captcha_sent_seq = cap.seq;
-                                captcha_retries = 0;
-                            } else {
-                                captcha_retries += 1;
-                            }
-                            captcha_sent_at = Some(Instant::now());
+                        if captcha_typer.should_request_solve(cap, cap_now) {
                             if let Some(b) = bridge.as_mut() {
                                 b.send_captcha(&cap.png_bytes, &cap.challenge);
                             }
                         }
                     } else {
-                        captcha_sent_seq = 0;
-                        captcha_sent_at = None;
-                        captcha_retries = 0;
+                        captcha_typer.on_captcha_cleared();
                     }
                     if last_tick_at.elapsed() >= Duration::from_millis(16) {
                         last_tick_at = Instant::now();

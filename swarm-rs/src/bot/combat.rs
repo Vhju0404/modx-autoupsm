@@ -157,6 +157,7 @@ impl CombatEngine {
         fixed_zone: i8,
         group_farm_enabled: bool,
         group_zone_pinned: bool,
+        avoid_zones: &[i8],
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) -> Option<String> {
@@ -174,9 +175,9 @@ impl CombatEngine {
         if st.task.task_id < 2 && self.pending_zone.is_none() {
             return None;
         }
-        // Group mode lets Go QLTK coordinate boss evacuation; solo fixed mode still dodges lethal Broly/death-blacklisted zones!
+        // Group mode lets QLTK coordinate boss evacuation; solo fixed mode still dodges lethal Broly/death-blacklisted zones!
         let pinned = group_farm_enabled && zone_mode == "fixed" && fixed_zone >= 0 && group_zone_pinned;
-        let blacklisted = !pinned && surv.is_zone_blacklisted(st.map_id, st.zone_id, now_ms);
+        let blacklisted = !pinned && (surv.is_zone_blacklisted(st.map_id, st.zone_id, now_ms) || avoid_zones.contains(&st.zone_id));
         let no_exp = self.last_exp_sec(now_ms);
         let cur_others = st.count_other_players() as i32;
         let quest_stall_switch = if self.in_quest_combat {
@@ -248,7 +249,7 @@ impl CombatEngine {
                 self.pending_zone = None;
                 if forced_switch {
                     let next_z = pick_fallback_unblacklisted_zone(st.zone_id, |z| {
-                        surv.is_zone_blacklisted(st.map_id, z, now_ms)
+                        surv.is_zone_blacklisted(st.map_id, z, now_ms) || avoid_zones.contains(&z)
                     });
                     self.last_zone_switch_ms = now_ms;
                     self.last_exp_ms = now_ms;
@@ -270,7 +271,7 @@ impl CombatEngine {
             .zones
             .iter()
             .map(|z| {
-                let bl = surv.is_zone_blacklisted(st.map_id, z.zone_id, now_ms);
+                let bl = surv.is_zone_blacklisted(st.map_id, z.zone_id, now_ms) || avoid_zones.contains(&z.zone_id);
                 (z.zone_id, z.num_players, z.max_players, bl)
             })
             .collect();

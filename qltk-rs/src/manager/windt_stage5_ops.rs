@@ -24,6 +24,8 @@ pub struct StartWinDtReport {
     pub maint_queued: usize,
     pub already_running: usize,
     pub skipped_done: usize,
+    #[serde(default)]
+    pub skipped_native_busy: usize,
     pub capped_by_max_tabs: usize,
     pub missing_server: usize,
     pub failed: usize,
@@ -230,11 +232,13 @@ impl Manager {
 }
 
 impl Manager {
-    /// Wild boss evacuation handler for Stage 5 accounts (`zone_id == -1` auto clans or `solo_split`).
+    /// Wild boss / death-streak / full-zone evacuation handler for Stage 5 accounts (native + borrowed).
     pub fn handle_windt_stage5_boss_zone(&self, account_id: &str, msg: &str) {
         let Some(acc) = self.store.get_windt_account_by_id(account_id) else { return };
         let wcfg = self.store.get_windt_config();
-        if wcfg.effective_stage_for_account(Some(&acc)) != "free_farm" { return; }
+        if wcfg.effective_stage_for_account(Some(&acc)) != "free_farm" && !self.is_windt_s5_borrowed(account_id) {
+            return;
+        }
         let parts: Vec<&str> = msg.split(':').collect();
         if parts.len() < 2 { return; }
         let Ok(map_id) = parts[0].trim().parse::<i32>() else { return };
@@ -402,6 +406,7 @@ impl Manager {
         let all_accs = self.store.get_windt_accounts();
         let req_set: HashSet<&str> = ids.iter().map(|s| s.as_str()).collect();
         let mut stop_ids: Vec<String> = Vec::new();
+        let mut stop_borrowed_ids: Vec<String> = Vec::new();
         let mut cleared_scan_queue = 0usize;
         let mut stopped_auto = false;
 
@@ -418,6 +423,7 @@ impl Manager {
                     cleared_scan_queue = live.s5.scan_queue.len() + live.s5.scan_only.len();
                     live.s5.scan_queue.clear();
                     live.s5.scan_only.clear();
+                    live.s5.borrowed_return.clear();
                 } else {
                     let before_q = live.s5.scan_queue.len();
                     live.s5.scan_queue.retain(|x| !req_set.contains(x.as_str()));
@@ -430,10 +436,22 @@ impl Manager {
                 }
             }
             for a in &all_accs {
+                let native_st = windt_station_of(&wcfg, a, live.runtimes.get(&a.id));
+                let is_borrowed = native_st != 5 && live.s5.borrowed_active.contains(&a.id);
+                if station == 5 && native_st != 5 {
+                    // On Station 5 Stop: ONLY stop non-S5 accounts if they are actively borrowed in Stage 5
+                    // (NEVER stop a native Station 2/3/4 account running its own milestone!).
+                    let wanted = req_set.is_empty() || req_set.contains(a.id.as_str());
+                    if wanted && is_borrowed {
+                        live.launching.remove(&a.id);
+                        stop_borrowed_ids.push(a.id.clone());
+                    }
+                    continue;
+                }
                 let in_scope = if !req_set.is_empty() {
                     req_set.contains(a.id.as_str())
                 } else if station > 0 {
-                    windt_station_of(&wcfg, a, live.runtimes.get(&a.id)) == station
+                    native_st == station
                 } else {
                     true
                 };
@@ -452,9 +470,12 @@ impl Manager {
             }
         }
 
-        let stopped = stop_ids.len();
+        let stopped = stop_ids.len() + stop_borrowed_ids.len();
         if !stop_ids.is_empty() {
             self.stop_windt_accounts(&stop_ids).await;
+        }
+        if !stop_borrowed_ids.is_empty() {
+            self.stop_windt_s5_borrowed_clean(&stop_borrowed_ids).await;
         }
         if stopped > 0 || cleared_scan_queue > 0 || stopped_auto {
             let st_lbl = if station > 0 { format!("Trạm {}", station) } else { "WinDT".into() };
@@ -524,6 +545,7 @@ impl Manager {
         if let Some(v) = req.stage5_auto_accept_from_s4 { cfg.stage5_auto_accept_from_s4 = v; }
         if let Some(v) = req.stage5_auto_start_fed { cfg.stage5_auto_start_fed = v; }
         if let Some(v) = req.stage5_stop_on_zero_stamina { cfg.stage5_stop_on_zero_stamina = v; }
+        if let Some(v) = req.stage5_borrow_all_idle { cfg.drop_extra.stage5_borrow_all_idle = v; }
         let saved = self.store.save_windt_config(cfg)?;
         let _ = self.store.reconcile_windt_done_flags(&saved);
         {

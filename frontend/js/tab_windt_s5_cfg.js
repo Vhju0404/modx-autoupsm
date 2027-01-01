@@ -135,10 +135,11 @@ window.MX.WinDtS5CfgUI = (function () {
           <div id="wdt-s5-drop-wrap" class="form-grid" style="${s5DropCommon ? 'opacity:0.5;pointer-events:none;' : ''}">
             <div class="field" style="grid-column:span 2;">
               <label class="check-row" style="margin:0;"><input type="checkbox" id="wdt-s5-autodrop" ${cfg.stage5_auto_drop_items ? 'checked' : ''} /> <b>Bật Auto vứt đồ rác theo ID ngay tại bãi (Trạm 5)</b></label>
+              <label class="check-row" style="margin:6px 0 0;"><input type="checkbox" id="wdt-s5-drop-timed-ct" ${cfg.stage5_auto_drop_timed_disguise ? 'checked' : ''} /> 🎭 <b>Tự vứt Cải trang có HSD (chỉ giữ Cải trang Vĩnh Viễn &amp; Cải trang đang tích mặc)</b></label>
             </div>
             <div class="field">
-              <label>Danh sách ID đồ rác cần vứt (ngăn cách dấu phẩy)</label>
-              <input type="text" id="wdt-s5-dropids" value="${esc(s5DropIds.join(', '))}" placeholder="Vd: 18, 19, 20, 225, 226, 441" />
+              <label>Danh sách ID đồ rác cần vứt ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderPresetDropBtn('wdt-s5-dropids') : ''}</label>
+              <input type="text" id="wdt-s5-dropids" value="${esc(s5DropIds.join(', '))}" placeholder="Vd: 18, 19, 20, 225, 226, 1755" />
             </div>
             <div class="field">
               <label>⏱ Tốc độ vứt đồ (ms · 300–60000)</label>
@@ -146,6 +147,7 @@ window.MX.WinDtS5CfgUI = (function () {
             </div>
           </div>
         </div>
+        ${window.MX.AccessoryPanel ? window.MX.AccessoryPanel.renderHostHtml('s5') : ''}
       </div>
     `;
   }
@@ -205,6 +207,7 @@ window.MX.WinDtS5CfgUI = (function () {
       stage5_min_gem_keep: Math.max(0, iVal('wdt-s5-mingem', 0)),
       stage5_drop_use_common: chk('wdt-s5-drop-common'),
       stage5_auto_drop_items: chk('wdt-s5-autodrop'),
+      stage5_auto_drop_timed_disguise: chk('wdt-s5-drop-timed-ct'),
       stage5_drop_item_ids: parseIntList(val('wdt-s5-dropids')),
       stage5_drop_speed_ms: Math.max(300, Math.min(60000, iVal('wdt-s5-dropspd', 1000))),
     };

@@ -22,10 +22,14 @@ pub struct GroupDropEngine {
     pub group_map_id: i32,
     pub group_zone_id: i8,
     pub group_zone_pinned: bool,
+    pub avoid_zones: Vec<i8>,
     pub sat_turn: bool,
     pub synced_sat_item_id: i32,
     pub synced_sat_target: i32,
     pub hold_quest: bool,
+    full_zone_hits: u8,
+    last_full_zone_ms: i64,
+    pub pending_full_zone_evac: Option<(i32, i8)>,
 
     last_sat_use_ms: i64,
     sat_backoff_until_ms: i64,
@@ -71,10 +75,31 @@ impl GroupDropEngine {
         hold_quest: bool,
         zone_pinned: bool,
     ) {
+        self.apply_group_farm_sync_ex(enabled, map_id, zone_id, sat_turn, sat_item_id, sat_target, hold_quest, zone_pinned, Vec::new());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_group_farm_sync_ex(
+        &mut self,
+        enabled: bool,
+        map_id: i32,
+        zone_id: i8,
+        sat_turn: bool,
+        sat_item_id: i32,
+        sat_target: i32,
+        hold_quest: bool,
+        zone_pinned: bool,
+        avoid_zones: Vec<i8>,
+    ) {
+        if self.group_zone_id != zone_id || self.group_map_id != map_id {
+            self.full_zone_hits = 0;
+            self.pending_full_zone_evac = None;
+        }
         self.group_enabled = enabled;
         self.group_map_id = map_id;
         self.group_zone_id = zone_id;
         self.group_zone_pinned = enabled && zone_pinned;
+        self.avoid_zones = if enabled { avoid_zones } else { Vec::new() };
         self.sat_turn = sat_turn;
         self.synced_sat_item_id = if sat_item_id > 0 { sat_item_id } else { SAT_TRI_TUE };
         self.synced_sat_target = sat_target.clamp(1, 3);
@@ -253,6 +278,16 @@ impl GroupDropEngine {
                 self.pending_drop_slot = None;
                 self.pending_drop_tpl = 0;
                 self.last_drop_done_ms = now_ms;
+            }
+        }
+        if self.group_enabled && !self.group_zone_pinned && self.group_map_id >= 0 && self.group_zone_id >= 0
+            && (f.contains("khuvucdaday") || f.contains("khuvucday"))
+        {
+            self.full_zone_hits = if now_ms - self.last_full_zone_ms <= 20_000 { self.full_zone_hits.saturating_add(1) } else { 1 };
+            self.last_full_zone_ms = now_ms;
+            if self.full_zone_hits >= 2 {
+                self.full_zone_hits = 0;
+                self.pending_full_zone_evac = Some((self.group_map_id, self.group_zone_id));
             }
         }
         let sat_ctx = f.contains("vetinh")
@@ -455,7 +490,8 @@ impl GroupDropEngine {
         now_ms: i64,
         out: &mut Vec<Packet>,
     ) {
-        if !prof.auto_drop_items || prof.drop_item_ids.is_empty() || st.is_die || st.hp <= 0 || nav_busy {
+        let drop_ids_active = prof.auto_drop_items && !prof.drop_item_ids.is_empty();
+        if (!drop_ids_active && !prof.auto_drop_timed_disguise) || st.is_die || st.hp <= 0 || nav_busy {
             return;
         }
 
@@ -500,7 +536,8 @@ impl GroupDropEngine {
                 item_type,
                 keep_box,
                 active_sat_id,
-            ) {
+            ) || crate::bot::accessory::should_drop_timed_disguise(prof, item_type, it)
+            {
                 self.pending_drop_slot = Some(it.index_ui);
                 self.pending_drop_tpl = it.template_id;
                 self.pending_drop_sent_ms = now_ms;
@@ -611,6 +648,39 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].cmd, -43);
         assert_eq!(out[0].data[0], 2); // type=2 confirm drop
+    }
+
+    #[test]
+    fn auto_drop_timed_disguise_drops_expiring_keeps_permanent_and_selected() {
+        let world = SharedWorld::load(std::path::Path::new("nonexistent"));
+        if let Ok(mut m) = world.meta.write() {
+            for (id, name) in [(1992i16, "Cải trang Xuka"), (2099, "Cải Trang công chúa quỷ")] {
+                m.items.insert(id, crate::world::shared::ItemTemplateMeta {
+                    id, item_type: 5, gender: 3, name: name.into(), str_require: 0,
+                });
+            }
+        }
+        let mut prof = FarmProfile::default();
+        prof.auto_drop_items = false;
+        prof.auto_drop_timed_disguise = true;
+        prof.auto_equip_accessories = true;
+        prof.equip_accessory_ids = vec![2099];
+
+        let mut eng = GroupDropEngine::new();
+        let mut st = SessionState::default();
+        st.hp = 500;
+        st.bag = vec![
+            // Permanent disguise -> MUST KEEP
+            Some(ItemSlot { index_ui: 0, template_id: 1992, quantity: 1, options: vec![] }),
+            // Timed disguise selected in equip_accessory_ids -> MUST KEEP
+            Some(ItemSlot { index_ui: 1, template_id: 2099, quantity: 1, options: vec![crate::state::ItemOption { id: 93, param: 30 }] }),
+            // Timed unselected disguise -> MUST DROP
+            Some(ItemSlot { index_ui: 2, template_id: 1992, quantity: 1, options: vec![crate::state::ItemOption { id: 93, param: 7 }] }),
+        ];
+        let mut out = Vec::new();
+        eng.tick_auto_drop(&mut st, &prof, &world, false, 5000, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].cmd, out[0].data[0], out[0].data[1], out[0].data[2]), (-43, 1, 1, 2));
     }
 
     #[test]

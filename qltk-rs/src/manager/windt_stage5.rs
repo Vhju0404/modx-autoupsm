@@ -23,6 +23,9 @@ pub struct Stage5LiveState {
     pub boss_zones: HashMap<(String, i32, i32), i64>,
     pub scan_only: HashMap<String, i64>,
     pub scan_queue: VecDeque<String>,
+    pub borrowed_active: HashSet<String>,
+    pub borrowed_return: HashSet<String>,
+    pub borrowed_visible: HashMap<String, bool>,
 }
 
 impl Stage5LiveState {
@@ -30,6 +33,9 @@ impl Stage5LiveState {
         self.solo_zones.remove(id);
         self.scan_only.remove(id);
         self.scan_queue.retain(|x| x != id);
+        self.borrowed_active.remove(id);
+        self.borrowed_return.remove(id);
+        self.borrowed_visible.remove(id);
     }
 
     pub fn clear_all(&mut self) {
@@ -37,6 +43,9 @@ impl Stage5LiveState {
         self.clan_auto_zones.clear();
         self.scan_only.clear();
         self.scan_queue.clear();
+        self.borrowed_active.clear();
+        self.borrowed_return.clear();
+        self.borrowed_visible.clear();
     }
 }
 
@@ -60,6 +69,8 @@ pub struct Stage5QuickConfigReq {
     pub stage5_auto_start_fed: Option<bool>,
     #[serde(default)]
     pub stage5_stop_on_zero_stamina: Option<bool>,
+    #[serde(default)]
+    pub stage5_borrow_all_idle: Option<bool>,
 }
 
 /// SSOT station summary tally helper shared by `get_windt_snapshot`.
@@ -69,14 +80,16 @@ pub fn tally_windt_station_summary(
     a: &Account,
     rt: &AccountRuntime,
 ) {
-    match windt_station_of(cfg, a, Some(rt)) {
+    let native = windt_station_of(cfg, a, Some(rt));
+    let borrowed = native != 5 && rt.s5_borrow.s5_borrowed;
+    match native {
         2 => {
             sum.station2_count += 1;
-            if rt.running { sum.station2_running += 1; }
+            if rt.running && !borrowed { sum.station2_running += 1; }
         }
         3 => {
             sum.station3_count += 1;
-            if rt.running { sum.station3_running += 1; }
+            if rt.running && !borrowed { sum.station3_running += 1; }
         }
         5 => {
             sum.station5_count += 1;
@@ -84,7 +97,7 @@ pub fn tally_windt_station_summary(
         }
         _ => {
             sum.station4_count += 1;
-            if rt.running { sum.station4_running += 1; }
+            if rt.running && !borrowed { sum.station4_running += 1; }
             let eff_tid = rt.task_id.max(a.reached_task);
             let eff_tidx = if rt.task_id > 0 { rt.task_index } else { a.reached_task_index };
             if crate::model::is_stage4_trung_uy_done(eff_tid, eff_tidx) {
@@ -92,15 +105,27 @@ pub fn tally_windt_station_summary(
             }
         }
     }
+    if borrowed && rt.running {
+        sum.station5_running += 1;
+        sum.station5_borrowed_running += 1;
+    }
+    if cfg.drop_extra.stage5_borrow_all_idle && native != 5 {
+        sum.station5_borrowed_count += 1;
+        if rt.running && !borrowed {
+            sum.station5_yielded_count += 1;
+        }
+    }
 }
 
-/// Pure Stage 5 Clan Squad builder grouping Station 5 accounts by `(server_id, clan)`.
+/// Pure Stage 5 Clan Squad builder grouping Station 5 accounts (plus borrowed Stations 2–4 when
+/// `stage5_borrow_all_idle` is enabled) by `(server_id, clan)`.
 pub fn build_stage5_squads(cfg: &WinDtConfig, rows: &[AccountRow]) -> Vec<WinDtStage5Squad> {
     let mut map: BTreeMap<String, WinDtStage5Squad> = BTreeMap::new();
     for r in rows {
         let a = &r.account;
         let rt = &r.runtime;
-        if windt_station_of(cfg, a, Some(rt)) != 5 {
+        let native = windt_station_of(cfg, a, Some(rt));
+        if native != 5 && !cfg.drop_extra.stage5_borrow_all_idle && !rt.s5_borrow.s5_borrowed {
             continue;
         }
         let (cid, cname) = resolve_account_clan(a, rt);
@@ -147,8 +172,16 @@ pub fn build_stage5_squads(cfg: &WinDtConfig, rows: &[AccountRow]) -> Vec<WinDtS
         });
         entry.total += 1;
         entry.account_ids.push(a.id.clone());
-        if rt.running { entry.running_count += 1; }
-        if a.done { entry.done_count += 1; }
+        let is_s5_run = rt.running && (native == 5 || rt.s5_borrow.s5_borrowed);
+        if is_s5_run { entry.running_count += 1; }
+        if native == 5 {
+            if a.done { entry.done_count += 1; }
+        } else {
+            entry.borrowed_count += 1;
+            if rt.running && !rt.s5_borrow.s5_borrowed {
+                entry.yielded_count += 1;
+            }
+        }
     }
 
     let mut squads: Vec<WinDtStage5Squad> = map.into_values().collect();
@@ -230,32 +263,24 @@ pub fn allocate_stage5_solo_zones_pure(
     assigned
 }
 
-fn pick_unclaimed_clan_zone(
-    preferred: i32,
-    claimed_by_others: &HashSet<i32>,
-    banned_zones: &HashSet<i32>,
-) -> i32 {
-    let start = if (0..=29).contains(&preferred) { preferred } else { 0 };
-    for step in 0..30 {
-        let z = (start + step) % 30;
-        if !claimed_by_others.contains(&z) && !banned_zones.contains(&z) {
-            return z;
-        }
-    }
-    start
-}
-
 impl Manager {
-    /// Dedicated Stage 5 coordinator (100% disjoint from Stations 2–4).
+    /// Dedicated Stage 5 coordinator (handles native Station 5 AND actively borrowed Stations 2–4).
+    /// Zero clan zone overlap: pre-seeds all established clan auto-zones and emits `avoid_zones` so
+    /// colliding/boss-evacuated clans scout real open zones via TeaMobi `open_ui_zone()` (works up to K120+!).
     pub fn tick_windt_stage5_farm(&self) {
         let wcfg = self.store.get_windt_config();
         let accs = self.store.get_windt_accounts();
         let now_ms = now_unix_ms();
-        let runtimes = self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.clone();
+        let (runtimes, borrowed_set) = {
+            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            (live.runtimes.clone(), live.s5.borrowed_active.clone())
+        };
 
         let mut active_s5: Vec<(&Account, &AccountRuntime)> = Vec::new();
         for a in &accs {
-            if a.done || wcfg.effective_stage_for_account(Some(a)) != "free_farm" { continue; }
+            let is_native_s5 = !a.done && wcfg.effective_stage_for_account(Some(a)) == "free_farm";
+            let is_borrowed_s5 = borrowed_set.contains(&a.id);
+            if !is_native_s5 && !is_borrowed_s5 { continue; }
             let Some(rt) = runtimes.get(&a.id) else { continue };
             if rt.running && rt.connected { active_s5.push((a, rt)); }
         }
@@ -323,11 +348,25 @@ impl Manager {
                     entry.2.push((a, rt));
                 }
                 let mut claimed_by_sv_map: HashMap<(String, i32), HashSet<i32>> = HashMap::new();
-                for (sv_id, cname, _) in buckets.values() {
+                // Pass 1: reserve all explicit custom clan spots AND existing valid cached auto-zones (1st clan keeps, dup evicted!)
+                for (bkey, (sv_id, cname, _)) in &buckets {
                     let spot = resolve_clan_farm_spot(&wcfg.stage5_clan_spots, cname, 0);
                     let em = spot.map(|s| s.map_id).filter(|&m| m >= 0).unwrap_or(wcfg.stage5_map_id);
                     let ez = spot.map(|s| s.zone_id).unwrap_or(wcfg.stage5_zone_id);
-                    if ez >= 0 { claimed_by_sv_map.entry((sv_id.clone(), em)).or_default().insert(ez); }
+                    if ez >= 0 {
+                        claimed_by_sv_map.entry((sv_id.clone(), em)).or_default().insert(ez);
+                    } else {
+                        let auto_key = format!("{}|m{}", bkey, em);
+                        if let Some(&cz) = live.s5.clan_auto_zones.get(&auto_key) {
+                            let is_banned = live.s5.boss_zones.get(&(sv_id.clone(), em, cz)).map(|&u| u > now_ms).unwrap_or(false);
+                            let entry = claimed_by_sv_map.entry((sv_id.clone(), em)).or_default();
+                            if cz >= 0 && !is_banned && entry.insert(cz) {
+                                // Valid unique auto-zone preserved
+                            } else {
+                                live.s5.clan_auto_zones.remove(&auto_key);
+                            }
+                        }
+                    }
                 }
                 for (bkey, (sv_id, cname, members)) in buckets {
                     let spot = resolve_clan_farm_spot(&wcfg.stage5_clan_spots, &cname, 0);
@@ -337,11 +376,15 @@ impl Manager {
                         .filter(|((bsv, bm, _), &until)| bsv == &sv_id && *bm == base_map && until > now_ms)
                         .map(|((_, _, bz), _)| *bz)
                         .collect();
-                    let (shared_zone, zone_pinned) = if cfg_zone >= 0 {
-                        (cfg_zone, true)
+                    let (shared_zone, zone_pinned, avoid_zones) = if cfg_zone >= 0 {
+                        (cfg_zone, true, Vec::new())
                     } else {
                         let auto_key = format!("{}|m{}", bkey, base_map);
-                        let claimed_others = claimed_by_sv_map.get(&(sv_id.clone(), base_map)).cloned().unwrap_or_default();
+                        let own_cached = live.s5.clan_auto_zones.get(&auto_key).copied();
+                        let mut claimed_others = claimed_by_sv_map.get(&(sv_id.clone(), base_map)).cloned().unwrap_or_default();
+                        if let Some(oz) = own_cached {
+                            claimed_others.remove(&oz);
+                        }
                         let mut live_counts: HashMap<i32, usize> = HashMap::new();
                         for (_, rt) in &members {
                             if rt.map_id == base_map && rt.zone_id >= 0 && !banned.contains(&rt.zone_id) && !claimed_others.contains(&rt.zone_id) {
@@ -351,39 +394,40 @@ impl Manager {
                         let picked = live_counts.into_iter()
                             .max_by(|(z1, c1), (z2, c2)| c1.cmp(c2).then_with(|| z2.cmp(z1)))
                             .map(|(z, _)| z)
-                            .or_else(|| live.s5.clan_auto_zones.get(&auto_key).copied()
-                                .filter(|z| *z >= 0 && !banned.contains(z) && !claimed_others.contains(z)));
+                            .or_else(|| own_cached.filter(|z| *z >= 0 && !banned.contains(z) && !claimed_others.contains(z)));
                         if let Some(z) = picked {
                             live.s5.clan_auto_zones.insert(auto_key, z);
                             claimed_by_sv_map.entry((sv_id.clone(), base_map)).or_default().insert(z);
-                            (z, false)
-                        } else if !claimed_others.is_empty() {
-                            let z = pick_unclaimed_clan_zone(0, &claimed_others, &banned);
-                            live.s5.clan_auto_zones.insert(auto_key, z);
-                            claimed_by_sv_map.entry((sv_id.clone(), base_map)).or_default().insert(z);
-                            (z, false)
+                            (z, false, Vec::new())
                         } else {
-                            (-1, false)
+                            // No member in a clean unclaimed zone -> scout a real empty zone via TeaMobi `open_ui_zone`
+                            // while strictly avoiding every zone claimed by other clans or boss/death-banned!
+                            live.s5.clan_auto_zones.remove(&auto_key);
+                            let mut av: Vec<i32> = claimed_others.union(&banned).copied().filter(|&z| (0..=127).contains(&z)).collect();
+                            av.sort_unstable();
+                            av.dedup();
+                            (-1, false, av)
                         }
                     };
                     let sat_holder_id = members.first().map(|(a, _)| a.id.as_str()).unwrap_or("");
                     for (a, _) in &members {
                         let eff_map = if a.map_id > 0 { a.map_id } else { base_map };
-                        let (eff_zone, eff_pin) = if a.zone_mode == "fixed" && a.zone_id >= 0 {
-                            (a.zone_id, true)
+                        let (eff_zone, eff_pin, eff_avoid) = if a.zone_mode == "fixed" && a.zone_id >= 0 {
+                            (a.zone_id, true, Vec::new())
                         } else if eff_map == base_map {
-                            (shared_zone, zone_pinned)
+                            (shared_zone, zone_pinned, avoid_zones.clone())
                         } else {
-                            (-1, false)
+                            (-1, false, Vec::new())
                         };
                         let sat_turn = wcfg.auto_satellite && a.id == sat_holder_id && eff_map == base_map;
-                        let sig = format!("s5_clan:{}:{}:{}:{}", eff_map, eff_zone, eff_pin, sat_turn);
+                        let sig = format!("s5_clan:{}:{}:{}:{}:{:?}", eff_map, eff_zone, eff_pin, sat_turn, eff_avoid);
                         if live.last_group_sig.get(&a.id).map(|s| s != &sig).unwrap_or(true) {
                             live.last_group_sig.insert(a.id.clone(), sig);
                             to_send.push((a.id.clone(), serde_json::json!({
                                 "enabled": true, "map_id": eff_map, "zone_id": eff_zone, "zone_pinned": eff_pin,
                                 "sat_turn": sat_turn, "sat_item_id": wcfg.satellite_item_id,
                                 "sat_target": wcfg.satellite_target_count, "hold_quest": false,
+                                "avoid_zones": eff_avoid,
                             })));
                         }
                     }
@@ -528,6 +572,64 @@ mod stage5_manager_tests {
             assert!(!live.runtimes.get("wdt_s5_a").map(|r| r.running).unwrap_or(false));
         }
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stage5_clan_zone_coordinator_separates_two_clans_colliding_in_k101_via_avoid_zones() {
+        let (mgr, dir) = make_test_mgr("clan_overlap");
+        let mut wcfg = WinDtConfig::default();
+        wcfg.stage5_mode = "clan".into();
+        wcfg.stage5_map_id = 19;
+        wcfg.stage5_zone_id = -1;
+        mgr.store.save_windt_config(wcfg).unwrap();
+        mgr.store
+            .save_windt_accounts(vec![
+                Account {
+                    id: "wdt_c1".into(),
+                    username: "c1".into(),
+                    server_id: "super3".into(),
+                    windt_stage_override: "free_farm".into(),
+                    last_clan_id: 100,
+                    last_clan_name: "Alpha".into(),
+                    ..Default::default()
+                },
+                Account {
+                    id: "wdt_c2".into(),
+                    username: "c2".into(),
+                    server_id: "super3".into(),
+                    windt_stage_override: "free_farm".into(),
+                    last_clan_id: 200,
+                    last_clan_name: "Beta".into(),
+                    ..Default::default()
+                },
+            ])
+            .unwrap();
+
+        {
+            let mut live = mgr.windt_state.lock().unwrap();
+            for (id, cid, cn) in [("wdt_c1", 100, "Alpha"), ("wdt_c2", 200, "Beta")] {
+                let rt = live.runtimes.entry(id.into()).or_default();
+                rt.running = true;
+                rt.connected = true;
+                rt.map_id = 19;
+                rt.zone_id = 101;
+                rt.clan_id = cid;
+                rt.clan_name = cn.into();
+            }
+        }
+        mgr.tick_windt_stage5_farm();
+
+        let live = mgr.windt_state.lock().unwrap();
+        let sig1 = live.last_group_sig.get("wdt_c1").cloned().unwrap_or_default();
+        let sig2 = live.last_group_sig.get("wdt_c2").cloned().unwrap_or_default();
+        assert!(sig1.starts_with("s5_clan:19:101:"), "Clan 1 keeps K101, got {}", sig1);
+        assert!(
+            sig2.starts_with("s5_clan:19:-1:") && sig2.contains("[101]"),
+            "Clan 2 MUST scout a new open zone avoiding [101], got {}",
+            sig2
+        );
+        drop(live);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

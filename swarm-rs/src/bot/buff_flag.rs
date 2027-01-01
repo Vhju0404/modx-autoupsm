@@ -570,4 +570,47 @@ mod tdlt_guard_tests {
         assert_eq!(SurvivalEngine::pick_affordable_shop_tdlt(521, false, &items, 2), 0);
         assert_eq!(SurvivalEngine::pick_affordable_shop_tdlt(1523, true, &items, 10), 1523);
     }
+
+    #[test]
+    fn two_consecutive_field_deaths_emit_zone_evac_and_avoid_zones_forces_switch() {
+        let mut surv = SurvivalEngine::default();
+        let mut st = SessionState::default();
+        st.map_id = 19;
+        st.zone_id = 24;
+        st.gender = 2;
+        st.is_die = true;
+        st.hp = 0;
+
+        // Death #1: no evac yet
+        let (m1, evac1) = surv.track_death_and_penalty(&st, 10_000, false);
+        assert!(m1.is_none() && !evac1);
+        // Revive
+        st.is_die = false;
+        st.hp = 1000;
+        let _ = surv.track_death_and_penalty(&st, 15_000, false);
+        // Death #2 within 120s at same M19 K24 -> MUST blacklist AND signal evacuate_zone=true!
+        st.is_die = true;
+        st.hp = 0;
+        let (m2, evac2) = surv.track_death_and_penalty(&st, 40_000, false);
+        assert!(m2.is_some() && evac2, "2 consecutive deaths at M19 K24 must trigger QLTK boss_zone evac");
+        assert!(surv.is_zone_blacklisted(19, 24, 41_000));
+
+        // Verify `avoid_zones = [101]` forces switch out of K101 to an open zone (e.g. K102)
+        let mut combat = crate::bot::combat::CombatEngine::default();
+        let prof = FarmProfile::default();
+        st.is_die = false;
+        st.hp = 1000;
+        st.task.task_id = 21;
+        st.zone_id = 101;
+        st.zones_updated_ms = 50_000;
+        st.zones = vec![
+            crate::state::ZoneEntry { zone_id: 101, num_players: 8, max_players: 15 },
+            crate::state::ZoneEntry { zone_id: 102, num_players: 0, max_players: 15 },
+        ];
+        let mut out = Vec::new();
+        let zmsg = combat.process_zone_switch(
+            &st, &prof, &mut surv, "empty", -1, true, false, &[101], 52_000, &mut out,
+        );
+        assert!(zmsg.is_some() && !out.is_empty(), "avoid_zones=[101] must force immediate switch out of K101");
+    }
 }

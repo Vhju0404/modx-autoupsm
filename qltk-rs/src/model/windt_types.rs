@@ -24,7 +24,7 @@ pub struct WinDtConfig {
     pub group_by_clan: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub clan_farm_spots: Vec<ClanFarmSpot>,
-    pub group_quest_mode: String, // "quest_first" (ai đủ chỉ số trước đi làm trước) | "farm_first_sync" (chờ cả nhóm)
+    pub group_quest_mode: String,
     pub group_farm_target_power_enabled: bool,
     pub group_farm_target_power: i64,
     pub auto_satellite: bool,
@@ -33,21 +33,15 @@ pub struct WinDtConfig {
     pub zone_strategy: String,
     pub fixed_zone_id: i32,
     pub max_players_zone: i32,
-
-    // Full Potential Strategy moved here from Tab 1 (defaults to HP 10k / KI 1k / SĐ 300 if untouched!)
     pub auto_up_potential: bool,
-    pub potential_mode: String, // "custom" | "default_400_sd" | "sd_first" | "hp_first" | "ki_first"
+    pub potential_mode: String,
     pub target_hp: i32,
     pub target_ki: i32,
     pub target_sd: i32,
-
-    // Full Sequential Skill Learn moved here from Tab 1
     pub auto_learn_skills: bool,
-    pub learn_skill_mode: String, // "excess_tn" | "prioritize_skill"
+    pub learn_skill_mode: String,
     #[serde(default, deserialize_with = "null_default")]
     pub learn_skill_plan: Vec<SkillLearnRule>,
-
-    // Combat, survival, TĐLT, charm, PK flag, shop gear, auto-drop
     pub auto_buy_tdlt: bool,
     pub tdlt_item_id: i32,
     pub tdlt_min_minutes: i32,
@@ -85,38 +79,27 @@ pub struct WinDtConfig {
     pub auto_shop_gear_max_power: i64,
     #[serde(default, deserialize_with = "null_default")]
     pub auto_shop_gear_slot_order: Vec<i32>,
-
-    // Integrated Win DT Stage 3/4 ĐHVT settings (NV #20.1 -> NV #20.2 -> NV #21)
     #[serde(default, deserialize_with = "null_default")]
     pub dhvt_tournament_types: Vec<u8>,
-    pub dhvt_wait_mode: String, // "sleep" | "map52" | "farm"
+    pub dhvt_wait_mode: String,
     pub dhvt_wake_before_min: u8,
     #[serde(default, deserialize_with = "null_default")]
     pub dhvt_support_skills: Vec<i8>,
-
-    // Dedicated Stage 2 (NV #20.0: 6M -> 15M SM) farm map & stats (defaults to sharing Stage 1!)
     pub stage2_use_stage1: bool,
     pub stage2_farm_map_id: i32,
     pub stage2_farm_zone_id: i32,
     pub stage2_target_hp: i32,
     pub stage2_target_ki: i32,
     pub stage2_target_sd: i32,
-
-    // Dedicated Stage 4 (NV #21 Trung Úy Trắng · Doanh Trại -> NV #22)
-    // Pha 1 (NV #21.0 < 25M SM): optional dedicated map/zone/stats (`-1` / `0` = share Stage 2)
     pub stage4_up25_map_id: i32,
     pub stage4_up25_zone_id: i32,
     pub stage4_up25_hp: i32,
     pub stage4_up25_ki: i32,
     pub stage4_up25_sd: i32,
-    // Pha 2 (NV #21.1 >= 25M SM): M27 clan gather & Doanh Trại settings
     pub stage4_zone27: i32,
     pub stage4_min_party: i32,
     pub stage4_wait_party_sec: i32,
     pub stage4_allow_gems: bool,
-
-    // Dedicated Stage 5 ("Up Tự Do" — 0% NV/ĐHVT/DT interference):
-    // mode: "clan" (per-clan Map+Zone cards) | "solo_split" (1 acc / 1 non-colliding zone)
     pub stage5_mode: String,
     pub stage5_map_id: i32,
     pub stage5_zone_id: i32,
@@ -144,6 +127,8 @@ pub struct WinDtConfig {
     pub stage5_stop_on_zero_stamina: bool,
     #[serde(default, deserialize_with = "null_default")]
     pub stage5_clan_spots: Vec<ClanFarmSpot>,
+    #[serde(flatten, default)]
+    pub drop_extra: super::WinDtDropExtraFields,
 }
 
 impl Default for WinDtConfig {
@@ -254,6 +239,7 @@ impl Default for WinDtConfig {
             stage5_drop_item_ids: Vec::new(),
             stage5_stop_on_zero_stamina: false,
             stage5_clan_spots: Vec::new(),
+            drop_extra: Default::default(),
         }
     }
 }
@@ -789,6 +775,8 @@ impl WinDtConfig {
             auto_claim_bo_mong_gems: false,
             ..Default::default()
         };
+        prof.accessories.auto_drop_timed_disguise =
+            super::windt_stage5_cfg::resolve_common_drop_timed_disguise(self, tab1_profiles);
         if is_free_farm {
             super::windt_stage5_cfg::apply_stage5_overrides(self, tab1_profiles, &mut prof);
         }

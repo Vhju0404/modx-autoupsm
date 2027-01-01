@@ -97,6 +97,7 @@ impl Manager {
         let _ = self.hub.send_to(account_id, "exit", None);
         self.shards.stop_account(account_id);
         self.hub.disconnect(account_id);
+        self.clear_account_accessories(account_id);
         if closed_viewer {
             self.auto_arrange_if_enabled(true);
         }
@@ -195,7 +196,9 @@ impl Manager {
     }
 
     pub fn push_profile_update(&self, prof: &FarmProfile) {
-        let Ok(pval) = serde_json::to_value(prof) else { return };
+        let mut eff = prof.clone();
+        self.apply_global_accessories(&mut eff);
+        let Ok(pval) = serde_json::to_value(&eff) else { return };
         let accs = self.store.get_accounts();
         for a in accs {
             if a.profile_id == prof.id {

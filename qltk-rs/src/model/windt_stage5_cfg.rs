@@ -1,7 +1,7 @@
 //! Dedicated Stage 5 ("Trạm 5 · Up Tự Do") config normalizer & FarmProfile override resolver.
 //! Kept in its own module so `windt_types.rs` stays concise and well under 800 lines.
 
-use super::{FarmProfile, WinDtConfig};
+use super::{Account, FarmProfile, WinDtConfig};
 
 /// Normalize all Stage 5 extended settings (`stage5_potential_mode`, `stage5_charm_*`, `stage5_drop_*`).
 pub fn normalize_stage5_extended(cfg: &mut WinDtConfig) {
@@ -67,20 +67,52 @@ pub fn apply_stage5_overrides(
         prof.min_gem_keep = cfg.stage5_min_gem_keep.max(0);
     }
 
-    // 3. Auto-Drop trash items (dedicated for Stage 5, or inherit Common / Tab 1)
+    // 3. Auto-Drop trash items & timed disguise (dedicated for Stage 5, or inherit Common / Tab 1)
     if !cfg.stage5_drop_use_common {
         prof.auto_drop_items = cfg.stage5_auto_drop_items;
         prof.drop_speed_ms = cfg.stage5_drop_speed_ms.clamp(300, 60_000);
         prof.drop_item_ids = cfg.stage5_drop_item_ids.clone();
+        prof.accessories.auto_drop_timed_disguise = cfg.drop_extra.stage5_auto_drop_timed_disguise;
     } else {
         let (en, spd, ids) = cfg.resolve_drop_settings(tab1_profiles);
         prof.auto_drop_items = en;
         prof.drop_speed_ms = spd;
         prof.drop_item_ids = ids;
+        prof.accessories.auto_drop_timed_disguise = resolve_common_drop_timed_disguise(cfg, tab1_profiles);
     }
 
     // 4. Zero-Stamina Auto-Off
     prof.stop_on_zero_stamina = cfg.stage5_stop_on_zero_stamina;
+}
+
+/// SSOT builder for a borrowed Stage 5 `FarmProfile` WITHOUT mutating the account's persisted
+/// `windt_stage_override` (preserves native Station 2/3/4 identity, ĐHVT & DT schedules!).
+pub fn to_stage5_farm_profile(
+    cfg: &WinDtConfig,
+    tab1_profiles: &[FarmProfile],
+    acc: Option<&Account>,
+) -> FarmProfile {
+    if let Some(a) = acc {
+        let mut tmp = a.clone();
+        tmp.windt_stage_override = "free_farm".into();
+        tmp.done = false;
+        tmp.target_task_override = 0;
+        cfg.to_farm_profile_for_account(tab1_profiles, Some(&tmp))
+    } else {
+        let mut c = cfg.clone();
+        c.target_stage = "free_farm".into();
+        c.to_farm_profile_for_account(tab1_profiles, None)
+    }
+}
+
+/// SSOT resolver for `auto_drop_timed_disguise` on Win DT common config (honoring `share_drop_with_tab1`).
+pub fn resolve_common_drop_timed_disguise(cfg: &WinDtConfig, tab1_profiles: &[FarmProfile]) -> bool {
+    if cfg.share_drop_with_tab1 {
+        if let Some(src) = super::pick_shared_drop_source(tab1_profiles) {
+            return src.accessories.auto_drop_timed_disguise;
+        }
+    }
+    cfg.drop_extra.auto_drop_timed_disguise
 }
 
 #[cfg(test)]

@@ -1,5 +1,7 @@
+pub mod accessory;
 pub mod achievement;
 pub mod buff_flag;
+pub mod captcha_typer;
 pub mod challenge;
 pub mod charm;
 pub mod clan;

@@ -82,8 +82,10 @@ fn mount_slot10_auto_equips_type23_and_type24_and_is_protected() {
     st.body = vec![None; 10];
     st.bag = vec![Some(ItemSlot { index_ui: 3, template_id: 396, quantity: 1, options: vec![] })];
     let mut last_ms = 0;
+    let mut acc_eq = crate::bot::accessory::AccessoryEquipState::default();
+    let prof = FarmProfile { auto_equip_gear: true, ..Default::default() };
     let mut out = Vec::new();
-    tick_auto_equip(&st, &w, true, false, false, false, 5_000, &mut last_ms, &mut out);
+    tick_auto_equip(&st, &w, &prof, false, 5_000, &mut last_ms, &mut acc_eq, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].cmd, -43); // type 24 -> useItem(0, 1, 3, -1)
     assert_eq!(out[0].data[0], 0);
@@ -91,7 +93,7 @@ fn mount_slot10_auto_equips_type23_and_type24_and_is_protected() {
     // Type 23 -> getItem(4, idx)
     st.bag = vec![Some(ItemSlot { index_ui: 4, template_id: 349, quantity: 1, options: vec![] })];
     out.clear();
-    tick_auto_equip(&st, &w, true, false, false, false, 8_000, &mut last_ms, &mut out);
+    tick_auto_equip(&st, &w, &prof, false, 8_000, &mut last_ms, &mut acc_eq, &mut out);
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].cmd, -40); // getItem(BAG_BODY=4, 4)
     assert_eq!(out[0].data, vec![4, 4]);
@@ -99,7 +101,7 @@ fn mount_slot10_auto_equips_type23_and_type24_and_is_protected() {
     // Already equipped in slot 9 -> does nothing
     st.body[9] = Some(ItemSlot { index_ui: 9, template_id: 396, quantity: 1, options: vec![] });
     out.clear();
-    tick_auto_equip(&st, &w, true, false, false, false, 11_000, &mut last_ms, &mut out);
+    tick_auto_equip(&st, &w, &prof, false, 11_000, &mut last_ms, &mut acc_eq, &mut out);
     assert!(out.is_empty());
 }
 

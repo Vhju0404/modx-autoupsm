@@ -50,7 +50,10 @@ impl Manager {
     pub fn tick_windt_group_farm(&self) {
         let wcfg = self.store.get_windt_config();
         let accs = self.store.get_windt_accounts();
-        let runtimes = self.windt_state.lock().unwrap_or_else(|e| e.into_inner()).runtimes.clone();
+        let (runtimes, borrowed_set) = {
+            let live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+            (live.runtimes.clone(), live.s5.borrowed_active.clone())
+        };
         let req_hp = if wcfg.target_hp > 0 { wcfg.target_hp } else { 10_000 };
         let req_ki = if wcfg.target_ki > 0 { wcfg.target_ki } else { 1_000 };
         let req_sd = if wcfg.target_sd > 0 { wcfg.target_sd } else { 300 };
@@ -58,7 +61,7 @@ impl Manager {
         let mut buckets: HashMap<String, (String, Vec<(&Account, &AccountRuntime)>)> = HashMap::new();
         let mut solo_disable: Vec<String> = Vec::new();
         for a in &accs {
-            if wcfg.effective_stage_for_account(Some(a)) == "free_farm" {
+            if wcfg.effective_stage_for_account(Some(a)) == "free_farm" || borrowed_set.contains(&a.id) {
                 continue;
             }
             let Some(rt) = runtimes.get(&a.id) else { continue };
@@ -240,6 +243,55 @@ impl Manager {
         for (aid, payload) in to_send {
             let _ = self.hub.send_to(&aid, "group_farm_sync", Some(payload));
         }
+    }
+
+    pub fn build_windt_window_title(&self, acc: &Account, server_name: &str, privacy: bool, is_peek: bool) -> String {
+        let label = if privacy { "Acc ***".to_string() } else { acc.username.clone() };
+        let tag = if is_peek { "WinDT [SOI]" } else { "WinDT" };
+        let stt = self.store.get_windt_accounts().iter().position(|a| a.id == acc.id).map(|i| i + 1);
+        match stt {
+            Some(n) => format!("{} | {} | {} | {}", n, label, server_name, tag),
+            None => format!("{} | {} | {}", label, server_name, tag),
+        }
+    }
+
+    pub fn handle_windt_disconnect(&self, account_id: &str) {
+        self.clear_account_accessories(account_id);
+        let alive = self.shards.is_account_active(account_id) || self.viewers.is_open(account_id);
+        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rt) = live.runtimes.get_mut(account_id) {
+            rt.connected = false;
+            if !alive {
+                rt.running = false;
+                if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
+                    rt.fsm_state = "IDLE".into();
+                    rt.status_text = "Đã ngắt kết nối".into();
+                }
+            }
+        }
+        drop(live);
+        self.notify_ui();
+    }
+
+    pub fn handle_windt_exit(&self, account_id: &str, reason: &str) {
+        self.clear_want_viewer(account_id);
+        self.clear_account_accessories(account_id);
+        let _ = self.viewers.close_viewer(account_id);
+        let mut live = self.windt_state.lock().unwrap_or_else(|e| e.into_inner());
+        live.desired_running.remove(account_id);
+        live.s5.borrowed_active.remove(account_id);
+        if let Some(rt) = live.runtimes.get_mut(account_id) {
+            rt.running = false;
+            rt.connected = false;
+            rt.s5_borrow.s5_borrowed = false;
+            if !matches!(rt.fsm_state.as_str(), "DONE" | "ERROR" | "SLEEP" | "OFFLINE" | "MAINT") {
+                rt.fsm_state = "IDLE".into();
+                rt.status_text = if reason.is_empty() { "Đã thoát".into() } else { reason.to_string() };
+            }
+        }
+        drop(live);
+        self.auto_arrange_if_enabled(true);
+        self.notify_ui();
     }
 }
 
